@@ -20,13 +20,17 @@ use tracing::{error, info, warn};
 use crate::acl::{AclError, verify_supervisor_root_acl};
 use crate::control::{
     CONTROL_SCHEMA_VERSION_V1, ControlAction, ControlError, LiveSupervisorStatus,
-    SupervisorProcessLock, cleanup_stale_control_file, current_unix_time_ms, take_control_request,
-    write_live_status,
+    SupervisorProcessLock, SupervisorUpdateState, UpdatePolicy, UpdatePolicyMode,
+    cleanup_stale_control_file, current_unix_time_ms, take_control_request, write_live_status,
 };
-use crate::manifest::ComponentKind;
+use crate::fetch::{ComponentReleaseSource, ReleaseTransport};
+use crate::manifest::{CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind};
 use crate::process::{ChildExitStatus, ChildSpawnSpec, ManagedChild, cleanup_stale_sentinels};
-use crate::slots::{LaunchPlan, LaunchPolicy, SlotError, SlotStore};
-use crate::version::{ReleaseVersion, SlotId};
+use crate::slots::{CachedUpdateCheck, LaunchPlan, LaunchPolicy, SlotError, SlotStore};
+use crate::updater::{
+    AutoUpdateHandle, SharedUpdateState, UpdaterSpawnArgs, load_initial_policy, spawn_auto_updater,
+};
+use crate::version::{ReleaseVersion, SlotId, current_supervisor_version};
 
 /// Default maximum wait for a child executable to signal readiness (30 seconds).
 pub const DEFAULT_READINESS_TIMEOUT_MS: u64 = 30_000;
@@ -51,6 +55,104 @@ pub const DEFAULT_CRASH_LOOP_WINDOW_MS: u64 = 180_000;
 
 /// Maximum consecutive child-initiated immediate restarts (exit code 75) allowed inside the crash-loop window.
 pub const MAX_IMMEDIATE_RESTARTS_IN_WINDOW: u32 = 5;
+
+/// Default delay after supervisor startup before the first periodic update check (30 seconds).
+///
+/// Gives the supervised child time to finish camera startup before issuing background HTTP checks.
+pub const DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS: u64 = 30;
+
+/// Default interval between periodic background update checks (1 hour).
+pub const DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS: u64 = 3_600;
+
+/// Default initial backoff after a failed remote update check or download (5 minutes).
+pub const DEFAULT_AUTO_UPDATE_BACKOFF_INITIAL_SECS: u64 = 5 * 60;
+
+/// Default maximum backoff after repeated failed remote update checks (60 minutes).
+pub const DEFAULT_AUTO_UPDATE_BACKOFF_MAX_SECS: u64 = 60 * 60;
+
+/// Transport backend used by the supervisor background auto-update coordinator.
+///
+/// Defaults to the production GitHub HTTPS transport enforcing
+/// [`crate::fetch::validate_github_download_url`].
+#[derive(Clone, Default)]
+pub struct UpdateBackend {
+    custom: Option<Arc<dyn ReleaseTransport>>,
+}
+
+impl UpdateBackend {
+    /// Uses the production GitHub HTTPS transport with strict allowlist enforcement.
+    #[must_use]
+    pub const fn github_production() -> Self {
+        Self { custom: None }
+    }
+
+    /// Wraps a custom [`ReleaseTransport`] implementation (for deterministic integration tests).
+    #[must_use]
+    pub fn custom(transport: impl ReleaseTransport + 'static) -> Self {
+        Self {
+            custom: Some(Arc::new(transport)),
+        }
+    }
+
+    pub(crate) fn custom_transport(&self) -> Option<&dyn ReleaseTransport> {
+        self.custom.as_deref()
+    }
+}
+
+impl fmt::Debug for UpdateBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.custom.is_some() {
+            formatter.write_str("UpdateBackend::Custom(..)")
+        } else {
+            formatter.write_str("UpdateBackend::GitHubProduction")
+        }
+    }
+}
+
+/// Configuration for the supervisor background runtime auto-update coordinator.
+#[derive(Debug, Clone)]
+pub struct AutoUpdateConfig {
+    /// Optional path to `config.toml` from which `[updates]` policy is loaded and reloaded.
+    pub config_path: Option<PathBuf>,
+    /// Fallback policy used when `config_path` is `None` (defaults to `manual`, zero network I/O).
+    pub default_policy: UpdatePolicy,
+    /// GitHub repository release source for `keeppeek` core.
+    pub core_source: ComponentReleaseSource,
+    /// Delay after supervisor startup before the first periodic check.
+    pub startup_delay: Duration,
+    /// Interval between periodic background update checks.
+    pub check_interval: Duration,
+    /// Initial error backoff delay after a failed network check or download.
+    pub error_backoff_initial: Duration,
+    /// Maximum error backoff delay after repeated failures.
+    pub error_backoff_max: Duration,
+    /// Runner/supervisor contract revision enforced during compatibility checks.
+    pub runner_protocol_version: u32,
+    /// Supervisor semantic version used during compatibility checks.
+    pub supervisor_version: ReleaseVersion,
+    /// HTTP transport backend (defaults to production GitHub HTTPS).
+    pub backend: UpdateBackend,
+}
+
+impl Default for AutoUpdateConfig {
+    fn default() -> Self {
+        Self {
+            config_path: None,
+            default_policy: UpdatePolicy {
+                channel: None,
+                mode: UpdatePolicyMode::Manual,
+            },
+            core_source: ComponentReleaseSource::keeppeek_core(),
+            startup_delay: Duration::from_secs(DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS),
+            check_interval: Duration::from_secs(DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS),
+            error_backoff_initial: Duration::from_secs(DEFAULT_AUTO_UPDATE_BACKOFF_INITIAL_SECS),
+            error_backoff_max: Duration::from_secs(DEFAULT_AUTO_UPDATE_BACKOFF_MAX_SECS),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            supervisor_version: current_supervisor_version(),
+            backend: UpdateBackend::github_production(),
+        }
+    }
+}
 
 /// Supervision settings for one managed child executable component.
 #[derive(Debug, Clone)]
@@ -115,6 +217,8 @@ pub struct SupervisorConfig {
     /// Enforces fail-closed root directory ACL validation at startup (always true with
     /// `allow_local`).
     pub enforce_root_acl: bool,
+    /// Background runtime auto-update coordinator configuration.
+    pub auto_update: AutoUpdateConfig,
 }
 
 impl SupervisorConfig {
@@ -128,6 +232,7 @@ impl SupervisorConfig {
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             launch_policy: LaunchPolicy::default(),
             enforce_root_acl: false,
+            auto_update: AutoUpdateConfig::default(),
         }
     }
 }
@@ -227,6 +332,20 @@ impl ComponentSnapshot {
 pub struct SupervisorSnapshot {
     /// Supervisor root directory path.
     pub root: String,
+    /// Compiled semantic version of the running supervisor host.
+    pub supervisor_version: String,
+    /// Runner/supervisor contract revision supported by the running supervisor host.
+    pub runner_protocol_version: u32,
+    /// Active `[updates]` policy enforced by the background update coordinator.
+    pub update_policy: UpdatePolicy,
+    /// Live state of the background runtime auto-update engine.
+    pub update_state: SupervisorUpdateState,
+    /// Most recent error reported by the background update engine, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_error: Option<String>,
+    /// Most recent remote update check metadata observed by the supervisor, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<CachedUpdateCheck>,
     /// Core `keeppeek` component status.
     pub core: ComponentSnapshot,
     /// Optional `keeppeek-vision` component status.
@@ -306,25 +425,35 @@ impl From<SlotError> for SupervisorError {
     }
 }
 
-struct StatusPublisher {
+pub(crate) struct StatusPublisher {
     root: PathBuf,
+    supervisor_version: String,
+    runner_protocol_version: u32,
     allow_local: bool,
     write_lock: Mutex<()>,
     core: Arc<SharedWorkerState>,
     vision: Option<Arc<SharedWorkerState>>,
+    updater: Arc<SharedUpdateState>,
 }
 
 impl StatusPublisher {
-    fn publish(&self) {
+    pub(crate) fn publish(&self) {
         let _guard = self
             .write_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let update_snap = self.updater.snapshot();
         let status = LiveSupervisorStatus {
             schema_version: CONTROL_SCHEMA_VERSION_V1,
             supervisor_pid: std::process::id(),
+            supervisor_version: self.supervisor_version.clone(),
+            runner_protocol_version: self.runner_protocol_version,
             allow_local: self.allow_local,
             updated_at_unix_ms: current_unix_time_ms(),
+            update_policy: update_snap.policy,
+            update_state: update_snap.state,
+            last_update_error: update_snap.last_error,
+            last_check: update_snap.last_check,
             core: self.core.snapshot(),
             vision: self.vision.as_ref().map(|worker| worker.snapshot()),
         };
@@ -332,9 +461,11 @@ impl StatusPublisher {
     }
 }
 
-struct SharedWorkerState {
+pub(crate) struct SharedWorkerState {
     stop_requested: AtomicBool,
     restart_requested: AtomicBool,
+    apply_pending_requested: AtomicBool,
+    pending_apply_control_id: Mutex<Option<String>>,
     snapshot: Mutex<ComponentSnapshot>,
     changed: Condvar,
     publisher: Mutex<Option<Arc<StatusPublisher>>>,
@@ -345,6 +476,8 @@ impl SharedWorkerState {
         Self {
             stop_requested: AtomicBool::new(false),
             restart_requested: AtomicBool::new(false),
+            apply_pending_requested: AtomicBool::new(false),
+            pending_apply_control_id: Mutex::new(None),
             snapshot: Mutex::new(ComponentSnapshot::initial(component)),
             changed: Condvar::new(),
             publisher: Mutex::new(None),
@@ -397,7 +530,52 @@ impl SharedWorkerState {
         });
     }
 
-    fn snapshot(&self) -> ComponentSnapshot {
+    pub(crate) fn signal_apply_pending(&self, control_id: Option<String>) {
+        {
+            let mut id_guard = self
+                .pending_apply_control_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if control_id.is_some() {
+                *id_guard = control_id;
+            }
+        }
+        self.update(|snapshot| {
+            if snapshot.phase == ComponentPhase::Failed {
+                snapshot.phase = ComponentPhase::Starting;
+                snapshot.last_error = None;
+            }
+            self.apply_pending_requested.store(true, Ordering::Release);
+        });
+    }
+
+    fn take_pending_apply_signal(&self) -> Option<Option<String>> {
+        if !self.apply_pending_requested.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let control_id = self
+            .pending_apply_control_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        Some(control_id)
+    }
+
+    pub(crate) fn begin_external_control(&self, request_id: String) {
+        self.update(|snapshot| {
+            snapshot.active_control_id = Some(request_id);
+        });
+    }
+
+    pub(crate) fn complete_control_without_restart(&self, request_id: String) {
+        self.update(|snapshot| {
+            snapshot.active_control_id = None;
+            snapshot.last_control_id = Some(request_id);
+            snapshot.last_control_rolled_back = false;
+        });
+    }
+
+    pub(crate) fn snapshot(&self) -> ComponentSnapshot {
         self.snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -425,8 +603,12 @@ impl ComponentWorkerHandle {
 /// Active handle owning background supervision threads and live IPC lock for `keeppeek` and optional `keeppeek-vision`.
 pub struct SupervisorHandle {
     root: PathBuf,
+    supervisor_version: String,
+    runner_protocol_version: u32,
     core: ComponentWorkerHandle,
     vision: Option<ComponentWorkerHandle>,
+    updater: AutoUpdateHandle,
+    update_shared: Arc<SharedUpdateState>,
     publisher: Arc<StatusPublisher>,
     process_lock: Option<SupervisorProcessLock>,
 }
@@ -457,6 +639,18 @@ impl SupervisorHandle {
             verify_supervisor_root_acl(&config.root)?;
         }
         let store = SlotStore::new(&config.root);
+        let core_fallback_sha256 = reconcile_component_fallback(
+            &store,
+            ComponentKind::Core,
+            config.core.fallback_binary.as_deref(),
+        )?;
+        if let Some(vision_cfg) = config.vision.as_ref() {
+            let _ = reconcile_component_fallback(
+                &store,
+                ComponentKind::Vision,
+                vision_cfg.fallback_binary.as_deref(),
+            )?;
+        }
         let initial_state = store.load_state()?;
         let runtime_dir = config.root.join("runtime");
         let process_lock = SupervisorProcessLock::try_acquire(&runtime_dir)?;
@@ -477,14 +671,32 @@ impl SupervisorHandle {
             shared
         });
 
+        let initial_policy = load_initial_policy(&config.auto_update);
+        let initial_update_state = if initial_state.core.pending.is_some() {
+            SupervisorUpdateState::Staged
+        } else {
+            SupervisorUpdateState::Idle
+        };
+        let update_shared = Arc::new(SharedUpdateState::new(
+            initial_policy,
+            initial_update_state,
+            initial_state.core.fetch_cache.last_check,
+        ));
+        let supervisor_version = config.auto_update.supervisor_version.to_string();
+        let runner_protocol_version = config.auto_update.runner_protocol_version;
+
         let publisher = Arc::new(StatusPublisher {
             root: config.root.clone(),
+            supervisor_version: supervisor_version.clone(),
+            runner_protocol_version,
             allow_local: config.launch_policy.allow_local,
             write_lock: Mutex::new(()),
             core: Arc::clone(&core_shared),
             vision: vision_shared.clone(),
+            updater: Arc::clone(&update_shared),
         });
         core_shared.attach_publisher(Arc::clone(&publisher));
+        update_shared.attach_publisher(Arc::clone(&publisher));
         if let Some(vision) = vision_shared.as_ref() {
             vision.attach_publisher(Arc::clone(&publisher));
         }
@@ -495,23 +707,37 @@ impl SupervisorHandle {
             config.core,
             config.launch_policy.clone(),
             poll_interval,
-            core_shared,
+            Arc::clone(&core_shared),
+            Some(Arc::clone(&update_shared)),
         )?;
         let vision = match (config.vision, vision_shared) {
             (Some(vision_config), Some(shared)) => Some(spawn_component_worker(
-                store,
+                store.clone(),
                 vision_config,
-                config.launch_policy,
+                config.launch_policy.clone(),
                 poll_interval,
                 shared,
+                None,
             )?),
             _ => None,
         };
+        let updater = spawn_auto_updater(UpdaterSpawnArgs {
+            store,
+            config: config.auto_update,
+            launch_policy: config.launch_policy,
+            fallback_sha256: core_fallback_sha256,
+            core_shared,
+            update_shared: Arc::clone(&update_shared),
+        })?;
 
         Ok(Self {
             root: config.root,
+            supervisor_version,
+            runner_protocol_version,
             core,
             vision,
+            updater,
+            update_shared,
             publisher,
             process_lock: Some(process_lock),
         })
@@ -520,8 +746,15 @@ impl SupervisorHandle {
     /// Returns a current status snapshot across all supervised components.
     #[must_use]
     pub fn snapshot(&self) -> SupervisorSnapshot {
+        let update_snap = self.update_shared.snapshot();
         SupervisorSnapshot {
             root: self.root.display().to_string(),
+            supervisor_version: self.supervisor_version.clone(),
+            runner_protocol_version: self.runner_protocol_version,
+            update_policy: update_snap.policy,
+            update_state: update_snap.state,
+            last_update_error: update_snap.last_error,
+            last_check: update_snap.last_check,
             core: self.core.shared.snapshot(),
             vision: self.vision.as_ref().map(|worker| worker.shared.snapshot()),
         }
@@ -571,10 +804,12 @@ impl SupervisorHandle {
 
     /// Gracefully stops all supervised child processes in parallel and joins worker threads.
     pub fn stop(&mut self) {
+        self.updater.request_stop();
         self.core.request_stop();
         if let Some(vision) = self.vision.as_ref() {
             vision.request_stop();
         }
+        self.updater.join();
         if let Some(vision) = self.vision.as_mut() {
             vision.join();
         }
@@ -640,6 +875,25 @@ impl Drop for SupervisorHandle {
     }
 }
 
+fn reconcile_component_fallback(
+    store: &SlotStore,
+    component: ComponentKind,
+    fallback_binary: Option<&Path>,
+) -> Result<Option<String>, SupervisorError> {
+    let Some(path) = fallback_binary else {
+        return Ok(None);
+    };
+    let outcome = store.reconcile_fallback_binary(component, path)?;
+    if outcome.superseded_slots {
+        info!(
+            component = component.as_str(),
+            fallback = %path.display(),
+            "detected updated installer fallback binary; superseded stale active/pending slots"
+        );
+    }
+    Ok(outcome.fallback_sha256_hex)
+}
+
 fn seed_initial_snapshot(shared: &Arc<SharedWorkerState>, slot: &crate::slots::ComponentSlotState) {
     shared.update(|snapshot| {
         snapshot.active_slot = slot.active.clone();
@@ -657,13 +911,21 @@ fn spawn_component_worker(
     launch_policy: LaunchPolicy,
     poll_interval: Duration,
     shared: Arc<SharedWorkerState>,
+    updater: Option<Arc<SharedUpdateState>>,
 ) -> Result<ComponentWorkerHandle, SupervisorError> {
     let worker_shared = Arc::clone(&shared);
     let thread_name = format!("supervisor-{}", config.component.as_str());
     let join_handle = thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
-            run_component_loop(store, config, launch_policy, poll_interval, worker_shared);
+            run_component_loop(
+                store,
+                config,
+                launch_policy,
+                poll_interval,
+                worker_shared,
+                updater,
+            );
         })
         .map_err(SupervisorError::ThreadSpawn)?;
     Ok(ComponentWorkerHandle {
@@ -726,6 +988,7 @@ fn run_component_loop(
     launch_policy: LaunchPolicy,
     poll_interval: Duration,
     shared: Arc<SharedWorkerState>,
+    updater: Option<Arc<SharedUpdateState>>,
 ) {
     let mut crash_timestamps: VecDeque<Instant> = VecDeque::new();
     let mut immediate_restart_timestamps: VecDeque<Instant> = VecDeque::new();
@@ -758,10 +1021,11 @@ fn run_component_loop(
                     mark_failed(&shared, &store, config.component, error.to_string());
                     if !wait_in_failed_state_for_control(
                         &shared,
-                        store.root(),
+                        &store,
                         config.component,
                         poll_interval,
                         &mut control_tracker,
+                        updater.as_deref(),
                     ) {
                         break;
                     }
@@ -772,11 +1036,12 @@ fn run_component_loop(
                 }
                 sleep_until_stopped_or_control(
                     &shared,
-                    store.root(),
+                    &store,
                     config.component,
                     Duration::from_millis(config.restart_backoff_ms),
                     poll_interval,
                     &mut control_tracker,
+                    updater.as_deref(),
                 );
                 continue;
             }
@@ -785,10 +1050,11 @@ fn run_component_loop(
                 mark_failed(&shared, &store, config.component, error.to_string());
                 if !wait_in_failed_state_for_control(
                     &shared,
-                    store.root(),
+                    &store,
                     config.component,
                     poll_interval,
                     &mut control_tracker,
+                    updater.as_deref(),
                 ) {
                     break;
                 }
@@ -813,6 +1079,7 @@ fn run_component_loop(
             poll_interval,
             &shared,
             &mut control_tracker,
+            updater.as_deref(),
         );
         match outcome {
             CycleOutcome::Stop => break,
@@ -831,10 +1098,11 @@ fn run_component_loop(
                     mark_failed(&shared, &store, config.component, message);
                     if !wait_in_failed_state_for_control(
                         &shared,
-                        store.root(),
+                        &store,
                         config.component,
                         poll_interval,
                         &mut control_tracker,
+                        updater.as_deref(),
                     ) {
                         break;
                     }
@@ -857,10 +1125,11 @@ fn run_component_loop(
                     mark_failed(&shared, &store, config.component, message);
                     if !wait_in_failed_state_for_control(
                         &shared,
-                        store.root(),
+                        &store,
                         config.component,
                         poll_interval,
                         &mut control_tracker,
+                        updater.as_deref(),
                     ) {
                         break;
                     }
@@ -871,11 +1140,12 @@ fn run_component_loop(
                 }
                 sleep_until_stopped_or_control(
                     &shared,
-                    store.root(),
+                    &store,
                     config.component,
                     Duration::from_millis(config.restart_backoff_ms),
                     poll_interval,
                     &mut control_tracker,
+                    updater.as_deref(),
                 );
             }
             CycleOutcome::TerminalFailure(detail) => {
@@ -883,10 +1153,11 @@ fn run_component_loop(
                 mark_failed(&shared, &store, config.component, detail);
                 if !wait_in_failed_state_for_control(
                     &shared,
-                    store.root(),
+                    &store,
                     config.component,
                     poll_interval,
                     &mut control_tracker,
+                    updater.as_deref(),
                 ) {
                     break;
                 }
@@ -913,6 +1184,7 @@ fn run_single_child(
     poll_interval: Duration,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> CycleOutcome {
     let spec = ChildSpawnSpec {
         component: plan.component,
@@ -932,6 +1204,7 @@ fn run_single_child(
                 plan,
                 shared,
                 control_tracker,
+                updater,
                 error.to_string(),
             );
         }
@@ -945,6 +1218,7 @@ fn run_single_child(
         poll_interval,
         shared,
         control_tracker,
+        updater,
     )
 }
 
@@ -978,6 +1252,10 @@ struct ChildLifecycleState {
     pending_committed: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "child monitor loop forwards explicit borrowed handles instead of bundling single-use structs"
+)]
 fn monitor_child_until_exit(
     store: &SlotStore,
     config: &ComponentConfig,
@@ -986,6 +1264,7 @@ fn monitor_child_until_exit(
     poll_interval: Duration,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> CycleOutcome {
     let mut lifecycle = ChildLifecycleState {
         readiness_deadline: Instant::now()
@@ -1003,6 +1282,7 @@ fn monitor_child_until_exit(
             lifecycle.pending_committed,
             shared,
             control_tracker,
+            updater,
         ) {
             return outcome;
         }
@@ -1014,6 +1294,7 @@ fn monitor_child_until_exit(
             &mut lifecycle,
             shared,
             control_tracker,
+            updater,
         ) {
             return outcome;
         }
@@ -1021,6 +1302,58 @@ fn monitor_child_until_exit(
     }
 }
 
+/// Processes a claimed control request; returns `true` when the component should drain/restart now.
+fn dispatch_control_request(
+    store: &SlotStore,
+    component: ComponentKind,
+    request: crate::control::ControlRequest,
+    shared: &Arc<SharedWorkerState>,
+    control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
+) -> bool {
+    match request.action {
+        ControlAction::Restart => {
+            control_tracker.begin(request.request_id, shared);
+            true
+        }
+        ControlAction::ApplyPending => {
+            let has_pending = store
+                .load_state()
+                .ok()
+                .is_some_and(|state| state.component(component).pending.is_some());
+            if has_pending {
+                control_tracker.begin(request.request_id, shared);
+                true
+            } else {
+                shared.complete_control_without_restart(request.request_id);
+                false
+            }
+        }
+        ControlAction::ReloadPolicy => {
+            if let Some(updater) = updater {
+                shared.begin_external_control(request.request_id.clone());
+                updater.enqueue_reload_policy(request.request_id);
+            } else {
+                shared.complete_control_without_restart(request.request_id);
+            }
+            false
+        }
+        ControlAction::ApplyUpdate { channel } => {
+            if let Some(updater) = updater {
+                shared.begin_external_control(request.request_id.clone());
+                updater.enqueue_apply_update(channel, Some(request.request_id));
+            } else {
+                shared.complete_control_without_restart(request.request_id);
+            }
+            false
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "worker control poll forwards explicit borrowed handles instead of bundling single-use structs"
+)]
 fn poll_control_and_exit(
     store: &SlotStore,
     config: &ComponentConfig,
@@ -1029,32 +1362,34 @@ fn poll_control_and_exit(
     pending_committed: bool,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> Option<CycleOutcome> {
     if shared.stop_requested.load(Ordering::Acquire) {
         shared.update(|snapshot| snapshot.phase = ComponentPhase::Stopped);
         let _ = child.stop_and_wait(config.stop_grace_ms);
         return Some(CycleOutcome::Stop);
     }
-    if let Some(request) = take_control_request(store.root(), plan.component) {
-        let should_restart = match request.action {
-            ControlAction::Restart => true,
-            ControlAction::ApplyPending => store
-                .load_state()
-                .ok()
-                .is_some_and(|state| state.component(plan.component).pending.is_some()),
-        };
-        if should_restart {
-            control_tracker.begin(request.request_id, shared);
-            shared.update(|snapshot| snapshot.phase = ComponentPhase::Restarting);
-            let _ = child.stop_and_wait(config.stop_grace_ms);
-            return Some(CycleOutcome::RestartRequestedByHost);
+    if let Some(request) = take_control_request(store.root(), plan.component)
+        && dispatch_control_request(
+            store,
+            plan.component,
+            request,
+            shared,
+            control_tracker,
+            updater,
+        )
+    {
+        shared.update(|snapshot| snapshot.phase = ComponentPhase::Restarting);
+        let _ = child.stop_and_wait(config.stop_grace_ms);
+        return Some(CycleOutcome::RestartRequestedByHost);
+    }
+    if let Some(control_id) = shared.take_pending_apply_signal() {
+        if let Some(req_id) = control_id {
+            control_tracker.begin(req_id, shared);
         }
-        // Clean idempotent no-op when `apply_pending` arrives with no pending slot staged.
-        shared.update(|snapshot| {
-            snapshot.active_control_id = None;
-            snapshot.last_control_id = Some(request.request_id);
-            snapshot.last_control_rolled_back = false;
-        });
+        shared.update(|snapshot| snapshot.phase = ComponentPhase::Restarting);
+        let _ = child.stop_and_wait(config.stop_grace_ms);
+        return Some(CycleOutcome::RestartRequestedByHost);
     }
     if shared.restart_requested.swap(false, Ordering::AcqRel) {
         shared.update(|snapshot| snapshot.phase = ComponentPhase::Restarting);
@@ -1069,6 +1404,7 @@ fn poll_control_and_exit(
             pending_committed,
             shared,
             control_tracker,
+            updater,
         )),
         Ok(None) => None,
         Err(error) => {
@@ -1078,12 +1414,17 @@ fn poll_control_and_exit(
                 plan,
                 shared,
                 control_tracker,
+                updater,
                 error.to_string(),
             ))
         }
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "readiness and probation loop step forwards explicit borrowed handles"
+)]
 fn advance_readiness_and_probation(
     store: &SlotStore,
     config: &ComponentConfig,
@@ -1092,6 +1433,7 @@ fn advance_readiness_and_probation(
     lifecycle: &mut ChildLifecycleState,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> Option<CycleOutcome> {
     if lifecycle.ready_at.is_none() {
         if child.is_ready() {
@@ -1119,6 +1461,7 @@ fn advance_readiness_and_probation(
                 plan,
                 shared,
                 control_tracker,
+                updater,
                 detail,
             ));
         }
@@ -1140,6 +1483,9 @@ fn advance_readiness_and_probation(
         }
         lifecycle.pending_committed = true;
         refresh_slot_pointers(shared, store, plan.component);
+        if let Some(updater) = updater {
+            updater.mark_apply_succeeded();
+        }
         shared.update(|snapshot| snapshot.phase = ComponentPhase::Running);
         control_tracker.complete(shared);
     }
@@ -1153,6 +1499,7 @@ fn handle_child_exit(
     pending_committed: bool,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> CycleOutcome {
     if status == ChildExitStatus::RestartRequested {
         info!(
@@ -1174,7 +1521,14 @@ fn handle_child_exit(
     }
     let detail = format!("child exited before completing lifecycle: {status:?}");
     if !pending_committed {
-        return handle_pending_or_active_failure(store, plan, shared, control_tracker, detail);
+        return handle_pending_or_active_failure(
+            store,
+            plan,
+            shared,
+            control_tracker,
+            updater,
+            detail,
+        );
     }
     warn!(component = plan.component.as_str(), "{detail}");
     shared.update(|snapshot| {
@@ -1189,10 +1543,14 @@ fn handle_pending_or_active_failure(
     plan: &LaunchPlan,
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
     detail: String,
 ) -> CycleOutcome {
     if plan.is_pending_probation {
         control_tracker.note_rollback();
+        if let Some(updater) = updater {
+            updater.mark_apply_failed(detail.clone());
+        }
         shared.update(|snapshot| {
             snapshot.phase = ComponentPhase::RollingBack;
             snapshot.pid = None;
@@ -1279,11 +1637,12 @@ fn mark_failed(
 
 fn sleep_until_stopped_or_control(
     shared: &Arc<SharedWorkerState>,
-    root: &Path,
+    store: &SlotStore,
     component: ComponentKind,
     duration: Duration,
     poll_interval: Duration,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) {
     let deadline = Instant::now() + duration;
     let mut guard = shared
@@ -1294,9 +1653,17 @@ fn sleep_until_stopped_or_control(
         if shared.restart_requested.swap(false, Ordering::AcqRel) {
             break;
         }
+        if let Some(control_id) = shared.take_pending_apply_signal() {
+            drop(guard);
+            if let Some(req_id) = control_id {
+                control_tracker.begin(req_id, shared);
+            }
+            return;
+        }
         drop(guard);
-        if let Some(request) = take_control_request(root, component) {
-            control_tracker.begin(request.request_id, shared);
+        if let Some(request) = take_control_request(store.root(), component)
+            && dispatch_control_request(store, component, request, shared, control_tracker, updater)
+        {
             return;
         }
         let now = Instant::now();
@@ -1320,23 +1687,27 @@ fn sleep_until_stopped_or_control(
 /// restart triggers a retry.
 fn wait_in_failed_state_for_control(
     shared: &Arc<SharedWorkerState>,
-    root: &Path,
+    store: &SlotStore,
     component: ComponentKind,
     poll_interval: Duration,
     control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
 ) -> bool {
     while !shared.stop_requested.load(Ordering::Acquire) {
         if shared.restart_requested.swap(false, Ordering::AcqRel) {
             return true;
         }
-        if let Some(request) = take_control_request(root, component) {
-            control_tracker.begin(request.request_id, shared);
-            shared.update(|snapshot| {
-                if snapshot.phase == ComponentPhase::Failed {
-                    snapshot.phase = ComponentPhase::Starting;
-                    snapshot.last_error = None;
-                }
-            });
+        if let Some(control_id) = shared.take_pending_apply_signal() {
+            if let Some(req_id) = control_id {
+                control_tracker.begin(req_id, shared);
+            }
+            clear_failed_phase_for_retry(shared);
+            return true;
+        }
+        if let Some(request) = take_control_request(store.root(), component)
+            && dispatch_control_request(store, component, request, shared, control_tracker, updater)
+        {
+            clear_failed_phase_for_retry(shared);
             return true;
         }
         let guard = shared
@@ -1352,6 +1723,15 @@ fn wait_in_failed_state_for_control(
             .unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     false
+}
+
+fn clear_failed_phase_for_retry(shared: &Arc<SharedWorkerState>) {
+    shared.update(|snapshot| {
+        if snapshot.phase == ComponentPhase::Failed {
+            snapshot.phase = ComponentPhase::Starting;
+            snapshot.last_error = None;
+        }
+    });
 }
 
 #[cfg(test)]

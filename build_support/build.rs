@@ -21,6 +21,9 @@ const CAMERA_DATABASE_ARCHIVE_SHA256: &str =
 const CAMERA_DATABASE_ARCHIVE_ENV: &str = "KEEPPEEK_CAMERA_DATABASE_ARCHIVE";
 const CAMERA_DATABASE_ARCHIVE_FILE: &str = "cameras.zip";
 const CAMERA_DATABASE_FILES: &[&str] = &["cameras.json", "cameras.csv", "release-metadata.json"];
+const BUILD_COMMIT_SHA_ENV: &str = "KEEPPEEK_BUILD_COMMIT_SHA";
+const BUILD_SEQ_ENV: &str = "KEEPPEEK_BUILD_SEQ";
+const BUILD_CHANNEL_ENV: &str = "KEEPPEEK_BUILD_CHANNEL";
 const UI_BUILD_DIR_ENV: &str = "KEEPPEEK_UI_BUILD_DIR";
 const UI_BUILD_LOCK_RETRY: Duration = Duration::from_millis(100);
 const UI_BUILD_LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -49,6 +52,7 @@ fn main() -> io::Result<()> {
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo must set CARGO_MANIFEST_DIR"),
     );
 
+    emit_build_provenance(&manifest_dir);
     println!("cargo:rerun-if-env-changed={CAMERA_DATABASE_ARCHIVE_ENV}");
     download_camera_database()?;
     generate_protobuf()?;
@@ -288,4 +292,111 @@ fn emit_rerun_if_changed(path: &Path, required: bool) -> io::Result<()> {
         emit_rerun_if_changed(&entry?.path(), required)?;
     }
     Ok(())
+}
+
+fn emit_build_provenance(manifest_dir: &Path) {
+    println!("cargo:rerun-if-env-changed={BUILD_COMMIT_SHA_ENV}");
+    println!("cargo:rerun-if-env-changed={BUILD_SEQ_ENV}");
+    println!("cargo:rerun-if-env-changed={BUILD_CHANNEL_ENV}");
+
+    let commit_sha = read_sanitized_env(BUILD_COMMIT_SHA_ENV)
+        .or_else(|| resolve_git_commit_sha(manifest_dir))
+        .unwrap_or_else(|| "unknown".to_owned());
+    let build_seq = read_sanitized_env(BUILD_SEQ_ENV).unwrap_or_default();
+    let build_channel = read_sanitized_env(BUILD_CHANNEL_ENV).unwrap_or_else(|| "dev".to_owned());
+
+    println!("cargo:rustc-env={BUILD_COMMIT_SHA_ENV}={commit_sha}");
+    println!("cargo:rustc-env={BUILD_SEQ_ENV}={build_seq}");
+    println!("cargo:rustc-env={BUILD_CHANNEL_ENV}={build_channel}");
+}
+
+fn read_sanitized_env(name: &str) -> Option<String> {
+    let raw = env::var(name).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn resolve_git_commit_sha(manifest_dir: &Path) -> Option<String> {
+    let git_dir = resolve_git_dir(manifest_dir);
+    if let Some(dir) = git_dir.as_deref() {
+        watch_git_head_files(dir);
+    }
+    if let Ok(output) = Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .current_dir(manifest_dir)
+        .output()
+        && output.status.success()
+        && let Ok(text) = String::from_utf8(output.stdout)
+    {
+        let sha = text.trim();
+        if !sha.is_empty() && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Some(sha.to_ascii_lowercase());
+        }
+    }
+    read_git_head_sha(git_dir.as_deref()?)
+}
+
+fn resolve_git_dir(manifest_dir: &Path) -> Option<PathBuf> {
+    let dot_git = manifest_dir.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let raw_dir = content.trim().strip_prefix("gitdir:")?.trim();
+        let candidate = PathBuf::from(raw_dir);
+        return Some(if candidate.is_absolute() {
+            candidate
+        } else {
+            manifest_dir.join(candidate)
+        });
+    }
+    None
+}
+
+fn watch_git_head_files(git_dir: &Path) {
+    let head_path = git_dir.join("HEAD");
+    if !head_path.is_file() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={}", head_path.display());
+    if let Ok(head) = fs::read_to_string(&head_path)
+        && let Some(ref_rel) = head.trim().strip_prefix("ref:")
+    {
+        let ref_rel = ref_rel.trim();
+        let ref_path = git_dir.join(ref_rel);
+        if ref_path.is_file() {
+            println!("cargo:rerun-if-changed={}", ref_path.display());
+        } else if let Ok(common) = fs::read_to_string(git_dir.join("commondir")) {
+            let common_dir = git_dir.join(common.trim());
+            let common_ref = common_dir.join(ref_rel);
+            if common_ref.is_file() {
+                println!("cargo:rerun-if-changed={}", common_ref.display());
+            }
+        }
+    }
+}
+
+fn read_git_head_sha(git_dir: &Path) -> Option<String> {
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let trimmed = head.trim();
+    let full_sha = if let Some(ref_rel) = trimmed.strip_prefix("ref:") {
+        let ref_rel = ref_rel.trim();
+        fs::read_to_string(git_dir.join(ref_rel))
+            .or_else(|_| {
+                let common = fs::read_to_string(git_dir.join("commondir"))?;
+                fs::read_to_string(git_dir.join(common.trim()).join(ref_rel))
+            })
+            .ok()?
+    } else {
+        trimmed.to_owned()
+    };
+    let sha = full_sha.trim();
+    if sha.len() < 7 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(sha[..sha.len().min(12)].to_ascii_lowercase())
 }

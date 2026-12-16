@@ -21,10 +21,11 @@ use sha2::{Digest, Sha256};
 
 use crate::acl::create_private_dir_all;
 use crate::manifest::{
-    ComponentKind, DEFAULT_STORAGE_SCHEMA, LOCAL_SLOT_META_SCHEMA_V1, MAX_BINARY_SIZE_BYTES,
-    ManifestError, SchemaCompatibility, SignedReleaseManifest, TrustedSigningKey,
-    UnsignedSlotMetadata, current_platform, encode_hex, hash_binary_file, pinned_keys_for_channel,
-    read_manifest_file, read_unsigned_slot_metadata, verify_manifest, verify_manifest_and_file,
+    CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind, DEFAULT_STORAGE_SCHEMA,
+    LOCAL_SLOT_META_SCHEMA_V1, MAX_BINARY_SIZE_BYTES, ManifestError, SchemaCompatibility,
+    SignedReleaseManifest, TrustedSigningKey, UnsignedSlotMetadata, check_runner_compatibility,
+    current_platform, encode_hex, hash_binary_file, pinned_keys_for_channel, read_manifest_file,
+    read_unsigned_slot_metadata, verify_manifest, verify_manifest_and_file,
     verify_manifest_signature,
 };
 use crate::version::{
@@ -98,6 +99,46 @@ impl SupervisorState {
     }
 }
 
+/// Persisted summary of the most recent verified remote update check for a channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CachedUpdateCheck {
+    /// Remote channel inspected (`release` or `main`).
+    pub channel: UpdateChannel,
+    /// Whole-second Unix timestamp when the check completed.
+    pub checked_at_unix_secs: u64,
+    /// Remote release tag observed (for example `"0.2.0"` or `"master"`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_tag: Option<String>,
+    /// Semantic version observed from the release tag or verified manifest, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_version: Option<ReleaseVersion>,
+    /// Verified CI build sequence (`Some(run_number)` on `main`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_build_seq: Option<u64>,
+    /// Verified git commit SHA from the signed manifest, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_commit_sha: Option<String>,
+    /// Verified executable SHA-256 hex digest from the signed manifest, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_sha256_hex: Option<String>,
+    /// True when a valid Ed25519-signed Manifest v2 matched the host platform.
+    pub signed_manifest_available: bool,
+    /// True when a standalone executable and `.sha256` sidecar existed for the host platform.
+    pub standalone_binary_available: bool,
+    /// True when upgrading requires a fresh installer instead of an in-place slot swap.
+    pub requires_fresh_install: bool,
+    /// Operator-facing explanation when a fresh installer is required, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaking_runner_reason: Option<String>,
+    /// Download URL for the platform installer or release page when a fresh install is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_url: Option<String>,
+    /// Highest newer major release version observed, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_major_version: Option<ReleaseVersion>,
+}
+
 /// Persisted HTTP caching and last-observed channel metadata for remote update checks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +155,15 @@ pub struct ChannelFetchCache {
     /// Last remote channel observed so explicit channel switches log clearly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_channel: Option<UpdateChannel>,
+    /// Most recent cached check metadata for the `release` channel (reused on HTTP 304).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_last_check: Option<CachedUpdateCheck>,
+    /// Most recent cached check metadata for the `main` channel (reused on HTTP 304).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_last_check: Option<CachedUpdateCheck>,
+    /// Most recent cached remote check metadata across any channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<CachedUpdateCheck>,
 }
 
 impl ChannelFetchCache {
@@ -123,6 +173,16 @@ impl ChannelFetchCache {
         match channel {
             UpdateChannel::Release => self.release_etag.as_deref(),
             UpdateChannel::Main => self.main_etag.as_deref(),
+            UpdateChannel::Local => None,
+        }
+    }
+
+    /// Returns the stored cached check metadata for `channel`, if any.
+    #[must_use]
+    pub const fn cached_check_for(&self, channel: UpdateChannel) -> Option<&CachedUpdateCheck> {
+        match channel {
+            UpdateChannel::Release => self.release_last_check.as_ref(),
+            UpdateChannel::Main => self.main_last_check.as_ref(),
             UpdateChannel::Local => None,
         }
     }
@@ -141,6 +201,22 @@ impl ChannelFetchCache {
         }
         self.last_checked_unix_secs = Some(now_unix_secs);
         self.last_channel = Some(channel);
+    }
+
+    /// Stores `etag` and rich verified check metadata for `channel`.
+    pub fn record_check_result(
+        &mut self,
+        channel: UpdateChannel,
+        etag: Option<String>,
+        check: CachedUpdateCheck,
+    ) {
+        self.record_check(channel, etag, check.checked_at_unix_secs);
+        match channel {
+            UpdateChannel::Release => self.release_last_check = Some(check.clone()),
+            UpdateChannel::Main => self.main_last_check = Some(check.clone()),
+            UpdateChannel::Local => {}
+        }
+        self.last_check = Some(check);
     }
 }
 
@@ -169,6 +245,12 @@ pub struct ComponentSlotState {
     /// Bounded list of content-addressed slot IDs quarantined after failed probation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<SlotId>,
+    /// SHA-256 hex digest of the installed fallback binary last observed at supervisor startup.
+    ///
+    /// When a fresh installer replaces the fallback binary on disk, the changed digest supersedes
+    /// stale pre-installer `active`/`pending` slots automatically on the next supervisor boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fallback_sha256: Option<String>,
     /// Remote channel fetch cache metadata.
     #[serde(default)]
     pub fetch_cache: ChannelFetchCache,
@@ -207,6 +289,8 @@ pub struct StageOptions {
     pub expected_platform: String,
     /// Installed supervisor version for same-major in-place compatibility checks.
     pub supervisor_version: ReleaseVersion,
+    /// Supported runner/supervisor contract revision enforced against the manifest.
+    pub runner_protocol_version: u32,
     /// Whole-second Unix timestamp used for expiry validation.
     pub now_unix_secs: u64,
     /// Allows staging manifests that declare breaking or increasing storage schemas.
@@ -223,6 +307,7 @@ impl StageOptions {
             expected_channel: channel,
             expected_platform: current_platform(),
             supervisor_version: current_supervisor_version(),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
             now_unix_secs,
             allow_breaking: false,
             max_boot_attempts: DEFAULT_MAX_BOOT_ATTEMPTS,
@@ -321,6 +406,28 @@ pub struct RollbackOutcome {
     pub fallback_active: Option<SlotId>,
 }
 
+/// Outcome returned when reconciling an installed fallback binary against persisted slot state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackReconcileOutcome {
+    /// True when the fallback binary digest changed and superseded stale `active`/`pending` slots.
+    pub superseded_slots: bool,
+    /// Lowercase SHA-256 hex digest of the installed fallback binary, if present on disk.
+    pub fallback_sha256_hex: Option<String>,
+}
+
+/// Verified provenance metadata read from a staged slot directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotProvenance {
+    /// Semantic version recorded in the slot metadata.
+    pub version: ReleaseVersion,
+    /// Optional CI build sequence (`Some` for `main` builds).
+    pub build_seq: Option<u64>,
+    /// Git commit SHA recorded in signed slot manifests, if present.
+    pub commit_sha: Option<String>,
+    /// Lowercase 64-character SHA-256 hex digest recorded for the slot binary.
+    pub sha256_hex: String,
+}
+
 /// Errors produced while managing content-addressed A/B slots and the supervisor journal.
 #[derive(Debug)]
 pub enum SlotError {
@@ -337,6 +444,8 @@ pub enum SlotError {
         current_major: u32,
         candidate: ReleaseVersion,
     },
+    /// Candidate requires a newer supervisor runner protocol or supervisor version via fresh installer.
+    RunnerUpgradeRequiresFreshInstall { detail: String },
     /// Target slot digest failed probation earlier and remains quarantined.
     SlotQuarantined(SlotId),
     /// Target release version is strictly lower than `release_floor`.
@@ -392,6 +501,7 @@ impl fmt::Display for SlotError {
                 formatter,
                 "candidate version {candidate} crosses major line {current_major}.x; upgrade the supervisor via a fresh install"
             ),
+            Self::RunnerUpgradeRequiresFreshInstall { detail } => formatter.write_str(detail),
             Self::SlotQuarantined(slot_id) => {
                 write!(
                     formatter,
@@ -527,6 +637,132 @@ impl SlotStore {
             .fetch_cache
             .record_check(channel, etag, now_unix_secs);
         self.save_state_unlocked(&state)
+    }
+
+    /// Updates remote channel ETag and rich cached check metadata atomically in
+    /// `supervisor-state.json`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if loading or persisting state fails.
+    pub fn record_fetch_check_result(
+        &self,
+        component: ComponentKind,
+        channel: UpdateChannel,
+        etag: Option<String>,
+        check: CachedUpdateCheck,
+    ) -> Result<(), SlotError> {
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        state
+            .component_mut(component)
+            .fetch_cache
+            .record_check_result(channel, etag, check);
+        self.save_state_unlocked(&state)
+    }
+
+    /// Reconciles `fallback_binary` against `last_fallback_sha256` so fresh installer runs
+    /// supersede stale pre-installer `active`/`pending` slots automatically on next boot.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if hashing the fallback binary or persisting supervisor state fails.
+    pub fn reconcile_fallback_binary(
+        &self,
+        component: ComponentKind,
+        fallback_binary: &Path,
+    ) -> Result<FallbackReconcileOutcome, SlotError> {
+        if !fallback_binary.is_file() {
+            return Ok(FallbackReconcileOutcome {
+                superseded_slots: false,
+                fallback_sha256_hex: None,
+            });
+        }
+        let (_, current_sha256) = hash_binary_file(fallback_binary)?;
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        let slot = state.component_mut(component);
+        let superseded_slots = match slot.last_fallback_sha256.as_deref() {
+            Some(previous) if previous == current_sha256 => {
+                return Ok(FallbackReconcileOutcome {
+                    superseded_slots: false,
+                    fallback_sha256_hex: Some(current_sha256),
+                });
+            }
+            Some(_) => {
+                let had_slots = slot.active.is_some() || slot.pending.is_some();
+                slot.active = None;
+                slot.pending = None;
+                slot.previous = None;
+                slot.quarantined.clear();
+                slot.last_fallback_sha256 = Some(current_sha256.clone());
+                had_slots
+            }
+            None => {
+                slot.last_fallback_sha256 = Some(current_sha256.clone());
+                false
+            }
+        };
+        self.save_state_unlocked(&state)?;
+        if superseded_slots {
+            self.gc_unreferenced_slots(component, state.component(component));
+        }
+        Ok(FallbackReconcileOutcome {
+            superseded_slots,
+            fallback_sha256_hex: Some(current_sha256),
+        })
+    }
+
+    /// Clears `active`, `pending`, `previous`, and `last_fallback_sha256` for `component` so the
+    /// next supervisor boot launches the installed fallback binary directly.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if loading or persisting `supervisor-state.json` fails.
+    pub fn reset_to_fallback(
+        &self,
+        component: ComponentKind,
+    ) -> Result<SupervisorState, SlotError> {
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        let slot = state.component_mut(component);
+        slot.active = None;
+        slot.pending = None;
+        slot.previous = None;
+        slot.last_fallback_sha256 = None;
+        self.save_state_unlocked(&state)?;
+        self.gc_unreferenced_slots(component, state.component(component));
+        Ok(state)
+    }
+
+    /// Reads provenance metadata (version, build sequence, commit SHA, SHA-256) for `slot_id`.
+    #[must_use]
+    pub fn read_slot_provenance(
+        &self,
+        component: ComponentKind,
+        slot_id: &SlotId,
+    ) -> Option<SlotProvenance> {
+        let dir = self.slot_dir(component, slot_id);
+        let manifest_path = dir.join(MANIFEST_FILE_NAME);
+        if manifest_path.is_file()
+            && let Ok(manifest) = read_manifest_file(&manifest_path)
+        {
+            return Some(SlotProvenance {
+                version: manifest.payload.version,
+                build_seq: (manifest.payload.build_seq > 0).then_some(manifest.payload.build_seq),
+                commit_sha: Some(manifest.payload.commit_sha),
+                sha256_hex: manifest.payload.sha256_hex,
+            });
+        }
+        let local_path = dir.join(LOCAL_SLOT_META_FILE_NAME);
+        if local_path.is_file()
+            && let Ok(meta) = read_unsigned_slot_metadata(&local_path)
+        {
+            return Some(SlotProvenance {
+                version: meta.version,
+                build_seq: meta.build_seq,
+                commit_sha: None,
+                sha256_hex: meta.sha256_hex,
+            });
+        }
+        None
     }
 
     /// Removes stale `.staging-*` directories and `.download-*.tmp` files older than 10 minutes.
@@ -1278,6 +1514,13 @@ fn validate_signed_stage_policy(
             }
         }
     }
+    if let Err(detail) = check_runner_compatibility(
+        payload,
+        options.supervisor_version,
+        options.runner_protocol_version,
+    ) {
+        return Err(SlotError::RunnerUpgradeRequiresFreshInstall { detail });
+    }
     if slot.quarantined.contains(slot_id) {
         return Err(SlotError::SlotQuarantined(slot_id.clone()));
     }
@@ -1699,3 +1942,180 @@ fn sync_parent_directory(path: &Path) {
 
 #[cfg(not(unix))]
 const fn sync_parent_directory(_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{
+        MANIFEST_SCHEMA_VERSION_V2, ReleaseManifestPayload, public_key_from_seed, sign_manifest,
+    };
+
+    fn test_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-slots-test-{label}-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn stage_signed_binary_rejects_breaking_runner_protocol_and_min_supervisor_version() {
+        let dir = test_root("runner-compat");
+        let bin = dir.join("keeppeek.bin");
+        fs::write(&bin, b"signed-binary-payload").unwrap();
+        let (size_bytes, sha256_hex) = hash_binary_file(&bin).unwrap();
+        let seed = [0x22_u8; 32];
+        let trusted = TrustedSigningKey {
+            key_id: "test-key".to_owned(),
+            public_key_bytes: public_key_from_seed(&seed).unwrap(),
+        };
+        let store = SlotStore::new(dir.join("supervisor"));
+        let opts = StageOptions {
+            expected_channel: UpdateChannel::Main,
+            expected_platform: current_platform(),
+            supervisor_version: ReleaseVersion::new(0, 1, 0),
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            now_unix_secs: 1_750_000_000,
+            allow_breaking: true,
+            max_boot_attempts: 2,
+        };
+
+        let proto_manifest = sign_manifest(
+            ReleaseManifestPayload {
+                schema_version: MANIFEST_SCHEMA_VERSION_V2,
+                channel: UpdateChannel::Main,
+                component: ComponentKind::Core,
+                version: ReleaseVersion::new(0, 1, 0),
+                build_seq: 10,
+                commit_sha: "0123456789abcdef".to_owned(),
+                storage_schema: DEFAULT_STORAGE_SCHEMA,
+                runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION + 1,
+                min_supervisor_version: None,
+                platform: current_platform(),
+                binary_name: ComponentKind::Core.current_binary_file_name().to_owned(),
+                sha256_hex: sha256_hex.clone(),
+                size_bytes,
+                schema_compatibility: SchemaCompatibility::ExpandContract,
+                issued_at_unix_secs: 1_750_000_000,
+                expires_at_unix_secs: 1_760_000_000,
+                signing_key_id: "test-key".to_owned(),
+            },
+            &seed,
+        )
+        .unwrap();
+        assert!(matches!(
+            store.stage_signed_binary(&proto_manifest, &bin, std::slice::from_ref(&trusted), &opts),
+            Err(SlotError::RunnerUpgradeRequiresFreshInstall { .. })
+        ));
+
+        let min_sup_manifest = sign_manifest(
+            ReleaseManifestPayload {
+                schema_version: MANIFEST_SCHEMA_VERSION_V2,
+                channel: UpdateChannel::Main,
+                component: ComponentKind::Core,
+                version: ReleaseVersion::new(0, 1, 0),
+                build_seq: 11,
+                commit_sha: "0123456789abcdef".to_owned(),
+                storage_schema: DEFAULT_STORAGE_SCHEMA,
+                runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+                min_supervisor_version: Some(ReleaseVersion::new(0, 2, 0)),
+                platform: current_platform(),
+                binary_name: ComponentKind::Core.current_binary_file_name().to_owned(),
+                sha256_hex,
+                size_bytes,
+                schema_compatibility: SchemaCompatibility::ExpandContract,
+                issued_at_unix_secs: 1_750_000_000,
+                expires_at_unix_secs: 1_760_000_000,
+                signing_key_id: "test-key".to_owned(),
+            },
+            &seed,
+        )
+        .unwrap();
+        assert!(matches!(
+            store.stage_signed_binary(
+                &min_sup_manifest,
+                &bin,
+                std::slice::from_ref(&trusted),
+                &opts
+            ),
+            Err(SlotError::RunnerUpgradeRequiresFreshInstall { .. })
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_fallback_binary_supersedes_active_slot_only_when_installer_changes_binary() {
+        let dir = test_root("fallback-reconcile");
+        let store = SlotStore::new(dir.join("supervisor"));
+        let fallback = dir.join("keeppeek.exe");
+        let slot_bin = dir.join("slot-v2.exe");
+        fs::write(&fallback, b"installer-v1-binary").unwrap();
+        fs::write(&slot_bin, b"slot-v2-binary").unwrap();
+
+        // First boot records fallback SHA-256 without clobbering slots.
+        let first = store
+            .reconcile_fallback_binary(ComponentKind::Core, &fallback)
+            .unwrap();
+        assert!(!first.superseded_slots);
+        assert!(first.fallback_sha256_hex.is_some());
+
+        // Stage and promote an A/B slot.
+        let staged = store
+            .stage_local_binary(
+                ComponentKind::Core,
+                &slot_bin,
+                ReleaseVersion::new(0, 1, 0),
+                1_750_000_000,
+                1,
+            )
+            .unwrap();
+        store
+            .commit_healthy(ComponentKind::Core, &staged.slot_id)
+            .unwrap();
+
+        // Normal restart with unchanged fallback keeps active A/B slot intact.
+        let same = store
+            .reconcile_fallback_binary(ComponentKind::Core, &fallback)
+            .unwrap();
+        assert!(!same.superseded_slots);
+        assert_eq!(
+            store.load_state().unwrap().core.active.as_ref(),
+            Some(&staged.slot_id)
+        );
+
+        // Fresh installer replaces fallback binary -> supersedes stale active slot!
+        fs::write(&fallback, b"installer-v3-breaking-runner-binary").unwrap();
+        let upgraded = store
+            .reconcile_fallback_binary(ComponentKind::Core, &fallback)
+            .unwrap();
+        assert!(upgraded.superseded_slots);
+        assert_ne!(upgraded.fallback_sha256_hex, first.fallback_sha256_hex);
+        let state = store.load_state().unwrap();
+        assert_eq!(state.core.active, None);
+        assert_eq!(state.core.pending, None);
+        assert_eq!(
+            state.core.last_fallback_sha256,
+            upgraded.fallback_sha256_hex
+        );
+
+        // Explicit reset_to_fallback clears active, pending, and recorded fallback hash.
+        let staged_again = store
+            .stage_local_binary(
+                ComponentKind::Core,
+                &slot_bin,
+                ReleaseVersion::new(0, 1, 0),
+                1_750_000_001,
+                1,
+            )
+            .unwrap();
+        assert!(staged_again.state.core.pending.is_some());
+        let reset = store.reset_to_fallback(ComponentKind::Core).unwrap();
+        assert_eq!(reset.core.active, None);
+        assert_eq!(reset.core.pending, None);
+        assert_eq!(reset.core.last_fallback_sha256, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

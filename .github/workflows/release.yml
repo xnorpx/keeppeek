@@ -239,12 +239,24 @@ jobs:
         if: matrix.platform == 'macos-aarch64'
         run: test "$(uname -m)" = arm64
       - name: Build release binary
+        env:
+          KEEPPEEK_BUILD_COMMIT_SHA: ${{ env.RELEASE_SHA }}
+          KEEPPEEK_BUILD_SEQ: ${{ needs.create-release.outputs.build_seq }}
+          KEEPPEEK_BUILD_CHANNEL: ${{ needs.create-release.outputs.channel }}
         run: cargo build --locked --release --bin keeppeek
       - name: Build release service binary
         if: runner.os == 'Windows'
+        env:
+          KEEPPEEK_BUILD_COMMIT_SHA: ${{ env.RELEASE_SHA }}
+          KEEPPEEK_BUILD_SEQ: ${{ needs.create-release.outputs.build_seq }}
+          KEEPPEEK_BUILD_CHANNEL: ${{ needs.create-release.outputs.channel }}
         run: cargo build --locked --release --bin keeppeek-service
       - name: Build release supervisor binary
         if: runner.os == 'Windows'
+        env:
+          KEEPPEEK_BUILD_COMMIT_SHA: ${{ env.RELEASE_SHA }}
+          KEEPPEEK_BUILD_SEQ: ${{ needs.create-release.outputs.build_seq }}
+          KEEPPEEK_BUILD_CHANNEL: ${{ needs.create-release.outputs.channel }}
         run: cargo build --locked --release -p keeppeek-supervisor --bin keeppeek-supervisor
       - name: Upload unsigned Windows binaries
         if: runner.os == 'Windows'
@@ -734,6 +746,7 @@ jobs:
               --version "$PACKAGE_VERSION" \
               --build-seq "$BUILD_SEQ" \
               --commit-sha "$COMMIT_SHA" \
+              --runner-protocol-version 1 \
               --platform "$platform" \
               --binary "$workdir/$binary" \
               --key-id "$key_id" \

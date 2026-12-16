@@ -18,6 +18,12 @@ use crate::version::{ReleaseVersion, UpdateChannel};
 /// Supported schema version for signed release manifests.
 pub const MANIFEST_SCHEMA_VERSION_V2: u32 = 2;
 
+/// Runner/supervisor contract revision supported by this supervisor build.
+///
+/// Increment only when a child executable requires a breaking supervisor or service-host upgrade
+/// delivered through a fresh installer.
+pub const CURRENT_RUNNER_PROTOCOL_VERSION: u32 = 1;
+
 /// Supported schema version for unsigned slot metadata (`local` and opt-in unsigned `main`).
 pub const LOCAL_SLOT_META_SCHEMA_V1: u32 = 1;
 
@@ -56,20 +62,38 @@ pub const MAX_MANIFEST_VALIDITY_SECS: u64 = 365 * 24 * 60 * 60;
 pub const MANIFEST_DOMAIN_SEPARATOR: &[u8] = b"keeppeek.release-manifest.v2\0";
 
 /// Compiled-in offline release Ed25519 verification keys.
-///
-/// Remains empty until release signing keys exist, so default `release` verification fails closed
-/// when no key matches `payload.signing_key_id`.
-pub const PINNED_RELEASE_KEYS: &[StaticTrustedSigningKey] = &[];
+pub const PINNED_RELEASE_KEYS: &[StaticTrustedSigningKey] = &[StaticTrustedSigningKey {
+    key_id: "keeppeek-release-2026",
+    public_key_bytes: [
+        0x4e, 0x91, 0xcb, 0x2c, 0x36, 0xcf, 0x18, 0x00, 0x7a, 0xf3, 0x15, 0x1d, 0xb7, 0x4f, 0x79,
+        0xf6, 0xf4, 0x8c, 0xdd, 0x14, 0x22, 0x41, 0xd9, 0xe1, 0xa0, 0x43, 0x9a, 0x31, 0x33, 0x41,
+        0xb7, 0xa4,
+    ],
+}];
 
 /// Compiled-in CI `main` channel Ed25519 verification keys, strictly isolated from `release`.
-pub const PINNED_MAIN_KEYS: &[StaticTrustedSigningKey] = &[];
+pub const PINNED_MAIN_KEYS: &[StaticTrustedSigningKey] = &[StaticTrustedSigningKey {
+    key_id: "keeppeek-main-2026",
+    public_key_bytes: [
+        0x28, 0xf7, 0xe0, 0xe3, 0x9d, 0x16, 0x8e, 0x2d, 0xab, 0xfc, 0x91, 0x7c, 0x02, 0x0f, 0x46,
+        0x9b, 0xf4, 0x66, 0xf2, 0x4c, 0xba, 0x7f, 0xed, 0x5b, 0x20, 0x30, 0x5d, 0x5a, 0x69, 0x48,
+        0x6a, 0xb7,
+    ],
+}];
 
 const _: () = {
     assert!(MANIFEST_DOMAIN_SEPARATOR.len() == 29);
     assert!(MANIFEST_DOMAIN_SEPARATOR[MANIFEST_DOMAIN_SEPARATOR.len() - 1] == 0);
+    assert!(CURRENT_RUNNER_PROTOCOL_VERSION >= 1);
     assert!(HASH_BUFFER_BYTES > 0);
     assert!(MAX_BINARY_SIZE_BYTES > 0);
     assert!(MAX_MANIFEST_VALIDITY_SECS > MAX_CLOCK_SKEW_SECS);
+    assert!(!PINNED_RELEASE_KEYS.is_empty());
+    assert!(!PINNED_MAIN_KEYS.is_empty());
+    assert!(
+        PINNED_RELEASE_KEYS[0].public_key_bytes.as_slice().len() == 32
+            && PINNED_MAIN_KEYS[0].public_key_bytes.as_slice().len() == 32
+    );
 };
 
 /// Compile-time pinned Ed25519 public verification key bound to a key identifier.
@@ -181,6 +205,10 @@ impl SchemaCompatibility {
     }
 }
 
+const fn default_runner_protocol_version() -> u32 {
+    CURRENT_RUNNER_PROTOCOL_VERSION
+}
+
 /// Unsigned metadata covered by the Manifest v2 Ed25519 signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -199,6 +227,12 @@ pub struct ReleaseManifestPayload {
     pub commit_sha: String,
     /// Monotonic storage schema revision. Increases count as breaking for rollback.
     pub storage_schema: u32,
+    /// Runner/supervisor contract revision required by this executable (defaults to `1`).
+    #[serde(default = "default_runner_protocol_version")]
+    pub runner_protocol_version: u32,
+    /// Minimum installed supervisor semantic version required to run this executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_supervisor_version: Option<ReleaseVersion>,
     /// Target `<os>-<arch>` platform string (for example `windows-x86_64`).
     pub platform: String,
     /// Executable filename expected inside the immutable version directory.
@@ -540,6 +574,42 @@ pub fn verify_manifest(
     verify_manifest_window(manifest, now_unix_secs)
 }
 
+/// Checks whether `payload` is compatible with the installed supervisor version and runner protocol.
+///
+/// Returns an operator-facing explanation when a major increment, newer runner protocol, or higher
+/// minimum supervisor version requires a fresh installer instead of an in-place slot swap.
+///
+/// # Errors
+/// Returns a human-readable incompatibility reason when a fresh installer is required.
+pub fn check_runner_compatibility(
+    payload: &ReleaseManifestPayload,
+    supervisor_version: ReleaseVersion,
+    current_runner_protocol: u32,
+) -> Result<(), String> {
+    if payload.component == ComponentKind::Core
+        && !supervisor_version.supports_in_place_upgrade_to(payload.version)
+    {
+        return Err(format!(
+            "Update {} crosses major line {}.x; run the latest installer to upgrade keeppeek-supervisor.",
+            payload.version, supervisor_version.major
+        ));
+    }
+    if payload.runner_protocol_version > current_runner_protocol {
+        return Err(format!(
+            "Update requires supervisor runner protocol v{} (installed: v{}); run the latest installer to upgrade keeppeek-supervisor.",
+            payload.runner_protocol_version, current_runner_protocol
+        ));
+    }
+    if let Some(min_version) = payload.min_supervisor_version
+        && supervisor_version < min_version
+    {
+        return Err(format!(
+            "Update requires keeppeek-supervisor >= {min_version} (installed: {supervisor_version}); run the latest installer to upgrade keeppeek-supervisor."
+        ));
+    }
+    Ok(())
+}
+
 /// Computes byte length and lowercase SHA-256 hex digest of `path` via streaming I/O.
 ///
 /// # Errors
@@ -678,6 +748,12 @@ fn validate_payload_structure(payload: &ReleaseManifestPayload) -> Result<(), Ma
             detail: "must be >= 1".to_owned(),
         });
     }
+    if payload.runner_protocol_version == 0 {
+        return Err(ManifestError::InvalidField {
+            field: "runner_protocol_version",
+            detail: "must be >= 1".to_owned(),
+        });
+    }
     validate_identifier("platform", &payload.platform, MAX_PLATFORM_BYTES)?;
     validate_safe_file_name(&payload.binary_name)?;
     validate_identifier("signing_key_id", &payload.signing_key_id, MAX_KEY_ID_BYTES)?;
@@ -763,6 +839,16 @@ fn canonical_transcript(payload: &ReleaseManifestPayload) -> Vec<u8> {
     push_field(&mut transcript, &payload.build_seq.to_string());
     push_field(&mut transcript, &payload.commit_sha);
     push_field(&mut transcript, &payload.storage_schema.to_string());
+    push_field(
+        &mut transcript,
+        &payload.runner_protocol_version.to_string(),
+    );
+    push_field(
+        &mut transcript,
+        &payload
+            .min_supervisor_version
+            .map_or_else(String::new, |version| version.to_string()),
+    );
     push_field(&mut transcript, &payload.platform);
     push_field(&mut transcript, &payload.binary_name);
     push_field(&mut transcript, &payload.sha256_hex);
@@ -803,5 +889,184 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_payload(
+        channel: UpdateChannel,
+        version: ReleaseVersion,
+        key_id: &str,
+    ) -> ReleaseManifestPayload {
+        ReleaseManifestPayload {
+            schema_version: MANIFEST_SCHEMA_VERSION_V2,
+            channel,
+            component: ComponentKind::Core,
+            version,
+            build_seq: u64::from(channel == UpdateChannel::Main) * 42,
+            commit_sha: "0123456789abcdef".to_owned(),
+            storage_schema: DEFAULT_STORAGE_SCHEMA,
+            runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
+            min_supervisor_version: None,
+            platform: current_platform(),
+            binary_name: ComponentKind::Core.current_binary_file_name().to_owned(),
+            sha256_hex: "ab".repeat(32),
+            size_bytes: 1024,
+            schema_compatibility: SchemaCompatibility::ExpandContract,
+            issued_at_unix_secs: 1_750_000_000,
+            expires_at_unix_secs: 1_760_000_000,
+            signing_key_id: key_id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn pinned_channel_keys_are_isolated_and_reject_wrong_keys_and_signatures() {
+        let main_keys = pinned_keys_for_channel(UpdateChannel::Main);
+        let release_keys = pinned_keys_for_channel(UpdateChannel::Release);
+        assert_eq!(main_keys.len(), 1);
+        assert_eq!(release_keys.len(), 1);
+        assert_eq!(main_keys[0].key_id, "keeppeek-main-2026");
+        assert_eq!(release_keys[0].key_id, "keeppeek-release-2026");
+        assert_ne!(
+            main_keys[0].public_key_bytes,
+            release_keys[0].public_key_bytes
+        );
+        assert!(pinned_keys_for_channel(UpdateChannel::Local).is_empty());
+
+        // Signing with an arbitrary seed under the pinned key ID must fail signature verification.
+        let fake_seed = [0x11_u8; 32];
+        let fake_main = sign_manifest(
+            sample_payload(
+                UpdateChannel::Main,
+                ReleaseVersion::new(0, 1, 0),
+                "keeppeek-main-2026",
+            ),
+            &fake_seed,
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_manifest(
+                &fake_main,
+                &main_keys,
+                UpdateChannel::Main,
+                &current_platform(),
+                1_750_000_000,
+            ),
+            Err(ManifestError::InvalidSignature)
+        ));
+        // Cross-channel key ID must fail with UnknownSigningKey on the opposite channel.
+        let fake_release = sign_manifest(
+            sample_payload(
+                UpdateChannel::Release,
+                ReleaseVersion::new(0, 1, 0),
+                "keeppeek-main-2026",
+            ),
+            &fake_seed,
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_manifest(
+                &fake_release,
+                &release_keys,
+                UpdateChannel::Release,
+                &current_platform(),
+                1_750_000_000,
+            ),
+            Err(ManifestError::UnknownSigningKey(id)) if id == "keeppeek-main-2026"
+        ));
+    }
+
+    #[test]
+    fn runner_compatibility_and_signature_binding_enforce_fresh_installer_rules() {
+        let seed = [0x33_u8; 32];
+        let trusted = TrustedSigningKey {
+            key_id: "synthetic-test-key".to_owned(),
+            public_key_bytes: public_key_from_seed(&seed).unwrap(),
+        };
+        let supervisor = ReleaseVersion::new(0, 1, 0);
+
+        let compatible = sample_payload(
+            UpdateChannel::Main,
+            ReleaseVersion::new(0, 2, 0),
+            "synthetic-test-key",
+        );
+        assert!(
+            check_runner_compatibility(&compatible, supervisor, CURRENT_RUNNER_PROTOCOL_VERSION)
+                .is_ok()
+        );
+
+        let mut higher_proto = compatible.clone();
+        higher_proto.runner_protocol_version = CURRENT_RUNNER_PROTOCOL_VERSION + 1;
+        let proto_err =
+            check_runner_compatibility(&higher_proto, supervisor, CURRENT_RUNNER_PROTOCOL_VERSION)
+                .unwrap_err();
+        assert!(proto_err.contains("runner protocol v2"));
+
+        let mut higher_min_sup = compatible.clone();
+        higher_min_sup.min_supervisor_version = Some(ReleaseVersion::new(0, 2, 0));
+        let min_err = check_runner_compatibility(
+            &higher_min_sup,
+            supervisor,
+            CURRENT_RUNNER_PROTOCOL_VERSION,
+        )
+        .unwrap_err();
+        assert!(min_err.contains("keeppeek-supervisor >= 0.2.0"));
+
+        let major_bump = sample_payload(
+            UpdateChannel::Release,
+            ReleaseVersion::new(1, 0, 0),
+            "synthetic-test-key",
+        );
+        let major_err =
+            check_runner_compatibility(&major_bump, supervisor, CURRENT_RUNNER_PROTOCOL_VERSION)
+                .unwrap_err();
+        assert!(major_err.contains("major line 0.x"));
+
+        // Ed25519 signature binds runner_protocol_version and min_supervisor_version.
+        let mut signed = sign_manifest(compatible, &seed).unwrap();
+        verify_manifest(
+            &signed,
+            std::slice::from_ref(&trusted),
+            UpdateChannel::Main,
+            &current_platform(),
+            1_750_000_000,
+        )
+        .unwrap();
+        signed.payload.runner_protocol_version = 2;
+        assert!(matches!(
+            verify_manifest(
+                &signed,
+                std::slice::from_ref(&trusted),
+                UpdateChannel::Main,
+                &current_platform(),
+                1_750_000_000,
+            ),
+            Err(ManifestError::InvalidSignature)
+        ));
+
+        // Legacy JSON omitting runner_protocol_version and min_supervisor_version defaults safely.
+        let legacy_json = serde_json::json!({
+            "schema_version": MANIFEST_SCHEMA_VERSION_V2,
+            "channel": "release",
+            "component": "keeppeek",
+            "version": "0.1.0",
+            "build_seq": 0,
+            "commit_sha": "0123456789abcdef",
+            "storage_schema": DEFAULT_STORAGE_SCHEMA,
+            "platform": current_platform(),
+            "binary_name": ComponentKind::Core.current_binary_file_name(),
+            "sha256_hex": "ab".repeat(32),
+            "size_bytes": 1024,
+            "schema_compatibility": "expand_contract",
+            "issued_at_unix_secs": 1_750_000_000_u64,
+            "expires_at_unix_secs": 1_760_000_000_u64,
+            "signing_key_id": "synthetic-test-key"
+        });
+        let parsed: ReleaseManifestPayload = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(parsed.runner_protocol_version, 1);
+        assert_eq!(parsed.min_supervisor_version, None);
     }
 }
