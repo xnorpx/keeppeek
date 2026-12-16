@@ -6,7 +6,7 @@ use crate::{
     storage::{catalog::CatalogStats, demand::RecordingDemandHealth},
     webrtc::WebRtcHealth,
 };
-use chrono::{Local, Offset as _, Utc};
+use chrono::{DateTime, Local, Offset as _, Utc};
 use chrono_tz::Tz;
 use serde::Serialize;
 use std::{
@@ -554,7 +554,42 @@ pub struct SupervisorUpdateStatus {
     pub status_detail: Option<String>,
 }
 
-const MAX_TIMEZONE_NAME_BYTES: usize = 128;
+pub(crate) const MAX_TIMEZONE_NAME_BYTES: usize = 128;
+
+fn configured_site_timezone_at(
+    configured: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<(String, i32)> {
+    let raw = configured?;
+    if raw.is_empty()
+        || raw.len() > MAX_TIMEZONE_NAME_BYTES
+        || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+        || raw.trim() != raw
+    {
+        return None;
+    }
+    let tz = Tz::from_str(raw).ok()?;
+    let offset_seconds = now.with_timezone(&tz).offset().fix().local_minus_utc();
+    Some((tz.name().to_owned(), offset_seconds))
+}
+
+/// Resolves the site timezone name and UTC offset in seconds at `now`, falling back to host detection.
+#[must_use]
+pub(crate) fn resolve_site_timezone_at(
+    configured: Option<&str>,
+    now: DateTime<Utc>,
+) -> (Option<String>, Option<i32>) {
+    if let Some((name, offset_seconds)) = configured_site_timezone_at(configured, now) {
+        return (Some(name), Some(offset_seconds));
+    }
+    detect_system_timezone()
+}
+
+/// Resolves the site timezone name and current UTC offset in seconds, falling back to host detection.
+#[must_use]
+pub(crate) fn resolve_site_timezone(configured: Option<&str>) -> (Option<String>, Option<i32>) {
+    resolve_site_timezone_at(configured, Utc::now())
+}
 
 /// Resolves the host timezone name and current UTC offset in seconds.
 #[must_use]
@@ -1676,6 +1711,71 @@ mod tests {
         {
             assert!(first.process.tasks.is_some());
             assert!(second.process.tasks.is_some());
+        }
+    }
+
+    #[test]
+    fn resolve_site_timezone_reports_canonical_name_and_dst_accurate_offsets() {
+        use chrono::TimeZone as _;
+
+        let winter = Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap();
+        let summer = Utc.with_ymd_and_hms(2026, 7, 15, 12, 0, 0).unwrap();
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), winter),
+            (Some("America/Los_Angeles".to_owned()), Some(-28_800))
+        );
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), summer),
+            (Some("America/Los_Angeles".to_owned()), Some(-25_200))
+        );
+
+        let before_spring = Utc.with_ymd_and_hms(2026, 3, 8, 9, 59, 59).unwrap();
+        let at_spring = Utc.with_ymd_and_hms(2026, 3, 8, 10, 0, 0).unwrap();
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), before_spring).1,
+            Some(-28_800)
+        );
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), at_spring).1,
+            Some(-25_200)
+        );
+
+        let before_fall = Utc.with_ymd_and_hms(2026, 11, 1, 8, 59, 59).unwrap();
+        let at_fall = Utc.with_ymd_and_hms(2026, 11, 1, 9, 0, 0).unwrap();
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), before_fall).1,
+            Some(-25_200)
+        );
+        assert_eq!(
+            resolve_site_timezone_at(Some("America/Los_Angeles"), at_fall).1,
+            Some(-28_800)
+        );
+
+        assert_eq!(
+            resolve_site_timezone_at(Some("Asia/Kolkata"), winter),
+            (Some("Asia/Kolkata".to_owned()), Some(19_800))
+        );
+        assert_eq!(
+            resolve_site_timezone_at(Some("Asia/Kathmandu"), winter),
+            (Some("Asia/Kathmandu".to_owned()), Some(20_700))
+        );
+        assert_eq!(
+            resolve_site_timezone_at(Some("UTC"), winter),
+            (Some("UTC".to_owned()), Some(0))
+        );
+    }
+
+    #[test]
+    fn resolve_site_timezone_falls_back_to_host_detection_when_unset_or_invalid() {
+        let detected = detect_system_timezone();
+        assert!(detected.1.is_some());
+        assert_eq!(resolve_site_timezone(None), detected);
+        for invalid in ["", "Invalid/Zone", " America/Los_Angeles ", "UTC\n"] {
+            assert_eq!(
+                resolve_site_timezone(Some(invalid)),
+                detected,
+                "{invalid:?}"
+            );
         }
     }
 }

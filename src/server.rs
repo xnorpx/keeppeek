@@ -9711,6 +9711,7 @@ fn export_history_bytes(jobs: &HashMap<String, ExportJobRecord>) -> anyhow::Resu
 pub struct ServerState {
     host: String,
     port: u16,
+    site_timezone: Option<String>,
     access_key: Arc<RwLock<AccessKey>>,
     access_manager: AccessManager,
     authentication: Arc<Mutex<authentication::Registry>>,
@@ -9962,6 +9963,7 @@ impl ServerState {
         Self {
             host: config.host.clone(),
             port: config.port,
+            site_timezone: config.server.site_timezone.clone(),
             access_key: Arc::new(RwLock::new(config.access_key)),
             access_manager,
             authentication: Arc::new(Mutex::new(authentication::Registry::new(
@@ -13313,6 +13315,12 @@ fn collect_server_health(
         }
     };
     if history_mode == HealthHistoryMode::Full {
+        if let Some(configured_timezone) = state.site_timezone.as_deref() {
+            let (timezone_name, timezone_offset_seconds) =
+                crate::health::resolve_site_timezone(Some(configured_timezone));
+            system.timezone_name = timezone_name;
+            system.timezone_offset_seconds = timezone_offset_seconds;
+        }
         system.config_file_path =
             supervisor_updates::sanitized_config_file_path(state.camera_config_path.as_deref());
         system.supervisor = Some(state.supervisor_runtime.status());
@@ -29407,5 +29415,101 @@ mod tests {
                 .snapshot(session_id, "excessive-subnets")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn server_health_and_proto_snapshot_project_configured_site_timezone() {
+        let config = Config {
+            server: crate::config::ServerConfig {
+                site_timezone: Some("Asia/Kolkata".to_owned()),
+            },
+            ..Config::default()
+        };
+        let storage = StorageConfig {
+            long_term_path: std::env::temp_dir().join(format!(
+                "keeppeek-server-tz-health-{}",
+                rand::random::<u64>()
+            )),
+            ..StorageConfig::default()
+        };
+        let state = ServerState::new(
+            &config,
+            &HashMap::new(),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(TEST_RECORDING_DEMAND_GRACE),
+            WebRtc::new(),
+        );
+        let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+
+        let health = server_health(&router_tx, &state);
+        assert_eq!(health.system.timezone_name.as_deref(), Some("Asia/Kolkata"));
+        assert_eq!(health.system.timezone_offset_seconds, Some(19_800));
+
+        let snapshot = health_snapshot::proto_health_snapshot(&state, health);
+        let system = snapshot.system.expect("system snapshot must be present");
+        assert_eq!(system.timezone_name.as_deref(), Some("Asia/Kolkata"));
+        assert_eq!(system.timezone_offset_seconds, Some(19_800));
+
+        let (live_health, _) = collect_server_health(
+            &router_tx,
+            &state,
+            HealthRegistry::local_stream_snapshot,
+            HealthHistoryMode::LiveOnly,
+        );
+        assert_eq!(live_health.system.timezone_name, None);
+        assert_eq!(live_health.system.timezone_offset_seconds, None);
+
+        let _ = std::fs::remove_dir_all(&storage.long_term_path);
+    }
+
+    #[test]
+    fn timelapse_camera_site_timezone_prefers_privacy_schedule_then_server_override_then_utc() {
+        let mut config = Config {
+            server: crate::config::ServerConfig {
+                site_timezone: Some("Asia/Kolkata".to_owned()),
+            },
+            ..Config::default()
+        };
+        config.privacy.cameras.insert(
+            "cam-privacy".to_owned(),
+            crate::privacy::PrivacySchedule {
+                enabled: true,
+                timezone: "Europe/Berlin".to_owned(),
+                windows: Vec::new(),
+                temporary_override: None,
+                keep_camera_connected: true,
+            },
+        );
+        let storage = StorageConfig {
+            long_term_path: std::env::temp_dir().join(format!(
+                "keeppeek-server-tz-timelapse-{}",
+                rand::random::<u64>()
+            )),
+            ..StorageConfig::default()
+        };
+        let state = ServerState::new(
+            &config,
+            &HashMap::new(),
+            &HashMap::new(),
+            &storage,
+            RecordingDemand::new(TEST_RECORDING_DEMAND_GRACE),
+            WebRtc::new(),
+        );
+
+        assert_eq!(
+            timelapse::camera_site_timezone(&state, "cam-privacy"),
+            "Europe/Berlin"
+        );
+        assert_eq!(
+            timelapse::camera_site_timezone(&state, "cam-default"),
+            "Asia/Kolkata"
+        );
+        assert_eq!(
+            timelapse::camera_site_timezone(&ServerState::empty(), "cam-default"),
+            "UTC"
+        );
+
+        let _ = std::fs::remove_dir_all(&storage.long_term_path);
     }
 }
