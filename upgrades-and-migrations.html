@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ef0e42de.js";
+            window.path_to_searchindex_js = "searchindex-3bfd2c25.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -183,10 +183,17 @@
                     <main>
                         <h1 id="upgrades-and-migrations"><a class="header" href="#upgrades-and-migrations">Upgrades and migrations</a></h1>
 <p>Upgrade KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, handle startup migrations, relocate storage deliberately, and roll back safely.</p>
-<p>Upgrades require host-operator privileges and <strong>Administrator</strong> access. Background auto-updating stays off by default (<code>[updates].mode = "notify"</code>). Standalone installs replace binaries or container images manually. Supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support explicit update checks and live A/B slot updates across signed channels.</p>
+<p>Upgrades require host-operator privileges and <strong>Administrator</strong> access. Automatic installs stay off by default (<code>[updates].mode = "notify"</code>). Standalone installs replace binaries or container images manually. Supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support background checks, manual <strong>Update now</strong>, and live A/B slot auto-updates across signed channels.</p>
 <p>Always run application upgrades separately from storage moves or configuration imports. Rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
 <h2 id="pre-upgrade-checklist"><a class="header" href="#pre-upgrade-checklist">Pre-upgrade checklist</a></h2>
-<p><strong>Settings → System &amp; updates</strong> shows the running version, host, uptime, and <strong>Restart</strong>. When <code>keeppeek-supervisor</code> runs KeepPeek, <strong>Update channel</strong> shows the active channel (<code>release</code>, <code>main</code>, or CLI-only <code>local</code>) and mode (<code>notify</code> or <code>auto</code>). Administrators can also run <strong>Check for updates</strong>. Standalone and container installs report unsupervised manual-upgrade mode.</p>
+<p><strong>Settings → System &amp; updates</strong> opens the <strong>About</strong> panel and <strong>Update policy</strong> controls alongside host status and <strong>Restart</strong>. The <strong>About</strong> panel shows the running version, build channel, commit SHA, build number, and active supervisor slot. It also shows the live update status: <strong>Up to date</strong>, <strong>Update available</strong>, or <strong>Installer required</strong>.</p>
+<p>Administrators pick one of three <strong>Update policy</strong> options in <strong>Settings → System &amp; updates</strong>:</p>
+<ul>
+<li><strong>Master builds</strong> (<code>channel = "main"</code>, <code>mode = "auto"</code>): Checks and installs signed rolling <code>master</code> builds automatically during runtime.</li>
+<li><strong>Releases</strong> (<code>channel = "release"</code>, <code>mode = "auto"</code>): Checks and installs signed SemVer releases automatically during runtime.</li>
+<li><strong>Manual</strong> (<code>mode = "manual"</code>): Disables background checks and automatic installs while keeping the configured channel.</li>
+</ul>
+<p>Policy changes save to <code>[updates]</code> in <code>config.toml</code> and reload supervisor policy live. When supervised, Administrators can run <strong>Check for updates</strong> and select <strong>Update now</strong> to install a compatible signed update on demand. Standalone and container installs report unsupervised mode.</p>
 <p>Before replacing the binary or container:</p>
 <ol>
 <li>Record the running version, install method, OS service account, and listener address.</li>
@@ -208,7 +215,7 @@
 <tbody>
 <tr><td><strong>Linux (Docker)</strong></td><td>Release image (pin digest)</td><td>Container runtime</td><td>Keep <code>/config</code> and media mounts. UID <code>65532</code> must keep write access. Container replacement discards the writable layer.</td></tr>
 <tr><td><strong>macOS</strong></td><td>Apple Silicon (<code>arm64</code>) <code>.dmg</code> + <code>.sha256</code></td><td>Per-user <code>launchd</code> (<code>com.keeppeek</code>)</td><td>Opening new <code>KeepPeek.app</code> rewrites the LaunchAgent plist. Recheck local service edits afterward.</td></tr>
-<tr><td><strong>Windows</strong></td><td>Architecture installer</td><td>SCM (<code>KeepPeekService</code>)</td><td>Installer stops, deletes, and recreates the service. Recheck custom SCM account, recovery, and env edits.</td></tr>
+<tr><td><strong>Windows</strong></td><td>Architecture installer or runtime A/B <code>keeppeek.exe</code></td><td>SCM (<code>KeepPeekService</code>)</td><td>First install registers <code>KeepPeekService</code> with embedded <code>keeppeek-supervisor</code>. Runtime updates swap <code>keeppeek.exe</code> live until a breaking runner change requires the installer. Re-running the installer recreates the service, so recheck custom SCM edits.</td></tr>
 <tr><td><strong>Standalone binary</strong></td><td>Platform binary</td><td>Custom / manual</td><td>Pass the same <code>--config &lt;path&gt;</code> and environment. Sibling <code>secrets.toml</code> follows <code>--config</code>.</td></tr>
 </tbody>
 </table>
@@ -233,7 +240,13 @@ tail -n 100 ~/Library/Logs/KeepPeek/keeppeek.log ~/Library/Logs/KeepPeek/keeppee
 </code></pre>
 <p>See the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/macos-installation.md">macOS installation guide</a> for signing and notarization details.</p>
 <h3 id="windows"><a class="header" href="#windows">Windows</a></h3>
-<p>Run the installer for your host architecture. When <code>KeepPeekService</code> exists, the installer selects the service component by default. It stops and deletes the old registration, replaces <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>, and recreates and starts <code>KeepPeekService</code>.</p>
+<p>Windows separates first-time installation from runtime updates:</p>
+<ul>
+<li><strong>First-time install:</strong> Run the architecture installer (<code>keeppeek-&lt;tag&gt;-windows-&lt;arch&gt;-installer.exe</code>). The installer places <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code> on disk. It registers <code>KeepPeekService</code> with an embedded <code>keeppeek-supervisor</code> runtime.</li>
+<li><strong>Runtime updates (Master builds or Releases):</strong> After first install, KeepPeek does not re-run the installer for routine updates. The supervisor downloads only the signed <code>keeppeek.exe</code> binary and Manifest v2 into an immutable A/B slot. It checks the Ed25519 signature, SHA-256 digest, and runner compatibility before swapping live. Each swap enforces a 30-second readiness probe and a 5-second probation window, with automatic rollback on failure.</li>
+<li><strong>Breaking runner or supervisor updates:</strong> A release may increase <code>runner_protocol_version</code>, raise <code>min_supervisor_version</code>, or increment the major version. When that happens, KeepPeek refuses in-place slot swaps, shows <strong>Installer required</strong> in <strong>About</strong>, and links to the fresh Windows installer. Re-running the Windows installer replaces <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>. On the next service start, the supervisor detects the updated installer binary and supersedes stale pre-installer slots automatically.</li>
+</ul>
+<p>When <code>KeepPeekService</code> already exists, the installer selects the service component by default. It stops and deletes the old registration, replaces the installed binaries, and recreates and starts <code>KeepPeekService</code>.</p>
 <p>Record custom SCM identity, startup, recovery, and environment settings before running the installer. Service recreation clears SCM customizations, so check and reapply them afterward.</p>
 <p>From an elevated PowerShell prompt, inspect or control the service. Poll <code>sc.exe query</code> between <code>stop</code> and <code>start</code> because <code>sc.exe stop</code> returns before exit finishes:</p>
 <pre><code class="language-powershell">sc.exe query KeepPeekService
@@ -248,19 +261,19 @@ sc.exe start KeepPeekService
 <ul>
 <li><strong>Three explicit update channels:</strong>
 <ul>
-<li><code>release</code>: Latest compatible SemVer release on GitHub Releases (<code>xnorpx/keeppeek</code>). Enforces Ed25519 Manifest v2 signatures pinned to the release channel key set.</li>
-<li><code>main</code>: Rolling <code>main</code> branch builds under the <code>master</code> prerelease tag. Uses Manifest v2 signatures pinned to a separate <code>main</code>-channel key set (or dev-only <code>--allow-unsigned-sha256</code> + <code>--allow-unsigned-main</code>).</li>
+<li><code>release</code> (<strong>Releases</strong>): Latest compatible SemVer release on GitHub Releases (<code>xnorpx/keeppeek</code>). Enforces Ed25519 Manifest v2 signatures pinned to the release channel key set.</li>
+<li><code>main</code> (<strong>Master builds</strong>): Rolling <code>main</code> branch builds under the <code>master</code> prerelease tag. Uses Manifest v2 signatures pinned to a separate <code>main</code>-channel key set (or dev-only <code>--allow-unsigned-sha256</code> + <code>--allow-unsigned-main</code>).</li>
 <li><code>local</code>: Local developer builds staged from disk (<code>target/debug/keeppeek[.exe]</code> or <code>target/release/keeppeek[.exe]</code>). Requires <code>--allow-local</code> at runtime and never persists in <code>config.toml</code>.</li>
 </ul>
 </li>
-<li><strong>SemVer major-version fresh-install policy:</strong>
+<li><strong>Fresh-install compatibility policy:</strong>
 <ul>
-<li>Pre-1.0 (<code>0.x.y</code>): Breaking API or schema changes may land within <code>0.x.y</code>. KeepPeek allows in-place updates across <code>0.x.y</code>.</li>
-<li>Post-1.0 (<code>&gt;= 1.0.0</code>): Minor and patch updates are additive and run in place on the same major line.</li>
-<li>Major version increments (<code>0.x -&gt; 1.0</code>, <code>1.x -&gt; 2.0</code>): Blocked in place (<code>MajorUpgradeRequiresFreshInstall</code>) because you must update the supervisor itself via fresh install. <code>keeppeek-supervisor check</code> reports both the latest compatible in-place version and any newer major version.</li>
+<li>Pre-1.0 (<code>0.x.y</code>): KeepPeek allows in-place slot updates across <code>0.x.y</code> while runner compatibility holds.</li>
+<li>Post-1.0 (<code>&gt;= 1.0.0</code>): Minor and patch updates run in place on the same major line while runner compatibility holds.</li>
+<li>Breaking runner or major updates: KeepPeek blocks in-place swaps when <code>runner_protocol_version</code> increases, <code>min_supervisor_version</code> exceeds the running supervisor, or the major version increments. <code>keeppeek-supervisor check</code> reports the breaking reason and installer URL, and <strong>About</strong> shows <strong>Installer required</strong> with a fresh-installer link.</li>
 </ul>
 </li>
-<li><strong>Security and lifecycle guarantees:</strong> Every supervisor start checks owner-only ACLs on <code>&lt;supervisor_root&gt;</code> when <code>--enforce-root-acl</code> or <code>--allow-local</code> is set (and always in <code>keeppeek-service.exe</code>). It rechecks Manifest v2 Ed25519 signatures and binary digests before each slot launch without expiry bricking. It rolls back automatically on probation failure and keeps only the 2 most recent unreferenced slots.</li>
+<li><strong>Security and lifecycle guarantees:</strong> Every supervisor start checks owner-only ACLs on <code>&lt;supervisor_root&gt;</code> when you pass <code>--enforce-root-acl</code> or <code>--allow-local</code> (and always in <code>keeppeek-service.exe</code>). It rechecks Manifest v2 Ed25519 signatures and binary digests before each slot start without expiry bricking. It enforces a 30-second readiness probe and 5-second probation window, rolls back automatically on failure, and keeps only 2 unreferenced slots.</li>
 <li><strong>Host firewall rules on supervised upgrades:</strong> Each applied version starts from a new <code>&lt;supervisor_root&gt;/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> path. Path-based firewalls (<strong>Windows Defender Firewall</strong> and <strong>macOS Application Firewall</strong>) can block the new binary until updated, while Linux <code>ufw</code>/<code>firewalld</code> port rules stay unaffected. On Windows, apply the recommended <code>Private</code> profile setup (<code>NotifyOnListen False</code> and <code>Program: Any</code> TCP/UDP rules) so supervised upgrades pass without per-version firewall edits. See <a href="./battery-cameras-and-push-ingest.html#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>.</li>
 </ul>
 <pre><code class="language-sh"># Check for compatible updates (and surface newer major versions requiring fresh install)
@@ -278,7 +291,7 @@ keeppeek-supervisor update --root &lt;dir&gt; --channel local --binary target/de
 keeppeek-supervisor status --root &lt;dir&gt; --json
 keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </code></pre>
-<p>Background auto-polling stays off by default (<code>[updates].mode = "notify"</code>). On Linux <code>systemd</code>, keep the default <code>KillMode=control-group</code> so hard supervisor shutdown also stops child processes.</p>
+<p>Automatic installs stay off by default (<code>[updates].mode = "notify"</code> checks in the background without installing). Set <code>[updates].mode = "manual"</code> to disable background checks. Pick <strong>Master builds</strong> or <strong>Releases</strong> in <strong>Settings → System &amp; updates</strong> for automatic runtime updates. On Linux <code>systemd</code>, keep the default <code>KillMode=control-group</code> so hard supervisor shutdown also stops child processes.</p>
 <h2 id="what-startup-migrates"><a class="header" href="#what-startup-migrates">What startup migrates</a></h2>
 <p>When a current <code>config.toml</code> section does not exist, startup imports supported legacy sidecar files, writes <code>config.toml</code> atomically, and deletes the retired input on success. Keep an offline pre-upgrade copy if you need original inputs.</p>
 <div class="table-wrapper">

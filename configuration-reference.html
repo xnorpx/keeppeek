@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ef0e42de.js";
+            window.path_to_searchindex_js = "searchindex-3bfd2c25.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -245,7 +245,7 @@
 <tr><td><code>[runtime_profiles]</code></td><td><code>ProfileRegistry</code></td><td>Runtime camera policy profiles and selection</td><td>Server-managed</td><td>Live (UI/API)</td><td><a href="#runtime-profiles">Runtime profiles</a></td></tr>
 <tr><td><code>[state_store]</code></td><td><code>server::state_store_settings</code></td><td>Settings-backed <code>StateStore</code> adapter namespaces</td><td>Server-managed</td><td>Live (API)</td><td><a href="#settings-backed-state-store">Settings-backed state store</a></td></tr>
 <tr><td><code>[storage_migration]</code></td><td><code>StorageMigration</code></td><td>Staged legacy storage-path move journal</td><td>Server-managed</td><td>Startup migration</td><td><a href="#pending-storage-migration">Pending storage migration</a></td></tr>
-<tr><td><code>[updates]</code></td><td><code>UpdatesConfig</code></td><td>Host-operator supervisor update channel and mode</td><td>Host operator</td><td>Supervisor start / update poll</td><td><a href="#supervisor-update-policy">Supervisor update policy</a></td></tr>
+<tr><td><code>[updates]</code></td><td><code>UpdatesConfig</code></td><td>Supervisor update channel and mode</td><td>Operator (Administrator UI/API or file)</td><td>Live (UI/API) / Supervisor poll</td><td><a href="#supervisor-update-policy">Supervisor update policy</a></td></tr>
 <tr><td><code>[homekit]</code></td><td><code>homekit::config::HomeKitConfig</code></td><td>Global Apple HomeKit HAP camera export settings</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
 <tr><td><code>[homekit.cameras."&lt;profile_identity&gt;"]</code></td><td><code>homekit::config::CameraHomeKitConfig</code></td><td>Per-camera HomeKit opt-in, display name, media</td><td>Operator</td><td>Live (UI/API) / Restart (file)</td><td><a href="#apple-homekit-export">Apple HomeKit export</a></td></tr>
 </tbody>
@@ -400,18 +400,26 @@ site_timezone = "America/Los_Angeles"
 </table>
 </div>
 <h3 id="supervisor-update-policy"><a class="header" href="#supervisor-update-policy">Supervisor update policy</a></h3>
-<p><strong>Type:</strong> <code>UpdatesConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[updates]</code> | <strong>Ownership:</strong> Host operator (never overwritten by child settings saves or <code>POST /config/apply</code> restores) | <strong>Apply:</strong> Supervisor start / update commands | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a></p>
+<p><strong>Type:</strong> <code>UpdatesConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[updates]</code> | <strong>Ownership:</strong> Operator (Administrator UI/API or file) | <strong>Apply:</strong> Live (UI/API) / Supervisor poll | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a></p>
+<p>Administrators can edit <code>[updates]</code> live from <strong>Settings → System &amp; updates</strong>. KeepPeek saves the change to <code>config.toml</code> and reloads supervisor policy live. Ordinary server settings saves and <code>POST /config/apply</code> restores preserve <code>[updates]</code>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
 </thead>
 <tbody>
-<tr><td><code>channel</code></td><td>Optional <code>UpdatesChannel</code></td><td>Absent</td><td>Allowed values: <code>"release"</code> (stable SemVer releases on the current major line) or <code>"main"</code> (rolling <code>main</code> builds under the <code>master</code> prerelease tag). KeepPeek rejects <code>"local"</code> in <code>config.toml</code> and requires <code>--allow-local</code>.</td></tr>
-<tr><td><code>mode</code></td><td><code>UpdatesMode</code></td><td><code>"notify"</code></td><td>Allowed values: <code>"notify"</code> (default, polls only without automatic install) or <code>"auto"</code> (reserved for future opt-in automatic scheduling). Omitted from <code>config.toml</code> when unset or default.</td></tr>
+<tr><td><code>channel</code></td><td>Optional <code>UpdatesChannel</code></td><td>Absent</td><td>Allowed values: <code>"release"</code> (<strong>Releases</strong>, SemVer releases on the current major line) or <code>"main"</code> (<strong>Master builds</strong>, rolling <code>main</code> builds under the <code>master</code> prerelease tag). KeepPeek rejects <code>"local"</code> in <code>config.toml</code> and requires <code>--allow-local</code>.</td></tr>
+<tr><td><code>mode</code></td><td><code>UpdatesMode</code></td><td><code>"notify"</code></td><td>Allowed values: <code>"manual"</code>, <code>"notify"</code> (default), or <code>"auto"</code>. KeepPeek omits <code>[updates]</code> when <code>channel</code> is absent and <code>mode</code> is <code>"notify"</code>.</td></tr>
 </tbody>
 </table>
 </div>
+<p>In <strong>Settings → System &amp; updates</strong>, <strong>Master builds</strong> saves <code>channel = "main"</code> with <code>mode = "auto"</code>. <strong>Releases</strong> saves <code>channel = "release"</code> with <code>mode = "auto"</code>, and <strong>Manual</strong> saves <code>mode = "manual"</code>.</p>
+<p><strong>Update modes:</strong></p>
+<ul>
+<li><code>"manual"</code>: Disables background update polls and automatic installs. Administrators can still run manual <code>Check for updates</code> and <code>Update now</code> actions when supervised.</li>
+<li><code>"notify"</code>: Polls in the background and reports status in <strong>About</strong> without automatic installs.</li>
+<li><code>"auto"</code>: Polls in the background and downloads only the signed core <code>keeppeek</code> binary and Manifest v2. The supervisor validates the Ed25519 signature, SHA-256 digest, and runner compatibility. It stages the binary into a new A/B slot and restarts <code>keeppeek</code> live with automatic rollback on failure.</li>
+</ul>
 <h2 id="guest-review-deployment-policy"><a class="header" href="#guest-review-deployment-policy">Guest review deployment policy</a></h2>
 <p><strong>Type:</strong> <code>sharing::SharingConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[sharing]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (Admin control command) / Restart (manual file edit) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config/sharing.rs">src/config/sharing.rs</a></p>
 <p>Guest sharing defaults to disabled. These fields do not configure a tunnel, relay, DNS, TLS certificate, or network exposure. Provide a reachable HTTPS origin separately.</p>
