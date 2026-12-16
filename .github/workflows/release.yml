@@ -748,7 +748,7 @@ jobs:
     name: Build container image (${{ matrix.platform }})
     needs: create-release
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -776,6 +776,7 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          cache-from: type=gha
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
       - name: Export image digest

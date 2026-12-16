@@ -1,4 +1,5 @@
 mod camera_database;
+mod ui_build;
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +24,7 @@ const CAMERA_DATABASE_FILES: &[&str] = &["cameras.json", "cameras.csv", "release
 const UI_BUILD_DIR_ENV: &str = "KEEPPEEK_UI_BUILD_DIR";
 const UI_BUILD_LOCK_RETRY: Duration = Duration::from_millis(100);
 const UI_BUILD_LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const UI_BUILD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const UI_INPUTS: &[&str] = &[
     "ui/src",
@@ -51,6 +53,28 @@ fn main() -> io::Result<()> {
     download_camera_database()?;
     generate_protobuf()?;
 
+    let ui_build_dir = prepare_ui_build(&manifest_dir)?;
+    println!(
+        "cargo:rustc-env={UI_BUILD_DIR_ENV}={}",
+        ui_build_dir.display()
+    );
+
+    Ok(())
+}
+
+fn prepare_ui_build(manifest_dir: &Path) -> io::Result<PathBuf> {
+    println!(
+        "cargo:rerun-if-env-changed={}",
+        ui_build::PREBUILT_UI_DIR_ENV
+    );
+    if let Some(prebuilt_dir) = ui_build::resolve_prebuilt_ui_dir(
+        manifest_dir,
+        env::var_os(ui_build::PREBUILT_UI_DIR_ENV).as_deref(),
+    )? {
+        emit_rerun_if_changed(&prebuilt_dir, true)?;
+        return Ok(prebuilt_dir);
+    }
+
     for input in UI_INPUTS {
         emit_rerun_if_changed(&manifest_dir.join(input), true)?;
     }
@@ -66,11 +90,11 @@ fn main() -> io::Result<()> {
     let cargo_ui_dir = cargo_ui_root.join(format!("{:016x}", out_dir_hasher.finish()));
     let ui_build_dir = cargo_ui_dir.join("build");
     let ui_build_lock = acquire_ui_build_lock(&cargo_ui_root)?;
-    let status = Command::new("bun")
+    let mut child = Command::new("bun")
         .args(["run", "build"])
         .current_dir(&ui_dir)
         .env(UI_BUILD_DIR_ENV, &ui_build_dir)
-        .status()
+        .spawn()
         .map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -80,6 +104,7 @@ fn main() -> io::Result<()> {
                 ),
             )
         })?;
+    let status = ui_build::wait_child_with_timeout(&mut child, UI_BUILD_TIMEOUT)?;
     if !status.success() {
         return Err(io::Error::other(
             "KeepPeek UI build failed. Run `bun install` in ui and try again.",
@@ -93,12 +118,7 @@ fn main() -> io::Result<()> {
         )));
     }
     drop(ui_build_lock);
-    println!(
-        "cargo:rustc-env={UI_BUILD_DIR_ENV}={}",
-        ui_build_dir.display()
-    );
-
-    Ok(())
+    Ok(ui_build_dir)
 }
 
 fn generate_protobuf() -> io::Result<()> {
