@@ -58,7 +58,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 | `[runtime_profiles]`                        | `ProfileRegistry`                        | Runtime camera policy profiles and selection       | Server-managed                           | Live (UI/API)                                    | [Runtime profiles](#runtime-profiles)                                           |
 | `[state_store]`                             | `server::state_store_settings`           | Settings-backed `StateStore` adapter namespaces    | Server-managed                           | Live (API)                                       | [Settings-backed state store](#settings-backed-state-store)                     |
 | `[storage_migration]`                       | `StorageMigration`                       | Staged legacy storage-path move journal            | Server-managed                           | Startup migration                                | [Pending storage migration](#pending-storage-migration)                         |
-| `[updates]`                                 | `UpdatesConfig`                          | Host-operator supervisor update channel and mode   | Host operator                            | Supervisor start / update poll                   | [Supervisor update policy](#supervisor-update-policy)                           |
+| `[updates]`                                 | `UpdatesConfig`                          | Supervisor update channel and mode                 | Operator (Administrator UI/API or file)  | Live (UI/API) / Supervisor poll                  | [Supervisor update policy](#supervisor-update-policy)                           |
 | `[homekit]`                                 | `homekit::config::HomeKitConfig`         | Global Apple HomeKit HAP camera export settings    | Operator (server revision)               | Live (UI/API) / Restart (file)                   | [Apple HomeKit export](#apple-homekit-export)                                   |
 | `[homekit.cameras."<profile_identity>"]`    | `homekit::config::CameraHomeKitConfig`   | Per-camera HomeKit opt-in, display name, media     | Operator                                 | Live (UI/API) / Restart (file)                   | [Apple HomeKit export](#apple-homekit-export)                                   |
 
@@ -199,12 +199,22 @@ Default `local_networks`: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168
 
 ### Supervisor update policy
 
-**Type:** `UpdatesConfig` (`deny_unknown_fields`) | **Section:** `[updates]` | **Ownership:** Host operator (never overwritten by child settings saves or `POST /config/apply` restores) | **Apply:** Supervisor start / update commands | **Source:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs)
+**Type:** `UpdatesConfig` (`deny_unknown_fields`) | **Section:** `[updates]` | **Ownership:** Operator (Administrator UI/API or file) | **Apply:** Live (UI/API) / Supervisor poll | **Source:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs)
 
-| Field     | Type                      | Default    | Limits and notes                                                                                                                                                                                                                |
-| --------- | ------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `channel` | Optional `UpdatesChannel` | Absent     | Allowed values: `"release"` (stable SemVer releases on the current major line) or `"main"` (rolling `main` builds under the `master` prerelease tag). KeepPeek rejects `"local"` in `config.toml` and requires `--allow-local`. |
-| `mode`    | `UpdatesMode`             | `"notify"` | Allowed values: `"notify"` (default, polls only without automatic install) or `"auto"` (reserved for future opt-in automatic scheduling). Omitted from `config.toml` when unset or default.                                     |
+Administrators can edit `[updates]` live from **Settings → System & updates**. KeepPeek saves the change to `config.toml` and reloads supervisor policy live. Ordinary server settings saves and `POST /config/apply` restores preserve `[updates]`.
+
+| Field     | Type                      | Default    | Limits and notes                                                                                                                                                                                                                                          |
+| --------- | ------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `channel` | Optional `UpdatesChannel` | Absent     | Allowed values: `"release"` (**Releases**, SemVer releases on the current major line) or `"main"` (**Master builds**, rolling `main` builds under the `master` prerelease tag). KeepPeek rejects `"local"` in `config.toml` and requires `--allow-local`. |
+| `mode`    | `UpdatesMode`             | `"notify"` | Allowed values: `"manual"`, `"notify"` (default), or `"auto"`. KeepPeek omits `[updates]` when `channel` is absent and `mode` is `"notify"`.                                                                                                              |
+
+In **Settings → System & updates**, **Master builds** saves `channel = "main"` with `mode = "auto"`. **Releases** saves `channel = "release"` with `mode = "auto"`, and **Manual** saves `mode = "manual"`.
+
+**Update modes:**
+
+- `"manual"`: Disables background update polls and automatic installs. Administrators can still run manual `Check for updates` and `Update now` actions when supervised.
+- `"notify"`: Polls in the background and reports status in **About** without automatic installs.
+- `"auto"`: Polls in the background and downloads only the signed core `keeppeek` binary and Manifest v2. The supervisor validates the Ed25519 signature, SHA-256 digest, and runner compatibility. It stages the binary into a new A/B slot and restarts `keeppeek` live with automatic rollback on failure.
 
 ## Guest review deployment policy
 
