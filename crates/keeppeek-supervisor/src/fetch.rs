@@ -932,6 +932,12 @@ impl HttpClient {
                 .timeout_global(Some(Duration::from_secs(DOWNLOAD_TOTAL_DEADLINE_SECS)))
                 .max_redirects(0)
                 .http_status_as_error(false)
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .provider(ureq::tls::TlsProvider::NativeTls)
+                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                        .build(),
+                )
                 .build(),
         )
     }
@@ -2690,5 +2696,25 @@ mod tests {
 
         server_thread.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn https_agent_uses_native_tls_without_panicking() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_thread = thread::spawn(move || {
+            let _ = listener.accept();
+        });
+
+        let agent = HttpClient::build_agent();
+        let result = agent.get(&format!("https://127.0.0.1:{port}/")).call();
+        let error = result.expect_err(
+            "closing loopback TCP listener must fail TLS handshake cleanly without panicking",
+        );
+        assert!(
+            !matches!(error, ureq::Error::StatusCode(_)),
+            "expected transport or TLS error from closed listener, got {error:?}"
+        );
+        server_thread.join().unwrap();
     }
 }
