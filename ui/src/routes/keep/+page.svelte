@@ -4530,6 +4530,14 @@
 			flex-shrink: 0;
 		}
 
+		.keep-command-secondary :global([data-display-timezone-pill]) {
+			gap: 0.25rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-mode-button]) {
+			padding-inline: 0.375rem;
+		}
+
 		.keep-view-content {
 			min-width: 0;
 			min-height: 0;
@@ -4587,19 +4595,65 @@
 	}
 
 	@media (min-width: 64rem) {
+		.keep-command-secondary {
+			gap: 0.25rem;
+		}
+
 		.keep-command-secondary :global([data-camera-switcher]) {
 			width: auto;
-			min-width: 8.5rem;
+			min-width: 6.5rem;
 			max-width: 19rem;
-			flex: 1 1 12rem;
+			flex: 1 1 8rem;
+		}
+
+		.keep-command-secondary [data-keep-date-control] {
+			min-width: 8rem;
+		}
+
+		.keep-command-secondary [data-keep-quality-control] {
+			min-width: 4.75rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-badge]) {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			padding: 0;
+			margin: -1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
 		}
 	}
 
 	@media (min-width: 80rem) {
+		.keep-command-secondary {
+			gap: 0.375rem;
+		}
+
 		.keep-command-secondary :global([data-camera-switcher]) {
 			min-width: 16.5rem;
 			width: clamp(16.5rem, 23vw, 19rem);
 			flex: 0 1 auto;
+		}
+
+		.keep-command-secondary [data-keep-date-control] {
+			min-width: 10.25rem;
+		}
+
+		.keep-command-secondary [data-keep-quality-control] {
+			min-width: 6.25rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-badge]) {
+			position: static;
+			width: auto;
+			height: auto;
+			padding-inline: 0.375rem;
+			margin: 0;
+			overflow: visible;
+			clip-path: none;
 		}
 	}
 
