@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
+            window.path_to_searchindex_js = "searchindex-d8392cb8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -234,6 +234,7 @@
 <tr><td><strong>Tab isolation</strong></td><td>A second guest tab cannot switch an existing tab to different evidence via the shared cookie.</td></tr>
 <tr><td><strong>Usage accounting</strong></td><td>First delivered media bytes durably commit <code>1</code> view (seeks in that session reuse it). Downloads count per started transfer. Page loads and failed requests consume <code>0</code> uses. Crashes count conservatively and committed uses never refund.</td></tr>
 <tr><td><strong>HTTP boundary rules</strong></td><td><code>/share</code> and <code>/guest/*</code> require HTTPS, exact configured <code>Host</code> and <code>Origin</code>, reject <code>Authorization</code> headers, and enforce bounded request sizes.</td></tr>
+<tr><td><strong>Timestamps and theme</strong></td><td><code>/share</code> never reads operator browser <code>localStorage</code> timezone or theme preferences. It keeps dark KeepPeek Paper and always renders timestamps with explicit <code>UTC</code> labels.</td></tr>
 </tbody>
 </table>
 </div>

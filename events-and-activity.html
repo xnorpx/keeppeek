@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4902fd2e.js";
+            window.path_to_searchindex_js = "searchindex-d8392cb8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -193,7 +193,8 @@
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/events.desktop.search-review.mp4">Download the Events search, review, and Activity demo</a>.
 </video>
 <h2 id="search-and-triage-events-events"><a class="header" href="#search-and-triage-events-events">Search and triage events (<code>/events</code>)</a></h2>
-<p>Open <strong>Events</strong> to filter authorized cameras by UTC range, camera, event kind, origin, zone, confidence, image state, text prefix, review state, and bookmarks.</p>
+<p>Open <strong>Events</strong> to filter authorized cameras by time range, camera, event kind, origin, zone, confidence, image state, text prefix, review state, and bookmarks.</p>
+<p><strong>Events</strong> supports <strong>UTC</strong> (default), <strong>Site</strong>, and <strong>Browser</strong> display timezone modes. Switch modes in <strong>Settings → Appearance &amp; time</strong> or from the inline timezone pill in the Events header. Local civil dates and <code>From</code>/<code>To</code> time inputs map to exact half-open UTC millisecond query bounds (including 23-hour and 25-hour DST days). Event cards, bookmarks, and detail drawers display explicit timezone or UTC offset badges. KeepPeek rejects nonexistent spring-forward times explicitly, and <strong>Open at this moment</strong> links always use timezone-invariant <code>/keep?at=&lt;ms&gt;</code> deep links.</p>
 <p>Select any card to inspect its canonical preview, metadata, and revision. When recorded video exists, the detail drawer plays the clip inline with a <strong>Clip</strong> / <strong>Snapshot</strong> toggle. From the drawer you can select <strong>Open at this moment</strong> in <a href="./recording-and-evidence.html">Keep</a>, <strong>Share recording range</strong> (<a href="./guest-review.html">Guest review links</a>), or export a clip. <strong>Back to event</strong> restores your filters and selection. Check server capability notices before assuming an empty result means zero events.</p>
 <h3 id="advanced-boolean-and-hybrid-semantic-search"><a class="header" href="#advanced-boolean-and-hybrid-semantic-search">Advanced boolean and hybrid semantic search</a></h3>
 <p>Select <strong>Advanced search</strong> (requires <code>keeppeek.event-search.advanced.v1</code>) to build nested <code>AND</code>, <code>OR</code>, and <code>NOT</code> trees over <code>14</code> indexed predicates: <code>camera_ids</code>, <code>group_ids</code>, <code>event_types</code>, <code>origins</code>, <code>zones</code>, <code>missing_zone</code>, <code>missing_confidence</code>, <code>has_image</code>, <code>confidence</code>, <code>time_range</code>, <code>text</code>, <code>workflow</code>, <code>producer_ids</code>, and <code>model_ids</code>.</p>
