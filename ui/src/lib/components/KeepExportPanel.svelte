@@ -69,8 +69,9 @@
 		timeZone
 	}: Props = $props();
 	const appearance = useOptionalAppearanceState();
+	let isPaperPresentation = $derived(paperFrame || jobPresentation);
 	let effectiveTimeZone = $derived(
-		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+		isPaperPresentation ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
 	);
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
@@ -218,7 +219,7 @@
 			seconds: true,
 			milliseconds: true
 		});
-		if (!paperFrame && isFoldInstant(timestampMs, effectiveTimeZone)) {
+		if (!isPaperPresentation && isFoldInstant(timestampMs, effectiveTimeZone)) {
 			return `${base} ${formatOffsetColon(timeZoneOffsetMs(timestampMs, effectiveTimeZone))}`;
 		}
 		return base;
@@ -256,13 +257,15 @@
 		return formatTimeOfDay(timestampMs, effectiveTimeZone, {
 			seconds: true,
 			milliseconds: true,
-			includeFoldOffset: !paperFrame
+			includeFoldOffset: !isPaperPresentation
 		});
 	}
 
 	function formatRange(startMs: number, endMs: number): string {
 		const base = `${formatDate(startMs)} ${formatTime(startMs)} → ${formatTime(endMs)}`;
-		return paperFrame ? base : `${base} ${formatTimeZoneBadge(startMs, effectiveTimeZone)}`;
+		return isPaperPresentation
+			? base
+			: `${base} ${formatTimeZoneBadge(startMs, effectiveTimeZone)}`;
 	}
 
 	function formatChecksum(checksum: string | null): string {
@@ -575,7 +578,7 @@
 	}
 
 	function foldCandidatesForInstant(timestampMs: number): CivilTimeCandidate[] {
-		if (paperFrame || !isFoldInstant(timestampMs, effectiveTimeZone)) return [];
+		if (isPaperPresentation || !isFoldInstant(timestampMs, effectiveTimeZone)) return [];
 		const dateYmd = civilDateForTimestamp(timestampMs, effectiveTimeZone);
 		const wallClock = formatTimeOfDay(timestampMs, effectiveTimeZone, {
 			seconds: true,

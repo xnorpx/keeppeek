@@ -91,6 +91,21 @@ const MAX_TIMELINE_TICKS = 4_096;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const TIME_INPUT_RE =
 	/^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:\s*(Z|[+-]\d{2}(?::?\d{2})?))?$/i;
+// ponytail: fixed English month abbreviations keep full and short timestamps byte-identical across OS ICU/CLDR versions (e.g. macOS " at " vs ", " and "Sept" vs "Sep").
+const SHORT_MONTHS = [
+	'Jan',
+	'Feb',
+	'Mar',
+	'Apr',
+	'May',
+	'Jun',
+	'Jul',
+	'Aug',
+	'Sep',
+	'Oct',
+	'Nov',
+	'Dec'
+] as const;
 
 // ponytail: bounded FIFO cache avoids per-tick Intl.DateTimeFormat allocations; switch to LRU if operator profiles cycle >128 zones.
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -669,34 +684,28 @@ export function formatFullTimestamp(
 	options: { seconds?: boolean; milliseconds?: boolean; includeYear?: boolean } = {}
 ): string {
 	const tz = sanitizeTimeZone(timeZone);
+	const parts = civilPartsAt(utcMs, tz);
 	const includeSeconds = options.seconds ?? true;
 	const includeYear = options.includeYear ?? true;
-	const dateKey = `${includeYear ? 'y' : 'ny'}|${includeSeconds ? 's' : 'm'}|${tz}`;
-	const formatter = cachedFormatter('en-GB', `full|${dateKey}`, {
-		...(includeYear ? { year: 'numeric' } : {}),
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-		...(includeSeconds ? { second: '2-digit' } : {}),
-		hourCycle: 'h23',
-		timeZone: tz
-	});
-	let base = formatter.format(utcMs);
+	const month = SHORT_MONTHS[parts.month - 1] ?? '';
+	const datePart = includeYear ? `${parts.day} ${month} ${parts.year}` : `${parts.day} ${month}`;
+	const hh = String(parts.hour).padStart(2, '0');
+	const mm = String(parts.minute).padStart(2, '0');
+	let timePart = `${hh}:${mm}`;
+	if (includeSeconds || options.milliseconds) {
+		timePart += `:${String(parts.second).padStart(2, '0')}`;
+	}
 	if (options.milliseconds) {
 		const ms = Math.floor(((utcMs % 1_000) + 1_000) % 1_000);
-		base += `.${String(ms).padStart(3, '0')}`;
+		timePart += `.${String(ms).padStart(3, '0')}`;
 	}
-	return `${base} ${formatTimeZoneBadge(utcMs, tz)}`;
+	return `${datePart}, ${timePart} ${formatTimeZoneBadge(utcMs, tz)}`;
 }
 
 export function formatShortDayMonth(utcMs: number, timeZone: string): string {
-	const tz = sanitizeTimeZone(timeZone);
-	return cachedFormatter('en-GB', `short-dm|${tz}`, {
-		day: 'numeric',
-		month: 'short',
-		timeZone: tz
-	}).format(utcMs);
+	const parts = civilPartsAt(utcMs, timeZone);
+	const month = SHORT_MONTHS[parts.month - 1] ?? '';
+	return `${parts.day} ${month}`;
 }
 
 export function formatCivilDate(

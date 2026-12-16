@@ -257,4 +257,53 @@ describe('KeepExportPanel', () => {
 			.toHaveAttribute('data-export-start-ms', String(Date.parse('2026-11-01T08:00:10Z')));
 		await foldView.unmount();
 	});
+
+	it('keeps Board 29 jobPresentation pinned to UTC without appending a zone badge while normal job ranges display the active zone', async () => {
+		const runningJob = makeJob({
+			sourceId: 'back-yard',
+			requestedStartMs: Date.parse('2026-08-18T06:11:48Z'),
+			requestedEndMs: Date.parse('2026-08-18T06:14:20Z'),
+			status: 'running',
+			progress: 0.62
+		});
+		context.control.mockReturnValue({
+			listExports: vi.fn().mockResolvedValue([runningJob]),
+			getExport: vi.fn().mockResolvedValue(runningJob),
+			createExport: vi.fn(),
+			cancelExport: vi.fn(),
+			retryExport: vi.fn(),
+			downloadExport: vi.fn()
+		});
+
+		const boardView = await render(KeepExportPanel, {
+			props: {
+				sourceId: 'back-yard',
+				sourceName: 'Back Yard',
+				segment,
+				bitrateKbps: 6_200,
+				jobPresentation: true,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+		await expect
+			.element(page.getByText('18 Aug 06:11:48 → 06:14:20', { exact: true }))
+			.toBeVisible();
+		expect(boardView.container.textContent).not.toContain('UTC');
+		expect(boardView.container.textContent).not.toContain('PDT');
+		await boardView.unmount();
+
+		const liveView = await render(KeepExportPanel, {
+			props: {
+				sourceId: 'back-yard',
+				sourceName: 'Back Yard',
+				segment,
+				bitrateKbps: 6_200,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+		await expect
+			.element(page.getByText('17 Aug 23:11:48 → 23:14:20 PDT / UTC-7', { exact: true }))
+			.toBeVisible();
+		await liveView.unmount();
+	});
 });

@@ -314,8 +314,17 @@ describe('display-timezone', () => {
 		expect(formatTimeZoneBadge(Date.parse('2026-08-18T12:00:00Z'), 'Asia/Kathmandu')).toContain(
 			'UTC+5:45'
 		);
-		expect(formatFullTimestamp(Date.parse('2026-08-18T06:37:23Z'), 'UTC')).toBe(
-			'18 Aug 2026, 06:37:23 UTC'
+		const utcFull = formatFullTimestamp(Date.parse('2026-08-18T06:37:23Z'), 'UTC');
+		expect(utcFull).toBe('18 Aug 2026, 06:37:23 UTC');
+		expect(utcFull).not.toContain(' at ');
+		expect(
+			formatFullTimestamp(Date.parse('2026-09-05T06:37:23.042Z'), 'UTC', {
+				includeYear: false,
+				milliseconds: true
+			})
+		).toBe('5 Sep, 06:37:23.042 UTC');
+		expect(formatFullTimestamp(Date.parse('2026-08-18T06:37:23Z'), 'UTC', { seconds: false })).toBe(
+			'18 Aug 2026, 06:37 UTC'
 		);
 		expect(
 			formatTimeOfDay(Date.parse('2026-08-19T01:15:30.250Z'), 'America/Los_Angeles', {
