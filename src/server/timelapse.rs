@@ -656,6 +656,11 @@ pub(super) fn camera_site_timezone(state: &ServerState, camera_id: &str) -> Stri
     {
         return schedule.timezone;
     }
+    if let Some(timezone) = state.site_timezone.as_deref()
+        && let Ok(parsed) = timezone.parse::<chrono_tz::Tz>()
+    {
+        return parsed.name().to_owned();
+    }
     "UTC".to_owned()
 }
 

@@ -1,15 +1,4 @@
 <script module lang="ts">
-	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hour12: false,
-		timeZone: 'UTC',
-		timeZoneName: 'short'
-	});
 	const paperTimeFormatter = new Intl.DateTimeFormat('en-GB', {
 		timeZone: 'UTC',
 		hour: '2-digit',
@@ -20,6 +9,8 @@
 </script>
 
 <script lang="ts">
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatFullTimestamp, sanitizeTimeZone } from '$lib/display-timezone';
 	import {
 		eventHasImage,
 		type EventBrowserRecord,
@@ -35,6 +26,7 @@
 		selected?: boolean;
 		mobileVariant?: 'hero' | 'row';
 		paperFrame?: boolean;
+		timeZone?: string;
 		tabindex?: number;
 		onfocus?: () => void;
 		onkeydown?: (event: KeyboardEvent) => void;
@@ -48,12 +40,17 @@
 		selected = false,
 		mobileVariant = 'row',
 		paperFrame = false,
+		timeZone,
 		tabindex = 0,
 		onfocus,
 		onkeydown,
 		onclick,
 		onpreviewrequest
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let cardElement: HTMLButtonElement | null = null;
 
 	onMount(() => {
@@ -176,7 +173,7 @@
 					? 'max-md:leading-[13px]'
 					: ''}"
 			>
-				{eventTimeFormatter.format(new Date(record.event.start_time_ms))}
+				{formatFullTimestamp(record.event.start_time_ms, effectiveTimeZone)}
 			</time>
 			<p
 				class="truncate text-sm font-medium {mobileVariant === 'row'

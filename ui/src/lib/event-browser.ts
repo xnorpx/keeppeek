@@ -1,5 +1,16 @@
 import type { CameraListItem, RecordingEvent } from './types';
 import type { EventPreviewKeyframe } from './control-client';
+import {
+	civilDateForTimestamp,
+	civilDayBounds,
+	civilTimeToUtcMs,
+	formatFullTimestamp,
+	formatTimeZoneBadge,
+	isUtcTimeZone,
+	parseCivilDateYmd,
+	sanitizeTimeZone,
+	shiftCivilDate
+} from './display-timezone';
 import { canonicalEventAttachment } from './event-presentation';
 import { keepMomentSearchParams } from './keep-link';
 import type { EventReviewFilter } from './event-workflow';
@@ -100,12 +111,16 @@ export function activeEventBrowserPreset(
 	return 'day';
 }
 
-export function shiftEventBrowserDate(date: string, deltaDays: number): string {
-	const startMs = Date.parse(`${date}T00:00:00Z`);
-	if (!Number.isFinite(startMs) || new Date(startMs).toISOString().slice(0, 10) !== date) {
-		return new Date().toISOString().slice(0, 10);
+export function shiftEventBrowserDate(
+	date: string,
+	deltaDays: number,
+	timeZone = 'UTC',
+	nowMs = Date.now()
+): string {
+	if (!parseCivilDateYmd(date) || !Number.isInteger(deltaDays)) {
+		return civilDateForTimestamp(nowMs, sanitizeTimeZone(timeZone));
 	}
-	return new Date(startMs + deltaDays * 86_400_000).toISOString().slice(0, 10);
+	return shiftCivilDate(date, deltaDays);
 }
 
 export type EventBrowserTimeWindow = {
@@ -135,14 +150,17 @@ export function eventKeepSearchParams(
 
 export function eventBrowserDayBounds(
 	date: string,
-	nowMs = Date.now()
+	nowMs = Date.now(),
+	timeZone = 'UTC'
 ): { startMs: number; endMs: number } {
-	const startMs = Date.parse(`${date}T00:00:00Z`);
-	if (!Number.isFinite(startMs) || new Date(startMs).toISOString().slice(0, 10) !== date) {
+	if (!parseCivilDateYmd(date)) {
 		throw new Error('Event date is invalid.');
 	}
-	const dayEndMs = startMs + 86_400_000;
-	return { startMs, endMs: nowMs >= startMs && nowMs < dayEndMs ? nowMs : dayEndMs };
+	const bounds = civilDayBounds(date, sanitizeTimeZone(timeZone));
+	return {
+		startMs: bounds.startMs,
+		endMs: nowMs >= bounds.startMs && nowMs < bounds.endMs ? nowMs : bounds.endMs
+	};
 }
 
 export function eventBrowserQueryBounds(
@@ -150,7 +168,8 @@ export function eventBrowserQueryBounds(
 		EventBrowserFilters,
 		'date' | 'startTime' | 'endTime' | 'rangeStartMs' | 'rangeEndMs'
 	>,
-	nowMs = Date.now()
+	nowMs = Date.now(),
+	timeZone = 'UTC'
 ): { startMs: number; endMs: number } {
 	if (
 		typeof filters.rangeStartMs === 'number' &&
@@ -162,13 +181,34 @@ export function eventBrowserQueryBounds(
 	) {
 		return { startMs: filters.rangeStartMs, endMs: filters.rangeEndMs };
 	}
-	const day = eventBrowserDayBounds(filters.date, nowMs);
-	const startMs = filters.startTime
-		? Date.parse(`${filters.date}T${filters.startTime}:00Z`)
-		: day.startMs;
-	const requestedEndMs = filters.endTime
-		? Date.parse(`${filters.date}T${filters.endTime}:00Z`)
-		: day.endMs;
+	const tz = sanitizeTimeZone(timeZone);
+	const day = eventBrowserDayBounds(filters.date, nowMs, tz);
+	let startMs = day.startMs;
+	if (filters.startTime) {
+		const resolved = civilTimeToUtcMs(filters.date, filters.startTime, tz, 'earlier');
+		if (!resolved.ok) {
+			if (resolved.reason === 'nonexistent_dst_gap') {
+				throw new Error(
+					`Start time ${filters.startTime} does not exist on ${filters.date} in ${tz} due to daylight saving time.`
+				);
+			}
+			throw new Error('Event time range is invalid.');
+		}
+		startMs = resolved.utcMs;
+	}
+	let requestedEndMs = day.endMs;
+	if (filters.endTime) {
+		const resolved = civilTimeToUtcMs(filters.date, filters.endTime, tz, 'later');
+		if (!resolved.ok) {
+			if (resolved.reason === 'nonexistent_dst_gap') {
+				throw new Error(
+					`End time ${filters.endTime} does not exist on ${filters.date} in ${tz} due to daylight saving time.`
+				);
+			}
+			throw new Error('Event time range is invalid.');
+		}
+		requestedEndMs = resolved.utcMs;
+	}
 	const endMs = Math.min(requestedEndMs, day.endMs);
 	if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) {
 		throw new Error('Event time range is invalid.');
@@ -347,7 +387,19 @@ export function eventBrowserRecordKey(record: EventBrowserRecord): string {
 	return `${encodeURIComponent(record.camera.id)}:${encodeURIComponent(record.event.id)}`;
 }
 
-export function eventFilterSummary(filters: EventBrowserFilters, nowMs = Date.now()): string {
+export function eventFilterSummary(
+	filters: EventBrowserFilters,
+	nowMs = Date.now(),
+	timeZone = 'UTC'
+): string {
+	const tz = sanitizeTimeZone(timeZone);
+	const utc = isUtcTimeZone(tz);
+	const zoneBadge = utc
+		? 'UTC'
+		: formatTimeZoneBadge(
+				parseCivilDateYmd(filters.date) ? civilDayBounds(filters.date, tz).startMs : nowMs,
+				tz
+			);
 	const hasExplicitRange =
 		typeof filters.rangeStartMs === 'number' &&
 		typeof filters.rangeEndMs === 'number' &&
@@ -370,10 +422,12 @@ export function eventFilterSummary(filters: EventBrowserFilters, nowMs = Date.no
 				: null,
 		hasExplicitRange
 			? (presetLabel ??
-				`${new Date(filters.rangeStartMs!).toISOString()} to ${new Date(filters.rangeEndMs!).toISOString()}`)
+				(utc
+					? `${new Date(filters.rangeStartMs!).toISOString()} to ${new Date(filters.rangeEndMs!).toISOString()}`
+					: `${formatFullTimestamp(filters.rangeStartMs!, tz)} to ${formatFullTimestamp(filters.rangeEndMs!, tz)}`))
 			: null,
-		!hasExplicitRange && filters.startTime ? `from ${filters.startTime} UTC` : null,
-		!hasExplicitRange && filters.endTime ? `until ${filters.endTime} UTC` : null,
+		!hasExplicitRange && filters.startTime ? `from ${filters.startTime} ${zoneBadge}` : null,
+		!hasExplicitRange && filters.endTime ? `until ${filters.endTime} ${zoneBadge}` : null,
 		filters.cameraId
 			? `camera ${filters.cameraId}`
 			: filters.cameraIds && filters.cameraIds.length > 0
@@ -392,7 +446,8 @@ export function eventFilterSummary(filters: EventBrowserFilters, nowMs = Date.no
 		filters.query ? `matching “${filters.query}”` : null
 	].filter((clause): clause is string => clause !== null);
 	if (hasExplicitRange) return clauses.join(', ');
-	return clauses.length === 0 ? `on ${filters.date}` : `${clauses.join(', ')} on ${filters.date}`;
+	const dateSuffix = utc ? `on ${filters.date}` : `on ${filters.date} (${zoneBadge})`;
+	return clauses.length === 0 ? dateSuffix : `${clauses.join(', ')} ${dateSuffix}`;
 }
 
 export function eventNoResultsSuggestion(

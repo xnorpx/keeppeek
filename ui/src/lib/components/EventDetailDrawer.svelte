@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatFullTimestamp, sanitizeTimeZone } from '$lib/display-timezone';
 	import { capabilityActions } from '$lib/capability-actions';
 	import {
 		eventHasImage,
@@ -38,6 +40,7 @@
 		record: EventBrowserRecord;
 		previewState?: EventPreviewState;
 		paperFrame?: boolean;
+		timeZone?: string;
 		playClip?: boolean;
 		returnHref?: string | null;
 		alreadyExported?: boolean;
@@ -53,6 +56,7 @@
 		record,
 		previewState = 'idle',
 		paperFrame = false,
+		timeZone,
 		playClip = false,
 		returnHref = null,
 		alreadyExported = false,
@@ -64,6 +68,10 @@
 		onworkflowchanged
 	}: Props = $props();
 
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let mediaModeOverride = $state<{ key: string; mode: 'clip' | 'snapshot' } | null>(null);
 	let closeButton = $state<HTMLButtonElement | null>(null);
 	let drawerElement = $state<HTMLElement | null>(null);
@@ -281,17 +289,6 @@
 			mediaModeOverride = { key, mode: 'snapshot' };
 		}
 	}
-	const eventTimeFormatter = new Intl.DateTimeFormat('en-GB', {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hour12: false,
-		timeZone: 'UTC',
-		timeZoneName: 'short'
-	});
 	let attachmentSlots = $derived(
 		paperFrame
 			? [
@@ -516,7 +513,7 @@
 					<time datetime={new Date(record.event.start_time_ms).toISOString()}>
 						{paperFrame
 							? paperTimestamp()
-							: eventTimeFormatter.format(new Date(record.event.start_time_ms))}
+							: formatFullTimestamp(record.event.start_time_ms, effectiveTimeZone)}
 					</time>
 				</dd>
 			</div>

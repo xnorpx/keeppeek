@@ -3,6 +3,8 @@
 	import { Button } from './ui/button/index.js';
 	import KeepCameraSwitcher from './KeepCameraSwitcher.svelte';
 	import CopyMomentLink from './CopyMomentLink.svelte';
+	import DisplayTimeZonePill from './DisplayTimeZonePill.svelte';
+	import { formatCivilDate } from '$lib/display-timezone';
 	import { recordedPlaybackRates } from './RecordedPlaybackControls.svelte';
 	import type { CameraListItem } from '$lib/types';
 	import type { RecordedQualityPreference } from '$lib/recorded-playback-policy';
@@ -73,15 +75,8 @@
 		onrefresh,
 		oncalibrate
 	}: Props = $props();
-	const compactDateFormatter = new Intl.DateTimeFormat(undefined, {
-		day: 'numeric',
-		month: 'short',
-		timeZone: 'UTC'
-	});
 	let camera = $derived(cameras.find((candidate) => candidate.id === cameraId));
-	let compactDateLabel = $derived(
-		date ? compactDateFormatter.format(new Date(`${date}T12:00:00Z`)) : 'Date'
-	);
+	let compactDateLabel = $derived(date ? formatCivilDate(date, 'compact') : 'Date');
 </script>
 
 {#if compact}
@@ -179,6 +174,10 @@
 								? 'No later recorded day is available.'
 								: 'No recorded days are available for this camera.'}
 						</p>{/if}
+				</div>
+				<div class="space-y-1">
+					<span class="text-sm font-medium">Display time zone</span>
+					<div><DisplayTimeZonePill compact /></div>
 				</div>
 			{:else}
 				<label class="grid gap-1 text-sm"

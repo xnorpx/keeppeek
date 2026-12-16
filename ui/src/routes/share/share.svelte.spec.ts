@@ -237,4 +237,29 @@ describe('Isolated shared evidence page', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(2);
 		expect(fetchMock.mock.calls.every(([url]) => url === '/guest/session')).toBe(true);
 	});
+
+	it('ignores operator keeppeek-display-timezone localStorage preferences and always renders explicit UTC timestamps', async () => {
+		window.localStorage.setItem('keeppeek-display-timezone', 'browser');
+		try {
+			handoff({ kind: 'token', token: 'A'.repeat(43) });
+			const fixedReady = {
+				...ready,
+				start_ms: Date.parse('2026-08-18T22:11:48Z'),
+				end_ms: Date.parse('2026-08-18T22:12:48Z'),
+				expires_at_ms: Date.parse('2026-08-19T18:00:00Z')
+			};
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (_url: string, _init?: RequestInit) => Response.json(fixedReady))
+			);
+			const view = await render(Share);
+			await expect.element(page.getByRole('heading', { name: 'Front step visit' })).toBeVisible();
+			const text = view.container.textContent ?? '';
+			expect(text).toContain('18 Aug 2026, 22:11:48 UTC - 18 Aug 2026, 22:12:48 UTC');
+			expect(text).toContain('19 Aug 2026, 18:00:00 UTC');
+			expect(view.container.querySelector('[data-display-timezone-pill]')).toBeNull();
+		} finally {
+			window.localStorage.removeItem('keeppeek-display-timezone');
+		}
+	});
 });

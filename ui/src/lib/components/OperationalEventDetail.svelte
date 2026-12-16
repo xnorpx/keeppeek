@@ -1,14 +1,21 @@
 <script lang="ts">
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatFullTimestamp, sanitizeTimeZone } from '$lib/display-timezone';
 	import type { RecordingEvent } from '$lib/types';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 	import XIcon from '@lucide/svelte/icons/x';
 
 	type Props = {
 		event: RecordingEvent;
+		timeZone?: string;
 		onclose?: () => void;
 	};
 
-	let { event, onclose }: Props = $props();
+	let { event, timeZone, onclose }: Props = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let clockNowMs = $state(Date.now());
 	let evidence = $derived(event.operational);
 	let durationMs = $derived(
@@ -16,15 +23,6 @@
 			? Math.max(0, clockNowMs - event.start_time_ms)
 			: (evidence?.duration_ms ?? Math.max(0, event.end_time_ms - event.start_time_ms))
 	);
-	const timestampFormatter = new Intl.DateTimeFormat(undefined, {
-		month: 'short',
-		day: 'numeric',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		timeZone: 'UTC',
-		timeZoneName: 'short'
-	});
 
 	function label(value: string): string {
 		const normalized = value.replaceAll(/[-_]/g, ' ').trim();
@@ -88,14 +86,16 @@
 		<dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs md:grid-cols-3">
 			<div>
 				<dt class="font-mono text-[10px] tracking-caps text-text-faint">START</dt>
-				<dd>{timestampFormatter.format(new Date(event.start_time_ms))}</dd>
+				<dd
+					>{formatFullTimestamp(event.start_time_ms, effectiveTimeZone, { includeYear: false })}</dd
+				>
 			</div>
 			<div>
 				<dt class="font-mono text-[10px] tracking-caps text-text-faint">RECOVERY</dt>
 				<dd>
 					{event.end_time_ms === null
 						? 'Not recovered'
-						: timestampFormatter.format(new Date(event.end_time_ms))}
+						: formatFullTimestamp(event.end_time_ms, effectiveTimeZone, { includeYear: false })}
 				</dd>
 			</div>
 			<div>

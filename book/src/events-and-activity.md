@@ -18,7 +18,9 @@ Watch **Advanced search** boolean filtering, inspecting the event detail drawer,
 
 ## Search and triage events (`/events`)
 
-Open **Events** to filter authorized cameras by UTC range, camera, event kind, origin, zone, confidence, image state, text prefix, review state, and bookmarks.
+Open **Events** to filter authorized cameras by time range, camera, event kind, origin, zone, confidence, image state, text prefix, review state, and bookmarks.
+
+**Events** supports **UTC** (default), **Site**, and **Browser** display timezone modes. Switch modes in **Settings → Appearance & time** or from the inline timezone pill in the Events header. Local civil dates and `From`/`To` time inputs map to exact half-open UTC millisecond query bounds (including 23-hour and 25-hour DST days). Event cards, bookmarks, and detail drawers display explicit timezone or UTC offset badges. KeepPeek rejects nonexistent spring-forward times explicitly, and **Open at this moment** links always use timezone-invariant `/keep?at=<ms>` deep links.
 
 Select any card to inspect its canonical preview, metadata, and revision. When recorded video exists, the detail drawer plays the clip inline with a **Clip** / **Snapshot** toggle. From the drawer you can select **Open at this moment** in [Keep](./recording-and-evidence.md), **Share recording range** ([Guest review links](./guest-review.md)), or export a clip. **Back to event** restores your filters and selection. Check server capability notices before assuming an empty result means zero events.
 

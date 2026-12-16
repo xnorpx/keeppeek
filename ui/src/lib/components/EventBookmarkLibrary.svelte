@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { civilDayBounds, formatTimeOfDay, sanitizeTimeZone } from '$lib/display-timezone';
 	import { useControlClient } from '$lib/control-context';
 	import type { CameraListItem } from '$lib/types';
 	import type { EventWorkflow } from '$lib/event-workflow.svelte';
@@ -21,6 +23,7 @@
 		workflow,
 		identity,
 		rangeSharing = false,
+		timeZone,
 		onclose
 	}: {
 		date: string;
@@ -28,8 +31,13 @@
 		workflow: EventWorkflow;
 		identity: EventWorkflowIdentity;
 		rangeSharing?: boolean;
+		timeZone?: string;
 		onclose: () => void;
 	} = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	const client = useControlClient();
 	let dialog = $state<HTMLDialogElement | null>(null);
 	let selectedDate = $state(untrack(() => date));
@@ -41,13 +49,25 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let version = 0;
+	let mounted = false;
+	let loadedTimeZone: string | null = null;
 
 	onMount(() => {
+		mounted = true;
+		loadedTimeZone = effectiveTimeZone;
 		dialog?.showModal();
 		void load();
 		return () => {
+			mounted = false;
 			version += 1;
 		};
+	});
+
+	$effect(() => {
+		const tz = effectiveTimeZone;
+		if (!mounted || loadedTimeZone === tz) return;
+		loadedTimeZone = tz;
+		void load();
 	});
 
 	async function load(token = ''): Promise<void> {
@@ -55,11 +75,11 @@
 		loading = true;
 		error = null;
 		try {
-			const startMs = Date.parse(`${selectedDate}T00:00:00Z`);
+			const bounds = civilDayBounds(selectedDate, effectiveTimeZone);
 			const page = await client.listEventBookmarks({
 				sourceIds: sourceId ? [sourceId] : [],
-				startMs,
-				endMs: startMs + 86_400_000,
+				startMs: bounds.startMs,
+				endMs: bounds.endMs,
 				byMe,
 				pageToken: token
 			});
@@ -171,7 +191,11 @@
 					<time
 						class="font-mono text-2xs text-text-muted"
 						datetime={new Date(item.bookmark!.eventStartMs).toISOString()}
-						>{new Date(item.bookmark!.eventStartMs).toISOString().slice(11, 19)} UTC</time
+						>{formatTimeOfDay(item.bookmark!.eventStartMs, effectiveTimeZone, {
+							seconds: true,
+							includeZone: true,
+							includeFoldOffset: true
+						})}</time
 					>
 				</div>
 				<EventWorkflowControls

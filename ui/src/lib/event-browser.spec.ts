@@ -287,4 +287,81 @@ describe('Events browser contract', () => {
 			)
 		).toBe('2026-11-21T02:00:00.000Z to 2026-11-22T02:00:00.000Z');
 	});
+
+	it('computes DST-safe civil day and From/To query bounds in non-UTC time zones', () => {
+		const pacific = 'America/Los_Angeles';
+		expect(
+			eventBrowserDayBounds('2026-08-18', Date.parse('2026-08-20T00:00:00Z'), pacific)
+		).toEqual({
+			startMs: Date.parse('2026-08-18T07:00:00Z'),
+			endMs: Date.parse('2026-08-19T07:00:00Z')
+		});
+
+		const springDay = eventBrowserDayBounds(
+			'2026-03-08',
+			Date.parse('2026-03-10T00:00:00Z'),
+			pacific
+		);
+		expect(springDay.endMs - springDay.startMs).toBe(23 * 3_600_000);
+
+		const fallDay = eventBrowserDayBounds(
+			'2026-11-01',
+			Date.parse('2026-11-03T00:00:00Z'),
+			pacific
+		);
+		expect(fallDay.endMs - fallDay.startMs).toBe(25 * 3_600_000);
+
+		expect(
+			eventBrowserQueryBounds(
+				{ date: '2026-08-18', startTime: '17:30', endTime: '23:15' },
+				Date.parse('2026-08-20T00:00:00Z'),
+				pacific
+			)
+		).toEqual({
+			startMs: Date.parse('2026-08-19T00:30:00Z'),
+			endMs: Date.parse('2026-08-19T06:15:00Z')
+		});
+
+		// Fall-back fold: From uses earlier (-07:00), To uses later (-08:00) so the entire repeated hour is covered.
+		expect(
+			eventBrowserQueryBounds(
+				{ date: '2026-11-01', startTime: '01:00', endTime: '01:59' },
+				Date.parse('2026-11-03T00:00:00Z'),
+				pacific
+			)
+		).toEqual({
+			startMs: Date.parse('2026-11-01T08:00:00Z'),
+			endMs: Date.parse('2026-11-01T09:59:00Z')
+		});
+
+		expect(() =>
+			eventBrowserQueryBounds(
+				{ date: '2026-03-08', startTime: '02:30', endTime: '04:00' },
+				Date.parse('2026-03-10T00:00:00Z'),
+				pacific
+			)
+		).toThrow(/daylight saving time/i);
+
+		expect(
+			shiftEventBrowserDate('not-a-date', -1, pacific, Date.parse('2026-08-19T01:00:00Z'))
+		).toBe('2026-08-18');
+		expect(
+			eventFilterSummary(
+				{
+					date: '2026-08-18',
+					startTime: '17:30',
+					endTime: '23:15',
+					cameraId: null,
+					type: 'person',
+					source: null,
+					zone: null,
+					minimumConfidence: null,
+					image: 'all',
+					query: ''
+				},
+				Date.parse('2026-08-20T00:00:00Z'),
+				pacific
+			)
+		).toContain('from 17:30 PDT / UTC-7, until 23:15 PDT / UTC-7');
+	});
 });

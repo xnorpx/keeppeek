@@ -1,14 +1,12 @@
-<script module lang="ts">
-	const timeFormatter = new Intl.DateTimeFormat(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		hour12: false,
-		timeZone: 'UTC'
-	});
-</script>
-
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		formatAxisTick,
+		formatTimeZoneBadge,
+		generateTimelineTicks,
+		sanitizeTimeZone
+	} from '$lib/display-timezone';
 	import type { RecordingEvent, RecordingSegment } from '$lib/types';
 	import type { TimelineViewport } from '$lib/timeline-repository.svelte';
 	import {
@@ -90,6 +88,8 @@
 		selectedUrl: string | null;
 		playheadMs: number | null;
 		dayStartMs: number;
+		dayEndMs?: number;
+		timeZone?: string;
 		nowMs?: number;
 		followRequest?: number;
 		mobileFrame?: boolean;
@@ -111,6 +111,8 @@
 		selectedUrl,
 		playheadMs,
 		dayStartMs,
+		dayEndMs: providedDayEndMs,
+		timeZone,
 		nowMs,
 		followRequest = 0,
 		mobileFrame = false,
@@ -125,6 +127,10 @@
 		onViewportChange
 	}: Props = $props();
 
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		paperFrame ? 'UTC' : sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let zoomIndex = $state(1);
 	let eventFilter = $state<TimelineEventFilter>('all');
 	let filterPills = $derived<readonly TimelineEventFilter[]>(
@@ -161,7 +167,12 @@
 	let zoomLevel = $derived(ZOOM_LEVELS[zoomIndex]);
 	let pixelsPerHour = $derived(paperFrame ? 206.67 : zoomLevel.pixelsPerHour);
 	let effectiveNowMs = $derived(nowMs ?? clockNowMs);
-	let dayEndMs = $derived(dayStartMs + DAY_MS);
+	let dayEndMs = $derived(
+		providedDayEndMs !== undefined && providedDayEndMs > dayStartMs
+			? providedDayEndMs
+			: dayStartMs + DAY_MS
+	);
+	let isFoldDay = $derived(dayEndMs - dayStartMs > DAY_MS);
 	let liveTimelineEndMs = $derived(
 		effectiveNowMs >= dayStartMs && effectiveNowMs < dayEndMs ? effectiveNowMs : dayEndMs
 	);
@@ -185,23 +196,24 @@
 	let viewportEndMs = $derived(timestampAtTop(Math.max(0, clampedViewportTopPx)));
 	let availability = $derived(buildTimelineAvailability(segments, renderStartMs, renderEndMs));
 	let isLiveDay = $derived(effectiveNowMs >= dayStartMs && effectiveNowMs < dayEndMs);
-	let ticks = $derived.by(() => {
-		const values: Array<{ timestampMs: number; major: boolean; top: number }> = [];
-		const firstTimestampMs = Math.ceil(renderStartMs / zoomLevel.tickMs) * zoomLevel.tickMs;
-		for (
-			let timestampMs = firstTimestampMs;
-			timestampMs <= renderEndMs;
-			timestampMs += zoomLevel.tickMs
-		) {
-			values.push({
-				timestampMs,
-				major: Math.floor(timestampMs / zoomLevel.tickMs) % zoomLevel.majorEvery === 0,
-				top: timestampTop(timestampMs)
-			});
-		}
-		return values;
-	});
+	let ticks = $derived.by(() =>
+		generateTimelineTicks(
+			renderStartMs,
+			renderEndMs,
+			zoomLevel.tickMs,
+			zoomLevel.majorEvery,
+			effectiveTimeZone,
+			isFoldDay
+		).map((entry) => ({
+			timestampMs: entry.timestampMs,
+			major: entry.major,
+			top: timestampTop(entry.timestampMs)
+		}))
+	);
 	let displayedPlayheadMs = $derived(draggedPlayheadMs ?? playheadMs);
+	let playheadZoneBadge = $derived(
+		formatTimeZoneBadge(displayedPlayheadMs ?? dayStartMs, effectiveTimeZone)
+	);
 	let playheadTop = $derived(
 		displayedPlayheadMs === null ? null : timestampTop(displayedPlayheadMs)
 	);
@@ -450,8 +462,7 @@
 	}
 
 	function formatTime(timestampMs: number): string {
-		if (timestampMs === dayEndMs) return '24:00';
-		return timeFormatter.format(new Date(timestampMs));
+		return formatAxisTick(timestampMs, dayEndMs, effectiveTimeZone, isFoldDay);
 	}
 
 	$effect(() => {
@@ -561,7 +572,9 @@
 					{zoomLevel.label}
 				</span>
 				<span class="font-mono text-[10px] text-muted-foreground tabular-nums">
-					{playheadMs === null ? '--:-- UTC' : `${formatTime(playheadMs)} UTC`}
+					{playheadMs === null
+						? `--:-- ${playheadZoneBadge}`
+						: `${formatTime(playheadMs)} ${formatTimeZoneBadge(playheadMs, effectiveTimeZone)}`}
 				</span>
 			</div>
 			<div class="flex items-center gap-1">
@@ -691,6 +704,7 @@
 				onkeydown={scrollFromKeyboard}
 			></button>
 			{#if !paperFrame && hoverTopPx !== null && dragPointerId === null}
+				{@const hoverTimestampMs = timestampAtTop(hoverTopPx)}
 				<div
 					data-timeline-hover
 					class="pointer-events-none absolute inset-x-0 z-20 flex items-center"
@@ -700,7 +714,8 @@
 					<span
 						class="absolute left-1.5 -translate-y-1/2 rounded-sm border border-hairline-strong bg-surface/95 px-1.5 py-0.5 font-mono text-2xs text-foreground tabular-nums shadow-sm"
 					>
-						{formatTime(timestampAtTop(hoverTopPx))} UTC
+						{formatTime(hoverTimestampMs)}
+						{formatTimeZoneBadge(hoverTimestampMs, effectiveTimeZone)}
 					</span>
 				</div>
 			{/if}
@@ -712,12 +727,15 @@
 					style={`top: ${tick.top}px`}
 				>
 					{#if tick.major}
+						{@const tickLabel = formatTime(tick.timestampMs)}
 						<span
-							class="w-12 {!paperFrame && tick.top < 8
+							class="{tickLabel.length > 5
+								? 'w-14 text-[9px] whitespace-nowrap'
+								: 'w-12 text-[10px]'} {!paperFrame && tick.top < 8
 								? 'translate-y-0'
-								: '-translate-y-1/2'} pr-1.5 text-right font-mono text-[10px] text-muted-foreground"
+								: '-translate-y-1/2'} pr-1.5 text-right font-mono text-muted-foreground"
 						>
-							{formatTime(tick.timestampMs)}
+							{tickLabel}
 						</span>
 					{/if}
 					<span class="h-px flex-1 {tick.major ? 'bg-border' : 'ml-12 bg-border/40'}"></span>
@@ -885,7 +903,7 @@
 						: 'cursor-grabbing'}"
 					style={`top: ${playheadTop}px`}
 					data-recording-timeline-playhead-ms={displayedPlayheadMs}
-					aria-label={`Playback position at ${formatTime(displayedPlayheadMs)} UTC. Drag vertically to seek.`}
+					aria-label={`Playback position at ${formatTime(displayedPlayheadMs)} ${formatTimeZoneBadge(displayedPlayheadMs, effectiveTimeZone)}. Drag vertically to seek.`}
 					title="Drag playback position"
 					onpointerdown={beginPlayheadDrag}
 					onpointermove={movePlayhead}
@@ -895,7 +913,7 @@
 					onkeydown={scrollFromKeyboard}
 				>
 					<span
-						class="w-12 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-2xs font-semibold text-white tabular-nums"
+						class="min-w-12 rounded-sm bg-red-500 px-1 py-0.5 text-center font-mono text-2xs font-semibold whitespace-nowrap text-white tabular-nums"
 					>
 						{formatTime(displayedPlayheadMs)}
 					</span>

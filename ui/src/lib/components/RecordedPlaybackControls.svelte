@@ -4,6 +4,8 @@
 
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatPreciseFrameTimeNs, sanitizeTimeZone } from '$lib/display-timezone';
 	import { Button } from './ui/button/index.js';
 	import PlayIcon from '@lucide/svelte/icons/play';
 	import StepBackIcon from '@lucide/svelte/icons/step-back';
@@ -37,6 +39,7 @@
 		frameLoading?: boolean;
 		frameTimeNs?: bigint;
 		frameSourceTimeNs?: bigint;
+		timeZone?: string;
 		onoptions?: () => void;
 	};
 
@@ -61,8 +64,13 @@
 		frameLoading = false,
 		frameTimeNs,
 		frameSourceTimeNs,
+		timeZone,
 		onoptions
 	}: Props = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let fullscreen = $state(false);
 	let fullscreenAvailable = $state(false);
 	let fullscreenError = $state('');
@@ -84,13 +92,15 @@
 		if (selected === undefined) return;
 		requestedAnnouncement = '';
 		await tick();
-		requestedAnnouncement = 'Recorded frame ' + preciseFrameTime(selected);
+		requestedAnnouncement = 'Recorded frame ' + preciseFrameTimeDisplay(selected);
 	}
 
-	function preciseFrameTime(ns: bigint): string {
-		const fraction = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
-		const date = new Date(Number((ns - fraction) / 1_000_000n));
-		return date.toISOString().replace(/\.000Z$/, '.' + fraction.toString().padStart(9, '0') + 'Z');
+	function preciseFrameTimeUtc(ns: bigint): string {
+		return formatPreciseFrameTimeNs(ns, 'UTC');
+	}
+
+	function preciseFrameTimeDisplay(ns: bigint): string {
+		return formatPreciseFrameTimeNs(ns, effectiveTimeZone);
 	}
 
 	function formatTime(seconds: number): string {
@@ -287,13 +297,14 @@
 	{/if}
 	{#if frameTimeNs !== undefined}
 		<p class="font-mono text-xs tabular-nums">
-			Recorded frame <time data-frame-recording-time datetime={preciseFrameTime(frameTimeNs)}
-				>{preciseFrameTime(frameTimeNs)}</time
+			Recorded frame <time data-frame-recording-time datetime={preciseFrameTimeUtc(frameTimeNs)}
+				>{preciseFrameTimeDisplay(frameTimeNs)}</time
 			>
 			{#if frameSourceTimeNs !== undefined && frameSourceTimeNs !== frameTimeNs}
 				· Source presentation <time
 					data-frame-source-time
-					datetime={preciseFrameTime(frameSourceTimeNs)}>{preciseFrameTime(frameSourceTimeNs)}</time
+					datetime={preciseFrameTimeUtc(frameSourceTimeNs)}
+					>{preciseFrameTimeDisplay(frameSourceTimeNs)}</time
 				>
 			{/if}
 		</p>

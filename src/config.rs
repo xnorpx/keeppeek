@@ -133,6 +133,9 @@ pub struct Config {
     #[serde(default = "default_port")]
     pub port: u16,
 
+    #[serde(default, skip_serializing_if = "ServerConfig::is_default")]
+    pub server: ServerConfig,
+
     #[serde(default)]
     pub access_key: AccessKey,
 
@@ -204,6 +207,52 @@ pub struct Config {
 
     #[serde(skip)]
     pub(crate) secrets_snapshot: Secrets,
+}
+
+/// Server-wide runtime configuration under `[server]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Optional IANA timezone overriding host timezone detection in health snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_timezone: Option<String>,
+}
+
+impl ServerConfig {
+    /// Returns true when `[server]` carries only default values.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        self.site_timezone.is_none()
+    }
+
+    /// Validates `[server]` settings against repository bounds and IANA tzdata.
+    ///
+    /// # Errors
+    /// Returns an error if `site_timezone` is empty, has leading or trailing whitespace,
+    /// contains ASCII control bytes, exceeds 128 bytes, or is not a known IANA timezone.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let Some(raw) = self.site_timezone.as_deref() else {
+            return Ok(());
+        };
+        if raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+            anyhow::bail!("server.site_timezone must not contain ASCII control characters");
+        }
+        if raw.len() > crate::health::MAX_TIMEZONE_NAME_BYTES {
+            anyhow::bail!(
+                "server.site_timezone must be at most {} bytes",
+                crate::health::MAX_TIMEZONE_NAME_BYTES
+            );
+        }
+        if raw.trim().is_empty() {
+            anyhow::bail!("server.site_timezone must not be empty");
+        }
+        if raw.trim() != raw {
+            anyhow::bail!("server.site_timezone must not have leading or trailing whitespace");
+        }
+        crate::storage::analytics::time::parse_timezone(raw)
+            .map_err(|error| anyhow::anyhow!("invalid server.site_timezone: {error}"))?;
+        Ok(())
+    }
 }
 
 /// Site defaults and derived-storage bounds for activity analytics (`[analytics]`).
@@ -1425,6 +1474,7 @@ impl Default for Config {
         Self {
             host: default_host(),
             port: default_port(),
+            server: ServerConfig::default(),
             access_key: AccessKey::unset(),
             access: AccessConfig::default(),
             sharing: sharing::SharingConfig::default(),
@@ -2510,6 +2560,7 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     resolve_toml_secret_references(&mut resolved, secrets)?;
     let mut config: Config = resolved.try_into()?;
     config.reporting = reporting;
+    config.server.validate()?;
     config.usage_reporting.validate()?;
     config.mcp.validate()?;
     config.homekit.validate()?;
@@ -3104,6 +3155,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "desktop"
             | "updates"
             | "mcp"
+            | "server"
             | "homekit"
             | "logging"
             | "operational_events"
@@ -6499,6 +6551,126 @@ mode = "notify"
         let after_settings = update_settings(&path, &runtime_cfg).unwrap();
         assert_eq!(after_settings.port, 8089);
         assert_eq!(after_settings.homekit, saved.homekit);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_site_timezone_validates_bounds_and_rejects_invalid_inputs() {
+        assert!(ServerConfig::default().is_default());
+        assert!(ServerConfig::default().validate().is_ok());
+
+        for valid in [
+            "UTC",
+            "America/Los_Angeles",
+            "Asia/Kolkata",
+            "Asia/Kathmandu",
+        ] {
+            let cfg = ServerConfig {
+                site_timezone: Some(valid.to_owned()),
+            };
+            assert!(!cfg.is_default(), "{valid}");
+            assert!(cfg.validate().is_ok(), "{valid}");
+        }
+
+        let oversized = "A".repeat(crate::health::MAX_TIMEZONE_NAME_BYTES + 1);
+        for invalid in [
+            "",
+            "   ",
+            " America/Los_Angeles",
+            "America/Los_Angeles ",
+            "UTC\n",
+            "America/Los_Angeles\0",
+            "America/Los_Angeles\x7f",
+            oversized.as_str(),
+            "Mars/Olympus",
+        ] {
+            let cfg = ServerConfig {
+                site_timezone: Some(invalid.to_owned()),
+            };
+            assert!(cfg.validate().is_err(), "must reject {invalid:?}");
+        }
+
+        assert!(toml::from_str::<ServerConfig>(r#"unexpected = true"#).is_err());
+
+        let invalid_table: toml::Table = toml::from_str(
+            r#"
+                [server]
+                site_timezone = "Mars/Olympus"
+            "#,
+        )
+        .unwrap();
+        let secrets = Secrets::default();
+        assert!(config_from_table_for_test(&invalid_table).is_err());
+
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-server-tz-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(
+            validated_configuration_table_with_secrets(&path, &invalid_table, &secrets).is_err()
+        );
+        std::fs::write(&path, "[server]\nsite_timezone = \"Mars/Olympus\"\n").unwrap();
+        assert!(load_from_path(path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_section_is_reserved_omitted_by_default_and_preserved_across_settings_update() {
+        assert!(is_reserved_section("server"));
+
+        let default_toml = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!default_toml.contains("[server]"));
+
+        let root: toml::Table = toml::from_str(
+            r#"
+                [server]
+                site_timezone = "America/Los_Angeles"
+            "#,
+        )
+        .unwrap();
+        let secrets = Secrets::default();
+        assert!(cameras_from_table(&root, &secrets).unwrap().is_empty());
+        assert!(
+            camera_profile_identities_from_table(&root, &secrets)
+                .unwrap()
+                .is_empty()
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("keeppeek-server-tz-cfg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(not(windows))]
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            r#"host = "127.0.0.1"
+port = 8081
+
+[server]
+site_timezone = "America/Los_Angeles"
+"#,
+        )
+        .unwrap();
+
+        let (mut loaded, _) = load_from_path(path.clone()).unwrap();
+        assert_eq!(
+            loaded.server.site_timezone.as_deref(),
+            Some("America/Los_Angeles")
+        );
+        assert!(loaded.camera_configurations().unwrap().is_empty());
+
+        loaded.port = 8082;
+        loaded.server = ServerConfig::default();
+        let saved = update_settings_with_volume_draft(&path, &loaded, None, None).unwrap();
+        assert_eq!(saved.port, 8082);
+        assert_eq!(
+            saved.server.site_timezone.as_deref(),
+            Some("America/Los_Angeles")
+        );
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        assert!(persisted.contains("site_timezone = \"America/Los_Angeles\""));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

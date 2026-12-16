@@ -1404,6 +1404,27 @@ export class ControlClient {
 		return timelineDates(timeline.ranges);
 	}
 
+	async getRecordingAvailabilityRanges(
+		cameraId: string,
+		bucketMs = 900_000,
+		signal?: AbortSignal
+	): Promise<Array<{ startMs: number; endMs: number }>> {
+		// Extend 2 UTC days past today so UTC+14 civil days are never clipped at the upper bound.
+		const upperBound = new Date();
+		upperBound.setUTCDate(upperBound.getUTCDate() + 2);
+		upperBound.setUTCHours(0, 0, 0, 0);
+		const timeline = await this.queryStoredTimeline({
+			sourceIds: [cameraId],
+			startMs: 0,
+			endMs: upperBound.getTime(),
+			availabilityBucketMs: Math.max(60_000, Math.trunc(bucketMs)),
+			includeEvents: false,
+			includeAttachments: false,
+			signal
+		});
+		return coalesceAvailabilityRanges(timeline.ranges);
+	}
+
 	async getRecordingsForDate(
 		cameraIds: readonly string[],
 		date: string,
@@ -1424,26 +1445,25 @@ export class ControlClient {
 	): Promise<RecordingsResponse[]> {
 		const sourceIds = [...new Set(cameraIds)];
 		if (sourceIds.length === 0) return [];
-		const day = recordingDayWindow(date);
-		const boundedStartMs = Math.max(day.startMs, startMs);
-		const boundedEndMs = Math.min(day.endMs, endMs);
-		if (boundedStartMs >= boundedEndMs) return recordingsForSources(sourceIds, date, []);
+		if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) {
+			return recordingsForSources(sourceIds, date, [], startMs, endMs);
+		}
 		const streamedRanges: StoredTimelineRange[] = [];
 		const timeline = await this.queryStoredTimeline({
 			sourceIds,
-			startMs: boundedStartMs,
-			endMs: boundedEndMs,
+			startMs,
+			endMs,
 			includeEvents: false,
 			includeAttachments: false,
 			signal,
 			onPage: onPage
 				? (page) => {
 						streamedRanges.push(...page.ranges);
-						onPage(recordingsForSources(sourceIds, date, streamedRanges));
+						onPage(recordingsForSources(sourceIds, date, streamedRanges, startMs, endMs));
 					}
 				: undefined
 		});
-		return recordingsForSources(sourceIds, date, timeline.ranges);
+		return recordingsForSources(sourceIds, date, timeline.ranges, startMs, endMs);
 	}
 
 	async getRecordingEvents(
@@ -5850,13 +5870,39 @@ function timelineDates(ranges: StoredTimelineRange[]): string[] {
 	return [...dates].toSorted().toReversed();
 }
 
+function coalesceAvailabilityRanges(
+	ranges: readonly StoredTimelineRange[]
+): Array<{ startMs: number; endMs: number }> {
+	const sorted = ranges
+		.filter(
+			(range) =>
+				Number.isFinite(range.startMs) &&
+				Number.isFinite(range.endMs) &&
+				range.endMs > range.startMs
+		)
+		.map((range) => ({ startMs: range.startMs, endMs: range.endMs }))
+		.toSorted((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
+	const merged: Array<{ startMs: number; endMs: number }> = [];
+	for (const interval of sorted) {
+		const previous = merged.at(-1);
+		if (previous && interval.startMs <= previous.endMs) {
+			previous.endMs = Math.max(previous.endMs, interval.endMs);
+		} else {
+			merged.push({ ...interval });
+		}
+	}
+	return merged;
+}
+
 function recordingsForSources(
 	sourceIds: readonly string[],
 	date: string,
-	ranges: StoredTimelineRange[]
+	ranges: StoredTimelineRange[],
+	windowStartMs: number,
+	windowEndMs: number
 ): RecordingsResponse[] {
 	return sourceIds.map((cameraId) => {
-		const segments = timelineSegments(cameraId, date, ranges);
+		const segments = timelineSegments(cameraId, date, ranges, windowStartMs, windowEndMs);
 		return {
 			camera_id: cameraId,
 			date,
@@ -5935,21 +5981,22 @@ function timelineAbortError(): DOMException {
 function timelineSegments(
 	cameraId: string,
 	date: string,
-	ranges: StoredTimelineRange[]
+	ranges: StoredTimelineRange[],
+	windowStartMs: number,
+	windowEndMs: number
 ): RecordingSegment[] {
-	const dayStart = Date.parse(`${date}T00:00:00Z`);
-	const dayEnd = dayStart + 86_400_000;
 	return ranges
 		.filter(
 			(range) =>
 				range.sourceId === cameraId &&
 				(range.streamId === 'main' || range.streamId === 'sub') &&
-				range.startMs < dayEnd &&
-				range.endMs > dayStart
+				range.endMs > range.startMs &&
+				range.startMs < windowEndMs &&
+				range.endMs > windowStartMs
 		)
 		.map((range) => {
-			const startTimeMs = Math.max(dayStart, range.startMs);
-			const endTimeMs = Math.min(dayEnd, range.endMs);
+			const startTimeMs = range.startMs;
+			const endTimeMs = range.endMs;
 			const hour = new Date(startTimeMs).toISOString().slice(11, 13);
 			return {
 				stream: range.streamId as 'main' | 'sub',

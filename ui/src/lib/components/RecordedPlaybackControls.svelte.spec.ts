@@ -132,4 +132,34 @@ describe('RecordedPlaybackControls', () => {
 			.element(page.getByRole('button', { name: 'Enter recording fullscreen', exact: true }))
 			.toBeDisabled();
 	});
+
+	it('formats frame readouts and screen-reader announcements in a non-UTC display time zone with nanosecond precision while keeping datetime UTC', async () => {
+		const frameTimeNs = BigInt(Date.parse('2026-08-18T19:30:45Z')) * 1_000_000n + 123_456_789n;
+		const frameSourceTimeNs =
+			BigInt(Date.parse('2026-08-18T19:30:45Z')) * 1_000_000n + 100_000_000n;
+		const view = await render(RecordedPlaybackControls, {
+			props: {
+				...props(),
+				frameTimeNs,
+				frameSourceTimeNs,
+				timeZone: 'America/Los_Angeles'
+			}
+		});
+
+		const times = [...view.container.querySelectorAll('time')];
+		expect(times[0]?.dateTime).toBe('2026-08-18T19:30:45.123456789Z');
+		expect(times[0]?.textContent).toContain('2026-08-18T12:30:45.123456789-07:00');
+		expect(times[0]?.textContent).toContain('PDT');
+		expect(times[1]?.dateTime).toBe('2026-08-18T19:30:45.100000000Z');
+		expect(times[1]?.textContent).toContain('2026-08-18T12:30:45.100000000-07:00');
+
+		await userEvent.click(page.getByRole('button', { name: 'Read selected frame time' }));
+		const announced = page.getByRole('status', { name: 'Requested frame time' });
+		await vi.waitFor(() =>
+			expect(announced.element().textContent).toContain(
+				'Recorded frame 2026-08-18T12:30:45.123456789-07:00'
+			)
+		);
+		expect(announced.element().textContent).toContain('UTC-7');
+	});
 });

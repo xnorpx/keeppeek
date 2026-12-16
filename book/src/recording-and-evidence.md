@@ -1,6 +1,6 @@
 # Recording and evidence
 
-Review recorded footage on UTC timelines, step frame by frame, compare up to four synchronized cameras, and export SHA-256 verified MP4 clips in **Keep** (`/keep`). KeepPeek treats footage as evidence only after finalizing, keyframe-indexing, and verifying playback. A connected camera or MP4 filename alone never proves an interval is reviewable later.
+Review recorded footage in **Keep** (`/keep`) using **UTC**, **Site**, or **Browser** timelines. Step frame by frame, compare up to four synchronized cameras, and export SHA-256 verified MP4 clips. KeepPeek treats footage as evidence only after finalizing, keyframe-indexing, and verifying playback. A connected camera or MP4 filename alone never proves an interval is reviewable later.
 
 For event search, boolean/semantic queries, triage, bookmarks, and `/activity` analytics, see [Events and activity analytics](./events-and-activity.md). For storage buffering profiles and RAM vs. disk-write tradeoffs, see [Storage, buffering, and disk tradeoffs](./storage.md). For manual deletion, catalog reconciliation, and archive retention removal, see [Recording maintenance](./recording-maintenance.md). For live stream diagnostics, see [Camera and stream health](./camera-health.md).
 
@@ -22,13 +22,13 @@ flowchart LR
 
 ![KeepPeek Keep UTC timeline, event markers, and MP4 evidence export](./images/screens/04-keep-timeline-export.png)
 
-Open **Keep**, choose a camera and UTC recorded day, and select one of five investigation modes:
+Open **Keep**, choose a camera and recorded day, and select one of five investigation modes:
 
 | Mode          | Purpose                                                                                                                          |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Timeline**  | Inspect footage and event intervals around one UTC playhead, with exact frame stepping and digital zoom.                         |
+| **Timeline**  | Inspect footage and event intervals around one playhead, with exact frame stepping, timezone switching, and digital zoom.        |
 | **Stories**   | Review exact `story` events published by event sources alongside the **Footage calendar** (only days with a dot are selectable). |
-| **Swimlanes** | Compare indexed recording availability across authorized cameras around a shared UTC window.                                     |
+| **Swimlanes** | Compare indexed recording availability across authorized cameras around a shared timeline window.                                |
 | **Timelapse** | Plan sparse sampled frames across a range and export a silent MP4 plus SHA-256 JSON provenance manifest.                         |
 | **Export**    | Prepare, track, and download standalone evidence MP4s (job creation requires Administrator role).                                |
 
@@ -55,20 +55,20 @@ Transport controls (play/pause, skip, position slider, volume/mute, speed, quali
 | `Left` / `Right` | Step previous/next recorded frame when paused at `1.0x` (pans when digitally zoomed & focused). |
 | `[` / `]`        | Set export range start / end at the current playhead.                                           |
 
-To inspect adjacent pictures in **Timeline**, pause playback and use **Previous recorded frame**, **Next recorded frame**, or `Left`/`Right`. KeepPeek verifies sample order (including duplicate-timestamp pictures) from a random-access GOP bounded to `4,096` samples, `10 s`, and `32 MiB`. **Recorded frame** shows the UTC recording position and syncs timeline and export handles. **Source presentation** also appears when original camera timing differs. Use **Read selected frame time** for screen-reader announcements and **Play recording** to resume. Gaps, recording changes, or unresolvable source timing keep the last shown picture and explain why. Older recorders or browsers without exact decoding fall back to estimated frame-rate stepping (variable-rate media may skip or repeat pictures).
+To inspect adjacent pictures in **Timeline**, pause playback and use **Previous recorded frame**, **Next recorded frame**, or `Left`/`Right`. KeepPeek verifies sample order (including duplicate-timestamp pictures) from a random-access GOP bounded to `4,096` samples, `10 s`, and `32 MiB`. **Recorded frame** shows the active-timezone recording position with an explicit timezone label and syncs timeline and export handles. **Source presentation** also appears when original camera timing differs. Use **Read selected frame time** for active-timezone screen-reader announcements and **Play recording** to resume. Gaps, recording changes, or unresolvable source timing keep the last shown picture and explain why. Older recorders or browsers without exact decoding fall back to estimated frame-rate stepping (variable-rate media may skip or repeat pictures).
 
 ### Synchronized multi-camera comparison
 
-In **Keep**, open **Compare with** and use **Add camera** or **Group** to compare up to `4` cameras on one UTC playhead. Compact screens run `2` active decoders. Groups larger than four load the first four authorized cameras with a notice. **Remove** drops a camera, and dropping to one returns to single-camera view at the shared time.
+In **Keep**, open **Compare with** and use **Add camera** or **Group** to compare up to `4` cameras on one shared playhead. Compact screens run `2` active decoders. Groups larger than four load the first four authorized cameras with a notice. **Remove** drops a camera, and dropping to one returns to single-camera view at the shared time.
 
-- **Navigation:** **Play**, **Pause**, **Speed**, 5-second seek buttons, **Seek to UTC** → **Go to time**, and **Previous event** / **Next event** drive one shared UTC clock. Event stepping covers the current UTC day (up to `256` events/stream with a truncation notice). While paused on a focused camera supporting exact stepping, **Prev frame** / **Next frame** steps that camera's verified picture. Sibling cameras seek to the stepped UTC timestamp without claiming identical frame boundaries.
-- **Drift and codec diagnostics:** Each tile shows its latest presented UTC frame time, stream/codec, and **Diagnostics** (drift, forward buffer, audio state, correction count). Drift of `100`–`250 ms` uses a bounded `3%` rate slew. Drift `> 250 ms` seeks once buffered and shows **Synchronizing** with measured offset until back within tolerance (`750 ms` minimum between corrections per player). After two failed paused corrections, **Retry recording** reopens that camera. Gaps show explicit gap status and rejoin when playable footage resumes. Unsupported codecs name the stream and codec instead of showing a gap.
+- **Navigation:** **Play**, **Pause**, **Speed**, 5-second seek buttons, the timestamp seek input (**Go to time**), and **Previous event** / **Next event** drive one shared clock. Event stepping covers the active civil day (up to `256` events/stream with a truncation notice). While paused on a focused camera supporting exact stepping, **Prev frame** / **Next frame** steps that camera's verified picture. Sibling cameras seek to the stepped UTC timestamp without claiming identical frame boundaries.
+- **Drift and codec diagnostics:** Each tile shows its latest presented frame time (with explicit timezone label), stream/codec, and **Diagnostics**. Diagnostics report drift, forward buffer, audio state, and correction count. Drift of `100`–`250 ms` uses a bounded `3%` rate slew. Drift `> 250 ms` seeks once buffered and shows **Synchronizing** with measured offset until back within tolerance (`750 ms` minimum between corrections per player). After two failed paused corrections, **Retry recording** reopens that camera. Gaps show explicit gap status and rejoin when playable footage resumes. Unsupported codecs name the stream and codec instead of showing a gap.
 - **Audio, focus, and export:** **Audio** selects the single audible camera (**Mute** / **Unmute**). Tiles show active, muted, unavailable, or configured audio-offset state. **Focus** sets decoder priority, paused frame-step target, and export camera. Mark up to `2 min` with **Set range start** / **Set range end**, then choose **Export focused camera** (**Back to comparison** restores cameras, focus, audio, range, and playhead). **Single camera** exits to the focused camera. **Back to event** returns to Events.
-- **Session behavior:** Browser storage remembers playback speed and mute. Pausing, seeking, or changing focus or audio updates the URL. **Copy link to this moment** captures the live playhead while playing. Hidden tabs release players and reopen on return. Disconnects clear views and reopen paused at the last shared UTC time. Unavailable cameras in a link still open remaining authorized cameras.
+- **Session behavior:** Browser storage remembers playback speed and mute. Pausing, seeking, or changing focus or audio updates the URL. **Copy link to this moment** captures the live playhead while playing. Hidden tabs release players and reopen on return. Disconnects clear views and reopen paused at the last shared instant. Unavailable cameras in a link still open remaining authorized cameras.
 
 ### Keep on phones
 
-In portrait, Keep shows a compact camera/date row, player, and horizontal timeline. Tap the camera or date to open **Camera and date** (search or wrap-around previous/next camera on available days only). Tap **Playback options** for volume, speed, quality, **Copy link to this moment**, and **Refresh recordings** (**Done**, close, `Escape`, or browser Back returns focus without resetting playback). In multi-camera comparison on phones, **Comparison options** groups camera, audio, speed, UTC seek, and range controls. All five modes remain accessible.
+In portrait, Keep shows a compact camera/date row, player, and horizontal timeline. Tap the camera or date to open **Camera and date** (search or wrap-around previous/next camera on available days only). Tap **Playback options** for volume, speed, quality, **Copy link to this moment**, and **Refresh recordings** (**Done**, close, `Escape`, or browser Back returns focus without resetting playback). In multi-camera comparison on phones, **Comparison options** groups camera, audio, speed, time seek, and range controls. All five modes remain accessible.
 
 ### Bounded timelapse review and silent MP4 export
 
@@ -76,7 +76,7 @@ Open **Timelapse** in **Keep** to inspect quiet periods via sparse sampled frame
 
 Unavailable ranges (`Missing`, `Retained`, `Privacy`, `UnsupportedCodec`, `Corrupt`, `OpenRecording`) render as explicit gap cards. KeepPeek never repeats a stale frame across a gap.
 
-Generating a timelapse MP4 (**Generate Silent MP4**) is a separate Administrator action using a capability-gated local FFmpeg worker (`libx264` / `libopenh264`, fixed safe arguments). Output is always **silent** (`-an`, never carries source audio) and is a time-compressed derivative rather than continuous source evidence. Optional timestamp overlays render in the configured site timezone. The companion SHA-256-verified JSON provenance manifest (`schema_version = 1`, **Manifest JSON**) records exact UTC source timestamps, `(recording_id, fragment_sequence, sample_ordinal)` identities, sampling settings, and omitted gap intervals. Source recordings remain read-only and immutable.
+Generating a timelapse MP4 (**Generate Silent MP4**) is a separate Administrator action using a capability-gated local FFmpeg worker (`libx264` / `libopenh264`, fixed safe arguments). Output is always **silent** (`-an`, never carries source audio) and is a time-compressed derivative rather than continuous source evidence. Optional timestamp overlays and the manifest timezone field resolve in order: camera privacy-schedule timezone, `[server].site_timezone`, then `UTC` (see [Server settings](./configuration-reference.md#server-settings)). The companion SHA-256-verified JSON provenance manifest (`schema_version = 1`, **Manifest JSON**) records exact UTC source timestamps, `(recording_id, fragment_sequence, sample_ordinal)` identities, sampling settings, and omitted gap intervals. Source recordings remain read-only and immutable.
 
 | Timelapse bound           | Limit / default                                                                              |
 | ------------------------- | -------------------------------------------------------------------------------------------- |
@@ -91,9 +91,11 @@ See [Bounded Timelapse Review and Export](https://github.com/xnorpx/keeppeek/blo
 
 ### UTC rules and explicit gaps
 
-Recorded days, timelines, and event time filters use **UTC**. Switching cameras keeps the exact UTC instant even if the destination camera has a gap. Switching recorded days preserves the UTC clock time on the chosen day (midnight stays `00:00:00 UTC`).
+Storage, SQLite/Turso catalog records, MP4 filenames, and wire APIs stay 100% **UTC**. Keep supports **UTC** (default), **Site**, and **Browser** viewing timezone modes. Switch modes in **Settings → Appearance & time** or from the inline timezone pill in Keep's header. **Site** mode uses `[server].site_timezone` when configured, or the detected host timezone otherwise (see [Server settings](./configuration-reference.md#server-settings)).
 
-KeepPeek never silently jumps an unavailable timestamp to the latest clip. Gaps stay visible with **Previous recording** and **Next recording** actions (searching a bounded `±5 min` window within that UTC day) or direct timeline selection. Loading, no recorded days, unavailable footage, and decode failures are distinct states.
+Selecting a local civil date queries the exact half-open UTC millisecond window `[start_ms, end_ms)`. Civil-day timelines handle 23-hour spring-forward days and 25-hour fall-back days cleanly. During repeated fall-back fold hours, labels add explicit UTC offset markers such as `-07:00` and `-08:00`. Switching timezone modes updates the timeline axis, calendar dots, playhead, frame-step readout, screen-reader frame-time announcements, and export range inputs without reloading media.
+
+Switching cameras keeps the exact UTC instant even if the destination camera has a gap. Switching recorded days preserves the civil clock time in the active timezone. Deep links using `/keep?at=<ms>` keep absolute Unix UTC milliseconds and open the exact same instant across timezones. KeepPeek never silently jumps an unavailable timestamp to the latest clip. Gaps stay visible with **Previous recording** and **Next recording** actions (searching `±5 min` within the active day) or direct timeline selection. Loading, no recorded days, unavailable footage, and decode failures are distinct states.
 
 ## Copy a recording moment
 
@@ -101,16 +103,16 @@ Use the link icon in Keep's command bar (or beside **Open at this moment** in Ev
 
 These links require server authentication and camera authorization. They are not public shares and contain no access keys, session IDs, media URLs, or file paths. Treat camera IDs and event filter context as private operational data. Inspection zoom crops are never included.
 
-| `/keep` query parameter                      | Meaning                                                                                          |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `camera`                                     | Server-provided camera source identifier.                                                        |
-| `at`                                         | Absolute Unix timestamp in integer milliseconds (wins over conflicting `date`).                  |
-| `date`                                       | UTC `YYYY-MM-DD` derived from `at`.                                                              |
-| `stream`                                     | Requested preference: `auto`, `high`, `low`, `main`, or `sub`.                                   |
-| `mode`                                       | Omitted for Timeline. Otherwise `stories`, `swimlanes`, `timelapse`, or `export`.                |
-| `event`                                      | Optional event identifier.                                                                       |
-| `returnTo`                                   | Optional verified local `/events` route preserving supported filters and selected event.         |
-| `compare`, `audio`, `rangeStart`, `rangeEnd` | Optional synchronized comparison cameras (`2`–`4`), audio camera, and marked range (`<= 2 min`). |
+| `/keep` query parameter                      | Meaning                                                                                                                                                                                                     |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `camera`                                     | Server-provided camera source identifier.                                                                                                                                                                   |
+| `at`                                         | Absolute Unix UTC timestamp in integer milliseconds (wins over conflicting `date` and opens the same instant in any timezone).                                                                              |
+| `date`                                       | With `at`, Keep writes the canonical UTC `YYYY-MM-DD` for portable links and opens the active civil day containing `at`. Without `at`, Keep reads and writes `date` as a civil date in the active timezone. |
+| `stream`                                     | Requested preference: `auto`, `high`, `low`, `main`, or `sub`.                                                                                                                                              |
+| `mode`                                       | Omitted for Timeline. Otherwise `stories`, `swimlanes`, `timelapse`, or `export`.                                                                                                                           |
+| `event`                                      | Optional event identifier.                                                                                                                                                                                  |
+| `returnTo`                                   | Optional verified local `/events` route preserving supported filters and selected event.                                                                                                                    |
+| `compare`, `audio`, `rangeStart`, `rangeEnd` | Optional synchronized comparison cameras (`2`–`4`), audio camera, and marked range (`<= 2 min`).                                                                                                            |
 
 KeepPeek restores playback for retained, supported media within `max(1 s, 1 source frame)`. Missing and unauthorized cameras share one unavailable-or-not-authorized message. Malformed links fail visibly instead of substituting another camera.
 

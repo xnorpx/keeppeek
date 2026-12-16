@@ -5,6 +5,19 @@
 	import { navigating, page } from '$app/state';
 	import { onMount, tick, untrack } from 'svelte';
 	import { useControlClient } from '$lib/control-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import {
+		availableCivilDatesFromRanges,
+		civilDateForTimestamp,
+		civilDayBounds,
+		civilPartsAt,
+		civilTimeToUtcMs,
+		formatCivilDate,
+		formatFullTimestamp,
+		formatTimeOfDay,
+		isUtcTimeZone
+	} from '$lib/display-timezone';
+	import DisplayTimeZonePill from '$lib/components/DisplayTimeZonePill.svelte';
 	import { EVENT_WORKFLOW_CAPABILITY, type EventWorkflowIdentity } from '$lib/event-workflow';
 	import { EventWorkflow } from '$lib/event-workflow.svelte';
 	import EventDetailDrawer from '$lib/components/EventDetailDrawer.svelte';
@@ -78,19 +91,6 @@
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 
-	const dateFormatter = new Intl.DateTimeFormat(undefined, {
-		weekday: 'short',
-		month: 'short',
-		day: 'numeric',
-		year: 'numeric',
-		timeZone: 'UTC'
-	});
-	const timeFormatter = new Intl.DateTimeFormat(undefined, {
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		timeZone: 'UTC'
-	});
 	const initialRecordingWindowMs = 30 * 60_000;
 	const exactMomentWindowMs = 5 * 60_000;
 	const maximumRecordingWindowMs = 86_400_000;
@@ -107,6 +107,8 @@
 		{ value: 'sub', label: 'Sub exact' }
 	];
 	const controlClient = useControlClient();
+	const appearance = useOptionalAppearanceState();
+	let activeTimeZone = $derived(appearance?.displayTimeZone ?? 'UTC');
 	const timelineRepository = new TimelineRepository(controlClient);
 	const workflow = new EventWorkflow(controlClient);
 	let workflowIdentity = $state.raw<EventWorkflowIdentity | null>(null);
@@ -118,7 +120,12 @@
 	let cameraId = $state('');
 	let stream = $state<'main' | 'sub'>('main');
 	let dates: string[] = $state([]);
+	let availabilityRanges = $state.raw<Array<{ startMs: number; endMs: number }> | null>(null);
+	let availabilityRangesCameraId = '';
 	let recordingDatesPending = false;
+	let coverageTopUpController: AbortController | null = null;
+	let coverageTopUpVersion = 0;
+	let previousActiveTimeZone: string | null = null;
 	let selectedDate = $state('');
 	let segments: RecordingSegment[] = $state([]);
 	let storyModeEvents = $state.raw<RecordingEvent[]>([]);
@@ -217,6 +224,7 @@
 	let coldSeekElapsedMs = $state(0);
 	let coldSeekStartedAt = 0;
 	let recordingLoadController: AbortController | null = null;
+	let pendingLoadTargetMs: number | null = null;
 	let targetLoadController: AbortController | null = null;
 	let targetLoadVersion = 0;
 	let recordingCoverage = $state.raw<TimelineInterval[]>([]);
@@ -382,14 +390,16 @@
 	let selectedBitrateKbps = $derived(
 		selectedCamera?.profiles.find((profile) => profile.stream === stream)?.bitrate_kbps ?? null
 	);
-	let dayStartMs = $derived(selectedDate ? Date.parse(`${selectedDate}T00:00:00Z`) : 0);
+	let dayBounds = $derived(selectedDate ? civilDayBounds(selectedDate, activeTimeZone) : null);
+	let dayStartMs = $derived(dayBounds?.startMs ?? 0);
+	let dayEndMs = $derived(dayBounds?.endMs ?? 0);
 	let events = $derived(
 		timelineRepository.events
 			.filter(
 				(event) =>
-					event.start_time_ms < dayStartMs + 86_400_000 &&
+					event.start_time_ms < dayEndMs &&
 					(event.operational
-						? (event.end_time_ms ?? dayStartMs + 86_400_000) > dayStartMs
+						? (event.end_time_ms ?? dayEndMs) > dayStartMs
 						: event.start_time_ms >= dayStartMs)
 			)
 			.map(withWorkflow)
@@ -401,7 +411,7 @@
 		if (playheadMs !== null) return playheadMs;
 		const latestSegment = orderedSegments.at(-1);
 		if (latestSegment !== undefined) return latestSegment.end_time_ms;
-		return dayStartMs > 0 ? dayStartMs + 12 * 60 * 60_000 : Date.now();
+		return dayStartMs > 0 ? Math.floor((dayStartMs + dayEndMs) / 2) : Date.now();
 	});
 	let dateIndex = $derived(dates.indexOf(selectedDate));
 	let previousMoment = $derived(
@@ -421,8 +431,20 @@
 		return frameRate && frameRate > 0 ? 1 / frameRate : null;
 	});
 	let isLiveDate = $derived(
-		selectedDate.length > 0 && selectedDate === new Date(Date.now()).toISOString().slice(0, 10)
+		selectedDate.length > 0 && selectedDate === civilDateForTimestamp(Date.now(), activeTimeZone)
 	);
+
+	$effect(() => {
+		const nextTimeZone = activeTimeZone;
+		if (previousActiveTimeZone === null) {
+			previousActiveTimeZone = nextTimeZone;
+			return;
+		}
+		if (previousActiveTimeZone === nextTimeZone) return;
+		const prevTimeZone = previousActiveTimeZone;
+		previousActiveTimeZone = nextTimeZone;
+		untrack(() => handleDisplayTimeZoneChange(prevTimeZone, nextTimeZone));
+	});
 
 	$effect(() => {
 		if (coldSeekTimestampMs === null) return;
@@ -458,8 +480,9 @@
 			return;
 		}
 		const controller = new AbortController();
-		const dayStart = Date.parse(`${selectedDate}T00:00:00Z`);
-		const dayEnd = dayStart + 86_400_000;
+		const bounds = civilDayBounds(selectedDate, activeTimeZone);
+		const dayStart = bounds.startMs;
+		const dayEnd = bounds.endMs;
 		const endMs = Math.min(dayEnd, Math.max(dayStart + 1, swimlaneAnchorMs));
 		const startMs = Math.max(dayStart, endMs - 6 * 60 * 60_000);
 		void controlClient
@@ -590,6 +613,7 @@
 			scrubIntervalCache.clear();
 			recordingLoadController?.abort();
 			targetLoadController?.abort();
+			coverageTopUpController?.abort();
 			playbackOpenController?.abort();
 			scrubOpenController?.abort();
 			clearPlaybackStartupTimer();
@@ -622,6 +646,10 @@
 		loadVersion += 1;
 		recordingLoadController?.abort();
 		targetLoadController?.abort();
+		coverageTopUpController?.abort();
+		coverageTopUpVersion += 1;
+		availabilityRanges = null;
+		availabilityRangesCameraId = '';
 		loading = true;
 		error = null;
 		playerError = null;
@@ -708,6 +736,9 @@
 	async function loadConfiguredFrameRates(version: number): Promise<void> {
 		const health = await controlClient.getHealth().catch(() => null);
 		if (version !== routeVersion) return;
+		if (health?.system) {
+			appearance?.syncServerTimeZone(health.system.timezone_name ?? null);
+		}
 		configuredFrameRates = new Map(
 			(health?.cameras ?? []).flatMap((camera) =>
 				camera.configured_profiles.flatMap((profile) =>
@@ -751,14 +782,115 @@
 		healthAudioByCamera = audioMap;
 	}
 
+	async function fetchRecordingDatesForCamera(sourceId: string): Promise<string[]> {
+		if (typeof controlClient.getRecordingAvailabilityRanges === 'function') {
+			const ranges = await controlClient.getRecordingAvailabilityRanges(sourceId, 900_000);
+			if (sourceId === cameraId) {
+				availabilityRanges = ranges;
+				availabilityRangesCameraId = sourceId;
+			}
+			return availableCivilDatesFromRanges(ranges, activeTimeZone);
+		}
+		if (sourceId === cameraId) {
+			availabilityRanges = null;
+			availabilityRangesCameraId = '';
+		}
+		return controlClient.getRecordingDates(sourceId);
+	}
+
+	function handleDisplayTimeZoneChange(previousTimeZone: string, nextTimeZone: string): void {
+		if (!cameraId) return;
+		if (availabilityRanges !== null && availabilityRangesCameraId === cameraId) {
+			dates = availableCivilDatesFromRanges(availabilityRanges, nextTimeZone);
+		}
+		const anchorMs = playheadMs ?? selected?.start_time_ms ?? pendingLoadTargetMs ?? null;
+		let nextDate = selectedDate;
+		if (anchorMs !== null) {
+			nextDate = civilDateForTimestamp(anchorMs, nextTimeZone);
+		} else if (
+			selectedDate &&
+			selectedDate === civilDateForTimestamp(Date.now(), previousTimeZone)
+		) {
+			nextDate = civilDateForTimestamp(Date.now(), nextTimeZone);
+		}
+		if (!nextDate) return;
+		if (nextDate !== selectedDate) {
+			selectedDate = nextDate;
+			if (selected && selected.date !== nextDate) {
+				selected = { ...selected, date: nextDate };
+			}
+			if (retryPlaybackTarget && retryPlaybackTarget.cameraId === cameraId) {
+				retryPlaybackTarget = {
+					...retryPlaybackTarget,
+					segment: { ...retryPlaybackTarget.segment, date: nextDate }
+				};
+			}
+		}
+		if (segments.length > 0 && !dates.includes(nextDate)) {
+			dates = [...dates, nextDate].toSorted().toReversed();
+		}
+		updateUrl();
+		const nextBounds = civilDayBounds(nextDate, nextTimeZone);
+		void topUpCivilDayCoverage(cameraId, nextDate, nextBounds.startMs, nextBounds.endMs);
+	}
+
+	async function topUpCivilDayCoverage(
+		sourceId: string,
+		targetDate: string,
+		startMs: number,
+		endMs: number
+	): Promise<void> {
+		if (!sourceId || !targetDate || startMs >= endMs) return;
+		const version = ++coverageTopUpVersion;
+		coverageTopUpController?.abort();
+		const controller = new AbortController();
+		coverageTopUpController = controller;
+		try {
+			const [response] = await controlClient.getRecordingsInRange(
+				[sourceId],
+				targetDate,
+				startMs,
+				endMs,
+				controller.signal
+			);
+			if (
+				version !== coverageTopUpVersion ||
+				controller.signal.aborted ||
+				sourceId !== cameraId ||
+				targetDate !== selectedDate
+			) {
+				return;
+			}
+			if (response && response.segments.length > 0) {
+				const merged = mergeRecordingSegments([...segments, ...response.segments]);
+				segments = merged;
+				syncSelectedToMergedSegment(merged, targetDate);
+				if (!dates.includes(targetDate)) {
+					dates = [...dates, targetDate].toSorted().toReversed();
+				}
+			}
+			recordingCoverage = [...recordingCoverage, { startMs, endMs }];
+			if (latestTimelineViewport && mode === 'timeline') {
+				void loadTimelineViewport(latestTimelineViewport);
+			}
+		} catch {
+			// Preserve active playback when a background civil-day coverage top-up fails or aborts.
+		} finally {
+			if (coverageTopUpController === controller) coverageTopUpController = null;
+		}
+	}
+
 	async function loadRouteRecordings(route: KeepRoute, version: number): Promise<void> {
 		if (!cameraId) return;
 		const targetSourceId = cameraId;
-		const today = new Date().toISOString().slice(0, 10);
-		const date = route.date ?? today;
+		const today = civilDateForTimestamp(Date.now(), activeTimeZone);
+		const date =
+			route.timestampMs !== null
+				? civilDateForTimestamp(route.timestampMs, activeTimeZone)
+				: (route.date ?? today);
 		const discoverLatest = route.date === null && route.timestampMs === null;
 		const datesPromise = discoverLatest
-			? controlClient.getRecordingDates(targetSourceId).catch((): string[] => [])
+			? fetchRecordingDatesForCamera(targetSourceId).catch((): string[] => [])
 			: null;
 		if (version !== routeVersion) return;
 		const exactStream =
@@ -792,7 +924,7 @@
 					{ exactMoment: false }
 				);
 			}
-		} else if (route.date !== null) {
+		} else {
 			scheduleRecordingDateDiscovery();
 		}
 	}
@@ -847,6 +979,8 @@
 		clearPlaybackStartupTimer();
 		targetLoadVersion += 1;
 		targetLoadController?.abort();
+		coverageTopUpVersion += 1;
+		coverageTopUpController?.abort();
 		recordingLoadController?.abort();
 		const controller = new AbortController();
 		recordingLoadController = controller;
@@ -854,7 +988,9 @@
 		error = null;
 		playerError = null;
 		missingMomentMs = null;
-		const requestedDate = (date ?? selectedDate) || new Date().toISOString().slice(0, 10);
+		const requestedDate =
+			(date ?? selectedDate) || civilDateForTimestamp(Date.now(), activeTimeZone);
+		pendingLoadTargetMs = targetTimestampMs ?? null;
 		selectedDate = requestedDate;
 		segments = [];
 		recordingCoverage = [];
@@ -868,10 +1004,17 @@
 			if (version !== loadVersion) return;
 			await cameraProfilesPromise?.catch(() => []);
 			if (version !== loadVersion || controller.signal.aborted) return;
+			const resolvedDate =
+				targetTimestampMs !== undefined
+					? civilDateForTimestamp(targetTimestampMs, activeTimeZone)
+					: selectedDate || requestedDate;
+			if (resolvedDate !== selectedDate) {
+				selectedDate = resolvedDate;
+			}
 			segments = response.segments;
 			recordingCoverage = response.coverage;
-			if (response.segments.length > 0 && !dates.includes(requestedDate)) {
-				dates = [...dates, requestedDate].toSorted().toReversed();
+			if (response.segments.length > 0 && !dates.includes(resolvedDate)) {
+				dates = [...dates, resolvedDate].toSorted().toReversed();
 			}
 			await selectLoadedRecording(response.segments, {
 				timestampMs: targetTimestampMs,
@@ -880,6 +1023,15 @@
 				exactMoment
 			});
 			if (version !== loadVersion || controller.signal.aborted) return;
+			if (resolvedDate !== requestedDate) {
+				const resolvedBounds = civilDayBounds(resolvedDate, activeTimeZone);
+				void topUpCivilDayCoverage(
+					cameraId,
+					resolvedDate,
+					resolvedBounds.startMs,
+					resolvedBounds.endMs
+				);
+			}
 			emitKeepFirstSegment();
 			releaseSecondaryLoads();
 			updateUrl();
@@ -895,8 +1047,11 @@
 			playheadMs = null;
 			void closeStoredPlayback();
 		} finally {
-			if (version === loadVersion && !(deferLoadingClear && segments.length === 0)) {
-				loading = false;
+			if (version === loadVersion) {
+				pendingLoadTargetMs = null;
+				if (!(deferLoadingClear && segments.length === 0)) {
+					loading = false;
+				}
 			}
 		}
 	}
@@ -1048,9 +1203,11 @@
 		controller: AbortController,
 		version: number
 	): Promise<{ segments: RecordingSegment[]; coverage: TimelineInterval[] }> {
-		const dayStart = Date.parse(`${date}T00:00:00Z`);
-		const dayEnd = dayStart + 86_400_000;
-		const currentDay = new Date().toISOString().slice(0, 10);
+		const bounds = civilDayBounds(date, activeTimeZone);
+		const dayStart = bounds.startMs;
+		const dayEnd = bounds.endMs;
+		const fullDaySpanMs = Math.max(maximumRecordingWindowMs, bounds.durationMs);
+		const currentDay = civilDateForTimestamp(Date.now(), activeTimeZone);
 		const edgeMs =
 			targetTimestampMs ?? (date === currentDay ? Math.min(Date.now(), dayEnd) : dayEnd);
 		let cursorMs = edgeMs;
@@ -1088,7 +1245,7 @@
 				startMs === dayStart;
 			if (!searchComplete) {
 				if (targetTimestampMs === undefined) cursorMs = startMs;
-				durationMs = maximumRecordingWindowMs;
+				durationMs = fullDaySpanMs;
 			}
 		} while (!searchComplete);
 		return { segments: accumulated, coverage };
@@ -1098,9 +1255,22 @@
 		const sourceId = cameraId;
 		const version = loadVersion;
 		try {
-			const nextDates = await controlClient.getRecordingDates(sourceId);
+			const nextDates = await fetchRecordingDatesForCamera(sourceId);
 			if (version !== loadVersion || sourceId !== cameraId) return;
-			dates = nextDates;
+			const anchorMs = playheadMs ?? selected?.start_time_ms ?? pendingLoadTargetMs ?? null;
+			if (anchorMs !== null) {
+				const anchorDate = civilDateForTimestamp(anchorMs, activeTimeZone);
+				if (anchorDate !== selectedDate) {
+					selectedDate = anchorDate;
+					if (selected && selected.date !== anchorDate) {
+						selected = { ...selected, date: anchorDate };
+					}
+				}
+			}
+			dates =
+				segments.length > 0 && selectedDate && !nextDates.includes(selectedDate)
+					? [...nextDates, selectedDate].toSorted().toReversed()
+					: nextDates;
 			if (
 				selectLatestWhenEmpty &&
 				segments.length === 0 &&
@@ -1125,8 +1295,8 @@
 		if (!cameraId || !selectedDate || mode !== 'timeline') return;
 		// Bucket live-tail upper bound to 15s windows so idle ticks stay inside coverage cache.
 		const maximumMs = isLiveDate
-			? Math.ceil(Date.now() / 15_000) * 15_000
-			: dayStartMs + 86_400_000;
+			? Math.min(dayEndMs, Math.ceil(Date.now() / 15_000) * 15_000)
+			: dayEndMs;
 		await timelineRepository
 			.loadWindow({
 				...viewport,
@@ -1505,7 +1675,7 @@
 				sourceId: cameraId,
 				streamId: segment.stream,
 				timestampMs,
-				endTimeMs: dayStartMs + 86_400_000,
+				endTimeMs: dayEndMs,
 				playing: false,
 				playbackRate: 1,
 				mode: scrubUsesFragmentFallback ? 'playback' : 'scrub',
@@ -2059,6 +2229,10 @@
 		} else beginCameraSwitch(direction);
 		timelineRepository.deactivate();
 		cancelFrameResume();
+		coverageTopUpController?.abort();
+		coverageTopUpVersion += 1;
+		availabilityRanges = null;
+		availabilityRangesCameraId = '';
 		cameraId = nextCameraId;
 		void loadRecordings(selectedDate || undefined, timestampMs, play, null, {
 			exactMoment: timestampMs !== undefined
@@ -2128,9 +2302,27 @@
 
 	function changeDate(date: string) {
 		if (!date || date === selectedDate) return;
-		const clockMs =
-			playheadMs === null ? null : ((playheadMs % 86_400_000) + 86_400_000) % 86_400_000;
-		const timestampMs = clockMs === null ? undefined : Date.parse(`${date}T00:00:00Z`) + clockMs;
+		let timestampMs: number | undefined;
+		if (playheadMs !== null) {
+			const parts = civilPartsAt(playheadMs, activeTimeZone);
+			const resolved = civilTimeToUtcMs(
+				date,
+				{
+					hour: parts.hour,
+					minute: parts.minute,
+					second: parts.second,
+					millisecond: Math.floor(((playheadMs % 1_000) + 1_000) % 1_000)
+				},
+				activeTimeZone
+			);
+			if (resolved.ok) {
+				timestampMs = resolved.utcMs;
+			} else {
+				const nextBounds = civilDayBounds(date, activeTimeZone);
+				const prevElapsed = Math.max(0, playheadMs - dayStartMs);
+				timestampMs = Math.min(nextBounds.endMs - 1, nextBounds.startMs + prevElapsed);
+			}
+		}
 		latestTimelineViewport = null;
 		void loadRecordings(date, timestampMs, playbackIntent(), null, {
 			exactMoment: timestampMs !== undefined
@@ -2212,12 +2404,109 @@
 		};
 	}
 
+	const SYNTHETIC_STORED_RANGE_URL = /^stored:(.+):(main|sub):(\d+):(\d+)$/;
+
 	function mergeRecordingSegments(candidates: readonly RecordingSegment[]): RecordingSegment[] {
-		const merged = new Map<string, RecordingSegment>();
+		if (candidates.length <= 1) return [...candidates];
+		const byStream = new Map<'main' | 'sub', RecordingSegment[]>();
 		for (const segment of candidates) {
-			merged.set(`${segment.stream}:${segment.start_time_ms}:${segment.end_time_ms}`, segment);
+			const list = byStream.get(segment.stream);
+			if (list) list.push(segment);
+			else byStream.set(segment.stream, [segment]);
 		}
-		return [...merged.values()];
+		const merged: RecordingSegment[] = [];
+		for (const [streamId, list] of byStream) {
+			const sorted = list.toSorted(
+				(left, right) =>
+					left.start_time_ms - right.start_time_ms || left.end_time_ms - right.end_time_ms
+			);
+			for (const candidate of sorted) {
+				const previous = merged.at(-1);
+				if (!previous || previous.stream !== streamId) {
+					merged.push(candidate);
+					continue;
+				}
+				if (
+					candidate.start_time_ms === previous.start_time_ms &&
+					candidate.end_time_ms === previous.end_time_ms
+				) {
+					merged[merged.length - 1] = candidate;
+					continue;
+				}
+				const overlapping = candidate.start_time_ms < previous.end_time_ms;
+				const touchingSynthetic =
+					candidate.start_time_ms === previous.end_time_ms &&
+					SYNTHETIC_STORED_RANGE_URL.test(previous.url) &&
+					SYNTHETIC_STORED_RANGE_URL.test(candidate.url);
+				if (!overlapping && !touchingSynthetic) {
+					merged.push(candidate);
+					continue;
+				}
+				const startTimeMs = Math.min(previous.start_time_ms, candidate.start_time_ms);
+				const endTimeMs = Math.max(previous.end_time_ms, candidate.end_time_ms);
+				const sourceMatch =
+					SYNTHETIC_STORED_RANGE_URL.exec(candidate.url) ??
+					SYNTHETIC_STORED_RANGE_URL.exec(previous.url);
+				const sourceId = sourceMatch?.[1] || cameraId;
+				const date = selectedDate || candidate.date || previous.date;
+				merged[merged.length - 1] = {
+					stream: streamId,
+					date,
+					hour: new Date(startTimeMs).toISOString().slice(11, 13),
+					filename: `${startTimeMs}-${endTimeMs}.mp4`,
+					url: sourceId
+						? `stored:${sourceId}:${streamId}:${startTimeMs}:${endTimeMs}`
+						: candidate.url,
+					start_time_ms: startTimeMs,
+					end_time_ms: endTimeMs,
+					duration_ms: endTimeMs - startTimeMs
+				};
+			}
+		}
+		return merged;
+	}
+
+	function syncSelectedToMergedSegment(
+		mergedSegments: readonly RecordingSegment[],
+		targetDate: string
+	): void {
+		const current = selected;
+		if (!current) return;
+		const anchorMs = playheadMs ?? current.start_time_ms;
+		const replacement =
+			mergedSegments.find(
+				(candidate) =>
+					candidate.stream === current.stream &&
+					anchorMs >= candidate.start_time_ms &&
+					anchorMs <= candidate.end_time_ms
+			) ??
+			mergedSegments.find(
+				(candidate) =>
+					candidate.stream === current.stream &&
+					candidate.start_time_ms <= current.start_time_ms &&
+					candidate.end_time_ms >= current.end_time_ms
+			);
+		if (!replacement) return;
+		const nextSelected =
+			replacement.date === targetDate ? replacement : { ...replacement, date: targetDate };
+		if (
+			current.url !== nextSelected.url ||
+			current.start_time_ms !== nextSelected.start_time_ms ||
+			current.end_time_ms !== nextSelected.end_time_ms ||
+			current.date !== nextSelected.date
+		) {
+			selected = nextSelected;
+		}
+		if (retryPlaybackTarget && retryPlaybackTarget.cameraId === cameraId) {
+			retryPlaybackTarget = {
+				...retryPlaybackTarget,
+				segment: nextSelected,
+				offsetSeconds:
+					playheadMs !== null
+						? Math.max(0, (playheadMs - nextSelected.start_time_ms) / 1000)
+						: retryPlaybackTarget.offsetSeconds
+			};
+		}
 	}
 
 	function rememberPlaybackTarget(
@@ -2435,7 +2724,7 @@
 				sourceId: cameraId,
 				streamId: segment.stream,
 				timestampMs: requestedTimestampMs,
-				endTimeMs: dayStartMs + 86_400_000,
+				endTimeMs: dayEndMs,
 				playing: play,
 				playbackRate,
 				signal: openController.signal,
@@ -2723,7 +3012,7 @@
 		const streamId = stream;
 		const date = selectedDate;
 		const startMs = Math.max(dayStartMs, timestampMs - exactMomentWindowMs);
-		const endMs = Math.min(dayStartMs + 86_400_000, timestampMs + exactMomentWindowMs);
+		const endMs = Math.min(dayEndMs, timestampMs + exactMomentWindowMs);
 		try {
 			const [response] = await controlClient.getRecordingsInRange(
 				[sourceId],
@@ -2741,10 +3030,11 @@
 			) {
 				return;
 			}
-			segments = mergeRecordingSegments([...segments, ...response.segments]);
+			const merged = mergeRecordingSegments([...segments, ...response.segments]);
+			segments = merged;
 			recordingCoverage = [...recordingCoverage, { startMs, endMs }];
 			const target = recordingTarget(
-				response.segments
+				merged
 					.filter((segment) => segment.stream === streamId)
 					.toSorted((left, right) => left.start_time_ms - right.start_time_ms),
 				timestampMs
@@ -3366,11 +3656,21 @@
 	}
 
 	function formatDate(date: string): string {
-		return dateFormatter.format(new Date(`${date}T12:00:00Z`));
+		return formatCivilDate(date, 'medium');
 	}
 
 	function formatTime(timestampMs: number): string {
-		return timeFormatter.format(new Date(timestampMs));
+		return formatTimeOfDay(timestampMs, activeTimeZone, {
+			seconds: true,
+			includeZone: true,
+			includeFoldOffset: true
+		});
+	}
+
+	function formatMissingMoment(timestampMs: number): string {
+		return isUtcTimeZone(activeTimeZone)
+			? new Date(timestampMs).toISOString()
+			: formatFullTimestamp(timestampMs, activeTimeZone, { milliseconds: true });
 	}
 </script>
 
@@ -3409,7 +3709,7 @@
 	{#if missingMomentMs !== null}
 		<div class="flex flex-wrap items-center gap-2">
 			<time class="font-mono text-xs" datetime={new Date(missingMomentMs).toISOString()}
-				>{new Date(missingMomentMs).toISOString()}</time
+				>{formatMissingMoment(missingMomentMs)}</time
 			>
 			{#if previousMoment}
 				<Button
@@ -3459,6 +3759,7 @@
 				preferences={playbackPreferences}
 				returnHref={reviewRoute.returnHref}
 				eventId={reviewRoute.eventId}
+				timeZone={activeTimeZone}
 				updateLink={(at, focus, selection) => navigateReview(at, focus, selection, true)}
 				openExport={exportComparison}
 				single={(at, focus) => navigateReview(at, focus)}
@@ -3663,6 +3964,7 @@
 						getLink={currentMomentLink}
 						disabled={!cameraId || playheadMs === null || loading}
 					/>
+					<DisplayTimeZonePill referenceMs={playheadMs ?? (dayStartMs || null)} />
 				</div>{/if}
 		</header>
 
@@ -3696,6 +3998,7 @@
 						: undefined}
 					{dates}
 					{selectedDate}
+					timeZone={activeTimeZone}
 					ondate={changeDate}
 					onseek={openTimestamp}
 				/>
@@ -3706,6 +4009,7 @@
 					date={selectedDate}
 					anchorMs={swimlaneAnchorMs}
 					{playheadMs}
+					timeZone={activeTimeZone}
 					onselect={selectSwimlane}
 				/>
 			{:else if mode === 'timelapse'}
@@ -3719,6 +4023,7 @@
 						sourceName={selectedCamera?.name ?? cameraId}
 						streamId={selected?.stream ?? stream}
 						anchorMs={playheadMs}
+						timeZone={activeTimeZone}
 						onseek={openTimestamp}
 					/>
 				{/if}
@@ -3732,6 +4037,7 @@
 							bitrateKbps={selectedBitrateKbps}
 							rangeStartMs={exportRangeStartMs}
 							rangeEndMs={exportRangeEndMs}
+							timeZone={activeTimeZone}
 							event={exportSeedEvent ? withWorkflow(exportSeedEvent) : null}
 						/>
 					{/key}
@@ -3910,11 +4216,13 @@
 						{#if selectedOperationalEvent}
 							<OperationalEventDetail
 								event={selectedOperationalEvent}
+								timeZone={activeTimeZone}
 								onclose={() => (selectedOperationalEventId = null)}
 							/>
 						{/if}
 
 						<RecordedPlaybackControls
+							timeZone={activeTimeZone}
 							onframe={storedPlayback?.canStepExactly && mode === 'timeline'
 								? stepRecordedPicture
 								: undefined}
@@ -3975,6 +4283,8 @@
 							{playheadMs}
 							exactPicture={!!frames.selection}
 							{dayStartMs}
+							{dayEndMs}
+							timeZone={activeTimeZone}
 							followRequest={timelineFollowRequest}
 							loading={timelineRepository.loading}
 							onSeek={seekToTimestamp}
@@ -3993,6 +4303,8 @@
 							selectedUrl={selected?.url ?? null}
 							{playheadMs}
 							{dayStartMs}
+							{dayEndMs}
+							timeZone={activeTimeZone}
 							followRequest={timelineFollowRequest}
 							loading={timelineRepository.loading}
 							onSeek={seekToTimestamp}
@@ -4021,6 +4333,7 @@
 			record={{ camera: selectedCamera, event: withWorkflow(selectedWorkflowEvent) }}
 			{workflow}
 			{workflowIdentity}
+			timeZone={activeTimeZone}
 			onclose={() => (selectedWorkflowEvent = null)}
 		/>
 	{:else if workflow.error}
@@ -4217,6 +4530,14 @@
 			flex-shrink: 0;
 		}
 
+		.keep-command-secondary :global([data-display-timezone-pill]) {
+			gap: 0.25rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-mode-button]) {
+			padding-inline: 0.375rem;
+		}
+
 		.keep-view-content {
 			min-width: 0;
 			min-height: 0;
@@ -4274,19 +4595,65 @@
 	}
 
 	@media (min-width: 64rem) {
+		.keep-command-secondary {
+			gap: 0.25rem;
+		}
+
 		.keep-command-secondary :global([data-camera-switcher]) {
 			width: auto;
-			min-width: 8.5rem;
+			min-width: 6.5rem;
 			max-width: 19rem;
-			flex: 1 1 12rem;
+			flex: 1 1 8rem;
+		}
+
+		.keep-command-secondary [data-keep-date-control] {
+			min-width: 8rem;
+		}
+
+		.keep-command-secondary [data-keep-quality-control] {
+			min-width: 4.75rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-badge]) {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			padding: 0;
+			margin: -1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
 		}
 	}
 
 	@media (min-width: 80rem) {
+		.keep-command-secondary {
+			gap: 0.375rem;
+		}
+
 		.keep-command-secondary :global([data-camera-switcher]) {
 			min-width: 16.5rem;
 			width: clamp(16.5rem, 23vw, 19rem);
 			flex: 0 1 auto;
+		}
+
+		.keep-command-secondary [data-keep-date-control] {
+			min-width: 10.25rem;
+		}
+
+		.keep-command-secondary [data-keep-quality-control] {
+			min-width: 6.25rem;
+		}
+
+		.keep-command-secondary :global([data-display-timezone-badge]) {
+			position: static;
+			width: auto;
+			height: auto;
+			padding-inline: 0.375rem;
+			margin: 0;
+			overflow: visible;
+			clip-path: none;
 		}
 	}
 

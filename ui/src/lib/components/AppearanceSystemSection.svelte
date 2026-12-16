@@ -5,6 +5,8 @@
 	import {
 		appearanceSystemEvidence,
 		COLOR_SCHEME_OPTIONS,
+		resolveDisplayTimeZone,
+		type DisplayTimeZonePreference,
 		type ThemePreference
 	} from '$lib/appearance-system';
 	import type { CameraCatalogInfo, ServerHealthResponse, UpdateCheckResult } from '$lib/types';
@@ -54,6 +56,22 @@
 	let updateCheckResult = $state<UpdateCheckResult | null>(null);
 	let updateCheckError = $state<string | null>(null);
 	let evidence = $derived(appearanceSystemEvidence(health));
+	let effectiveBrowserTimeZone = $derived(browserTimeZone ?? appearance.browserTimeZone);
+	let resolvedTimeZone = $derived(
+		resolveDisplayTimeZone(
+			appearance.timeZonePreference,
+			evidence.timeZoneName ?? appearance.serverTimeZoneName,
+			effectiveBrowserTimeZone
+		)
+	);
+	const displayTimeZoneOptions: ReadonlyArray<{
+		value: DisplayTimeZonePreference;
+		label: string;
+	}> = [
+		{ value: 'utc', label: 'UTC' },
+		{ value: 'site', label: 'Site' },
+		{ value: 'browser', label: 'Browser' }
+	];
 
 	onMount(() => {
 		browserTimeZone =
@@ -158,8 +176,8 @@
 				Appearance, system, and diagnostics
 			</h2>
 			<p class="mt-1 text-sm leading-6 text-text-muted">
-				Theme is stored in this browser. Server timezone, active configuration path, supervisor
-				channel, and update checks come from live server health.
+				Theme and display time zone are stored in this browser. Server timezone, active
+				configuration path, supervisor channel, and update checks come from live server health.
 			</p>
 		</div>
 		{#if health}
@@ -244,6 +262,38 @@
 				</div>
 			</div>
 
+			<div>
+				<p class="font-mono text-2xs tracking-caps text-text-faint">DISPLAY TIME ZONE</p>
+				<div
+					class="mt-2 grid grid-cols-3 overflow-hidden rounded-sm border border-hairline-strong"
+					role="group"
+					aria-label="Display time zone"
+				>
+					{#each displayTimeZoneOptions as option (option.value)}
+						<button
+							type="button"
+							data-display-timezone-option={option.value}
+							class="h-9 border-r border-hairline text-xs last:border-r-0 max-md:min-h-11 {appearance.timeZonePreference ===
+							option.value
+								? 'bg-primary font-semibold text-on-primary'
+								: 'bg-raised text-text-muted'}"
+							aria-pressed={appearance.timeZonePreference === option.value}
+							onclick={() => appearance.setTimeZonePreference(option.value)}
+						>
+							{option.label}
+						</button>
+					{/each}
+				</div>
+				<p class="mt-2 text-xs text-text-faint" data-display-timezone-summary>
+					Active display time zone: <span class="font-mono text-text-muted"
+						>{resolvedTimeZone.label}</span
+					>.
+					{#if resolvedTimeZone.fallbackReason}
+						{resolvedTimeZone.fallbackReason}
+					{/if}
+				</p>
+			</div>
+
 			<dl class="divide-y divide-hairline border-y border-hairline text-xs">
 				<div class="py-3">
 					<div class="flex justify-between gap-3">
@@ -276,7 +326,8 @@
 				</div>
 			</dl>
 			<p class="text-xs leading-5 text-text-faint">
-				Timeline and export timestamps use UTC; Activity Analytics week-start is configured under
+				Keep and Events display timestamps in your selected time zone while storage and APIs remain
+				UTC. Shared guest links always use UTC. Activity Analytics week-start is configured under
 				[analytics] and on the Activity page.
 			</p>
 		</article>

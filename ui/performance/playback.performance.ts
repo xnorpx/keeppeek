@@ -759,7 +759,7 @@ test.describe.serial('Real-database playback and timeline performance', () => {
 				.then((handle) => handle.jsonValue() as Promise<number>);
 			const eventsThumbnailsReadyMs = rounded(performance.now() - thumbStart);
 
-			const zoneInput = page.getByLabel('Zone');
+			const zoneInput = page.getByLabel('Zone', { exact: true });
 			const zoneStart = performance.now();
 			await zoneInput.fill('garden-bed');
 			await zoneInput.press('Tab');

@@ -45,6 +45,7 @@
 	import { mobileSettingsFocus, type MobileSettingsRenderTarget } from '$lib/mobile-settings';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { useControlClient } from '$lib/control-context';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
 
 	type RuntimeEditorMode = 'server' | 'storage' | null;
 
@@ -55,6 +56,7 @@
 
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
+	const appearance = useOptionalAppearanceState();
 
 	let config = $state.raw<SanitizedConfig | null>(null);
 	let configurationSnapshot = $state.raw<ConfigurationSnapshot | null>(null);
@@ -193,6 +195,9 @@
 			configurationSnapshot = nextConfigurationSnapshot;
 			serverHealth = nextHealth.value;
 			serverHealthError = nextHealth.error;
+			if (nextHealth.value?.system) {
+				appearance?.syncServerTimeZone(nextHealth.value.system.timezone_name ?? null);
+			}
 			catalogInfo = nextCatalogInfo;
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Failed to load settings.';

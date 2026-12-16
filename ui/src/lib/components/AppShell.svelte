@@ -155,6 +155,15 @@
 	let shellDegradedCameras = $state<number | null>(null);
 	let shellHealthRequestVersion = 0;
 	setShellHealthPublisher((health) => (shellHealth = health));
+	$effect(() => {
+		if (accessState.status !== 'authenticated') {
+			appearance.syncServerTimeZone(null);
+			return;
+		}
+		if (shellHealth?.system) {
+			appearance.syncServerTimeZone(shellHealth.system.timezone_name ?? null);
+		}
+	});
 	let shellStatusIndicators = $derived.by(() => {
 		if (shellHealth === null) {
 			return [

@@ -20,6 +20,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 | TOML section                                | Rust type                                | Purpose                                            | Ownership                                | Apply mode                                       | Reference                                                                       |
 | ------------------------------------------- | ---------------------------------------- | -------------------------------------------------- | ---------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- |
 | Root fields                                 | `Config`                                 | HTTP listener and initial access key               | Operator                                 | Restart                                          | [Root settings](#root-settings)                                                 |
+| `[server]`                                  | `ServerConfig`                           | Optional site timezone override                    | Operator                                 | Restart                                          | [Server settings](#server-settings)                                             |
 | `[access]`                                  | `AccessConfig`                           | Network trust, rate limits, session bounds         | Operator                                 | Restart                                          | [Access policy](#access-policy)                                                 |
 | `[direct_card]`                             | `DirectCardConfig`                       | Exact browser-origin allowlist                     | Operator                                 | Restart                                          | [Direct card origins](#direct-card-origins)                                     |
 | `[mcp]`                                     | `McpConfig`                              | Opt-in MCP server, writes, debug, and governance   | Operator (server `enabled_at_unix_secs`) | Live (UI/WebRTC or MCP disable) / Restart (file) | [MCP server](#mcp-server)                                                       |
@@ -63,7 +64,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 
 **Namespace and parsing rules:**
 
-- KeepPeek parses any top-level table **not** in the 30 reserved keys below as a **camera namespace** (`cameras` is conventional, not required). Reserved keys: `access`, `sharing`, `reporting`, `usage_reporting`, `cloud_notifications`, `external_auth`, `external_identities`, `access_credentials`, `storage`, `battery_wake`, `direct_card`, legacy `desktop`, `updates`, `mcp`, `homekit`, `logging`, `operational_events`, `analytics`, `event_forwarder`, `notifications`, `peek_layouts`, `saved_event_searches`, `configuration_templates`, `runtime_profiles`, `isapi_callbacks`, `camera_ingest`, `camera_defaults`, `privacy`, `state_store`, `storage_migration`. Do not use `homekit` or `desktop` as a camera namespace (`desktop` stays reserved and ignored for older `config.toml` files). KeepPeek also parses a misspelled reserved section name as a camera namespace.
+- KeepPeek parses any top-level table **not** in the 31 reserved keys below as a **camera namespace** (`cameras` is conventional, not required). Reserved keys: `server`, `access`, `sharing`, `reporting`, `usage_reporting`, `cloud_notifications`, `external_auth`, `external_identities`, `access_credentials`, `storage`, `battery_wake`, `direct_card`, legacy `desktop`, `updates`, `mcp`, `homekit`, `logging`, `operational_events`, `analytics`, `event_forwarder`, `notifications`, `peek_layouts`, `saved_event_searches`, `configuration_templates`, `runtime_profiles`, `isapi_callbacks`, `camera_ingest`, `camera_defaults`, `privacy`, `state_store`, `storage_migration`. Do not use `homekit` or `desktop` as a camera namespace (`desktop` stays reserved and ignored for older `config.toml` files). KeepPeek also parses a misspelled reserved section name as a camera namespace.
 - Some structs ignore unknown fields, while strict sections (`#[serde(deny_unknown_fields)]`, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key takes effect.
 - `Config.source` and `Config.secrets_snapshot` are in-memory `#[serde(skip)]` fields. Neither is a writable file key.
 - Sources: [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [src/cameras/mod.rs](https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs), and the subsystem sources linked in each section.
@@ -152,6 +153,23 @@ First-run startup generates `KEEPPEEK_ACCESS_KEY` in `secrets.toml` and referenc
 | `host`       | `String`    | `"0.0.0.0"`                  | HTTP listener bind address.                                                                                                                                                       |
 | `port`       | `u16`       | `8081`                       | HTTP listener port.                                                                                                                                                               |
 | `access_key` | `AccessKey` | Unset (generated on startup) | Initial compatibility Administrator key: hyphenated UUID string, `{secret:KEY}` resolving to a UUID, or integer `0` as the unset marker. `0` does **not** disable authentication. |
+
+## Server settings
+
+**Type:** `ServerConfig` (`deny_unknown_fields`) | **Section:** `[server]` | **Ownership:** Operator | **Apply:** Restart | **Sources:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [src/health.rs](https://github.com/xnorpx/keeppeek/blob/main/src/health.rs), [src/server/timelapse.rs](https://github.com/xnorpx/keeppeek/blob/main/src/server/timelapse.rs)
+
+`[server]` overrides the host timezone that `SystemHealth` reports for the physical recorder site. Set `site_timezone` on Docker or UTC hosts so the UI **Site** display timezone mode uses your physical location. When a camera has no privacy-schedule timezone, `[server].site_timezone` also sets the timezone for timelapse MP4 timestamp overlays and manifests. KeepPeek keeps storage, catalog records, filenames, and wire APIs in UTC.
+
+| Field           | Type             | Default | Limits and notes                                                                                                                                                                                                             |
+| --------------- | ---------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `site_timezone` | `Option<String>` | Absent  | Valid IANA timezone name, max `128` UTF-8 bytes (for example, `"America/Los_Angeles"`). KeepPeek rejects empty values, leading or trailing spaces, and control bytes. When absent, `SystemHealth` detects the host timezone. |
+
+KeepPeek omits `[server]` when `site_timezone` is absent. Activity summaries configure their own separate `[analytics].timezone` default (see [Activity analytics](#activity-analytics)). Because `server` is a reserved top-level section key, rename any legacy `[server]` camera namespace before upgrading.
+
+```toml
+[server]
+site_timezone = "America/Los_Angeles"
+```
 
 ## Access policy
 

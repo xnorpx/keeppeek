@@ -1,13 +1,22 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { useOptionalAppearanceState } from '$lib/appearance-context';
+	import { formatFullTimestamp, sanitizeTimeZone } from '$lib/display-timezone';
 	import type { ControlClient, MediaExportJob } from '$lib/control-client';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { saveExportDownload } from '$lib/save-export-download';
 
 	let {
-		controller
-	}: { controller: Pick<ControlClient, 'onAccessState' | 'listExports' | 'downloadExport'> } =
-		$props();
+		controller,
+		timeZone
+	}: {
+		controller: Pick<ControlClient, 'onAccessState' | 'listExports' | 'downloadExport'>;
+		timeZone?: string;
+	} = $props();
+	const appearance = useOptionalAppearanceState();
+	let effectiveTimeZone = $derived(
+		sanitizeTimeZone(timeZone ?? appearance?.displayTimeZone ?? 'UTC')
+	);
 	let session = $state.raw<{ id: string; generation: number } | null>(null);
 	let jobs = $state.raw<MediaExportJob[] | null>(null);
 	let activity = $state<'finding' | 'downloading' | null>(null);
@@ -80,10 +89,7 @@
 							<p class="text-xs text-text-muted"
 								>{item.sourceId} · {item.streamId} ·
 								<time datetime={new Date(item.requestedStartMs).toISOString()}
-									>{new Date(item.requestedStartMs).toLocaleString(undefined, {
-										timeZone: 'UTC',
-										timeZoneName: 'short'
-									})}</time
+									>{formatFullTimestamp(item.requestedStartMs, effectiveTimeZone)}</time
 								></p
 							>
 						</div>

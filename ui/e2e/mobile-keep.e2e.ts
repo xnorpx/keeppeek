@@ -338,7 +338,7 @@ test.describe('touch input', () => {
 			.poll(() =>
 				requests.storedTimelineQueries.some(
 					(query) =>
-						query.sourceIds.includes('front-door') && query.availabilityBucketMs === 86_400_000
+						query.sourceIds.includes('front-door') && query.availabilityBucketMs === 900_000
 				)
 			)
 			.toBe(true);
@@ -352,7 +352,7 @@ test.describe('touch input', () => {
 					events: requests.eventSearchQueries.some((query) => query.sourceIds.includes('camera-2')),
 					days: requests.storedTimelineQueries.some(
 						(query) =>
-							query.sourceIds.includes('camera-2') && query.availabilityBucketMs === 86_400_000
+							query.sourceIds.includes('camera-2') && query.availabilityBucketMs === 900_000
 					)
 				}))
 				.toEqual({ events: true, days: true });
