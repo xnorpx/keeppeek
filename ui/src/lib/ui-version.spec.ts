@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SupervisorUpdateStatus } from '$lib/types';
+import type { SupervisorUpdateStatus } from './types';
 import {
 	claimUiReloadGuard,
 	clearStaleUiReloadGuard,

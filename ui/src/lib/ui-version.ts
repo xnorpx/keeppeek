@@ -1,4 +1,4 @@
-import type { SupervisorUpdateStatus } from '$lib/types';
+import type { SupervisorUpdateStatus } from './types';
 
 export const uiVersionManifestPath = '/_app/version.json';
 export const uiUpdateReloadGuardKey = 'keeppeek.ui-update-reload';
