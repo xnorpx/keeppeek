@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a8517862.js";
+            window.path_to_searchindex_js = "searchindex-944f10a6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -243,7 +243,7 @@ tail -n 100 ~/Library/Logs/KeepPeek/keeppeek.log ~/Library/Logs/KeepPeek/keeppee
 <p>Windows separates first-time installation from runtime updates:</p>
 <ul>
 <li><strong>First-time install:</strong> Run the architecture installer (<code>keeppeek-&lt;tag&gt;-windows-&lt;arch&gt;-installer.exe</code>). The installer places <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code> on disk. It registers <code>KeepPeekService</code> with an embedded <code>keeppeek-supervisor</code> runtime.</li>
-<li><strong>Runtime updates (Master builds or Releases):</strong> After first install, KeepPeek does not re-run the installer for routine updates. The supervisor downloads only the signed <code>keeppeek.exe</code> binary and Manifest v2 into an immutable A/B slot. It checks the Ed25519 signature, SHA-256 digest, and runner compatibility before swapping live. Each swap enforces a 30-second readiness probe and a 5-second probation window, with automatic rollback on failure.</li>
+<li><strong>Runtime updates (Master builds or Releases):</strong> After first install, KeepPeek does not re-run the installer for routine updates. The supervisor downloads only the signed <code>keeppeek.exe</code> binary and Manifest v2 into an immutable A/B slot. It checks the Ed25519 signature, SHA-256 digest, and runner compatibility before swapping live. Each swap enforces a 30-second readiness probe and a 5-second probation window, with automatic rollback on failure. KeepPeek serves the HTML shell and <code>/_app/version.json</code> with <code>Cache-Control: no-cache, no-store, must-revalidate</code>. Open Web UI tabs detect the new build on reconnect and reload automatically into the updated interface. While you edit a form or dialog, the tab keeps your draft and shows a <strong>Reload now</strong> banner.</li>
 <li><strong>Breaking runner or supervisor updates:</strong> A release may increase <code>runner_protocol_version</code>, raise <code>min_supervisor_version</code>, or increment the major version. When that happens, KeepPeek refuses in-place slot swaps, shows <strong>Installer required</strong> in <strong>About</strong>, and links to the fresh Windows installer. Re-running the Windows installer replaces <code>keeppeek.exe</code>, <code>keeppeek-service.exe</code>, and <code>keeppeek-supervisor.exe</code>. On the next service start, the supervisor detects the updated installer binary and supersedes stale pre-installer slots automatically.</li>
 </ul>
 <p>When <code>KeepPeekService</code> already exists, the installer selects the service component by default. It stops and deletes the old registration, replaces the installed binaries, and recreates and starts <code>KeepPeekService</code>.</p>
