@@ -65,15 +65,15 @@ Watch arranging a custom dashboard layout, adjusting **Wall display settings**, 
 
 Open **Wall display settings** (sliders icon, upper-right of `/`) to adjust presentation and browser streaming policy for the active dashboard. KeepPeek persists changes per dashboard in `[peek_layouts]` in `config.toml` under its versioned `display` object (`version = 1`). Settings persist across duplication, layout export/import, configuration export/import, and restart ([Peek layout registry](./configuration-reference.md#peek-layout-registry)).
 
-| Setting                | Default                                   | Supported values             | Runtime effect                                                            |
-| ---------------------- | ----------------------------------------- | ---------------------------- | ------------------------------------------------------------------------- |
-| **Tile shape**         | `16:9`                                    | `16:9`, `4:3`, `Native`      | Sets tile presentation ratio. `Native` latches first valid decoded ratio. |
-| **Media fit**          | `Contain`                                 | `Contain`, `Cover (cropped)` | `Contain` keeps full frame. `Cover` fills slot with **Cropped** badge.    |
-| **Gap**                | `10 px`                                   | Integer `0`–`24` px          | Spacing between grid tiles. Changing gap can change visible tile count.   |
-| **Corner radius**      | `10 px`                                   | Integer `0`–`24` px          | `0 px` hides normal tile borders. Health warnings keep an inset outline.  |
-| **Streaming mode**     | `Smart`                                   | `Smart`, `Continuous`        | Chooses priority/prefetch admission vs. all visible tiles.                |
-| **Stream limit**       | `12` (capped by browser decoder estimate) | Integer `1`–`12`             | Upper bound on concurrent browser-admitted live streams.                  |
-| **Keep display awake** | Off                                       | Opt-in switch                | Requests browser Screen Wake Lock while `/` is active and visible.        |
+| Setting                | Default         | Supported values                | Runtime effect                                                            |
+| ---------------------- | --------------- | ------------------------------- | ------------------------------------------------------------------------- |
+| **Tile shape**         | `16:9`          | `16:9`, `4:3`, `Native`         | Sets tile presentation ratio. `Native` latches first valid decoded ratio. |
+| **Media fit**          | `Contain`       | `Contain`, `Cover (cropped)`    | `Contain` keeps full frame. `Cover` fills slot with **Cropped** badge.    |
+| **Gap**                | `10 px`         | Integer `0`–`24` px             | Spacing between grid tiles. Changing gap can change visible tile count.   |
+| **Corner radius**      | `10 px`         | Integer `0`–`24` px             | `0 px` hides normal tile borders. Health warnings keep an inset outline.  |
+| **Streaming mode**     | `Smart`         | `Smart`, `Continuous`           | Chooses priority/prefetch admission vs. all visible tiles.                |
+| **Stream limit**       | Unlimited (`0`) | Blank (`0`) or integer `1`–`64` | Optional cap on concurrent browser-admitted live streams.                 |
+| **Keep display awake** | Off             | Opt-in switch                   | Requests browser Screen Wake Lock while `/` is active and visible.        |
 
 Administrators preview edits live, then select **Save** (or **Discard changes** to reload server values). A failed or conflicting save keeps the preview intact. Discarding after an error reloads the latest server revision. **Reset wall settings** previews defaults and releases any active wake lock until saved. Users without edit permission see read-only controls.
 
@@ -103,7 +103,7 @@ All wall tiles and warm background streams share one browser admission scheduler
 | **Preview stream** | Lowest browser-compatible quality rank (Viewer keeps its own quality selection)   | Lowest browser-compatible quality rank                                   |
 | **Hidden tab**     | Suspends all media subscriptions (wake lock does not override suspension)         | Suspends all media subscriptions                                         |
 
-**Effective decoder budget:** KeepPeek estimates browser decoder capacity as `floor(hardwareConcurrency * 2)` clamped to `4`–`12` decoders (`12` if hardware concurrency is unavailable). The effective ceiling is `min(decoderEstimate, streamLimit)`. **Wall display settings** displays requested streams/decoders, effective budget, active count, and any over-budget count before you enable **Continuous**. Lower **Stream limit** if the viewing device cannot decode smoothly. KeepPeek never requests a codec that the browser cannot decode.
+**Stream admission and manual limit:** KeepPeek applies no automatic browser decoder cap. By default, every visible dashboard tile streams up to the `64`-tile layout maximum. **Wall display settings** displays requested streams, the active limit, active streams, and any over-limit count before you enable **Continuous**. Set a manual **Stream limit** (`1`–`64`) if a viewing device cannot decode every tile smoothly. Leave the field blank to return to Unlimited. KeepPeek never requests a codec that the browser cannot decode.
 
 - **Admission pacing:** Admits up to `3` cameras per batch with a `40 ms` delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.
 - **Server authorization and eviction errors:** The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays **Server did not admit this stream** while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower **Stream limit**, inspect diagnostics, and retry.
@@ -133,14 +133,14 @@ Reconnecting or closing a subscription clears prior diagnostic values.
 
 ## Frame freshness vs. server health
 
-Server-reported camera health and browser tile admission are independent facts. A healthy, recording camera can still display a paused tile when the browser reaches its decoder budget.
+Server-reported camera health and browser tile admission are independent facts. A healthy, recording camera can still display a paused tile when a manual stream limit is active.
 
-| Tile indicator / state | Meaning                                                                                                          |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Admission state badges | Identifies `queued` (waiting for admission), over device budget, offscreen, hidden, unsupported, or unavailable. |
-| Frame age              | Elapsed time since the current viewer observed the retained frame.                                               |
-| **Frame time unknown** | Cached frame lacks an observed capture timestamp.                                                                |
-| **No frame received**  | The browser received no frame to display yet.                                                                    |
+| Tile indicator / state | Meaning                                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Admission state badges | Identifies `queued` (waiting for admission), **Stream limit reached**, offscreen, hidden, unsupported, or unavailable. |
+| Frame age              | Elapsed time since the current viewer observed the retained frame.                                                     |
+| **Frame time unknown** | Cached frame lacks an observed capture timestamp.                                                                      |
+| **No frame received**  | The browser received no frame to display yet.                                                                          |
 
 None of these browser states proves the camera stopped recording. Use camera diagnostics or [Camera and stream health](./camera-health.md) for authoritative server evidence.
 
@@ -154,7 +154,7 @@ When an active profile enables camera privacy, the server's privacy gate immedia
 
 Enable **Keep display awake** in **Wall display settings** and save it on the dashboard used by a wall monitor or kiosk. KeepPeek uses the browser [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API), which requires a secure context (`HTTPS` or `localhost`) plus browser, embedding-policy, and OS permission.
 
-- **Persisted intent vs. runtime state:** The server saves only the enabled preference. Lock handles, permissions, visibility, and decoder estimates remain local runtime facts.
+- **Persisted intent vs. runtime state:** The server saves only the enabled preference. Lock handles, permissions, and page visibility remain local runtime facts.
 - **Activation and lifecycle:** A saved enabled preference waits for a trusted user interaction before its first request. Only one request can run at a time, and KeepPeek reports requests with no response within `10 s` as denied. Switching to a dashboard with wake lock off, hiding the tab, leaving `/`, or closing the view releases the lock (including any late-resolving request). Returning to a visible tab may reacquire it if permitted.
 
 | Wake lock status                              | Action / behavior                                                                        |

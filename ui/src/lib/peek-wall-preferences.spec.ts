@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	defaultPeekWallPreferences,
+	effectiveWallStreamLimit,
+	maximumWallStreams,
 	peekWallAppearancePreset,
 	peekWallAppearancePresets,
 	stableNativeRatio,
@@ -47,8 +49,9 @@ describe('Peek wall preferences', () => {
 		['media_fit', { cover: null }],
 		['streaming_mode', 'unlimited'],
 		['keep_awake', 'true'],
-		['stream_limit', 0],
-		['stream_limit', 13],
+		['stream_limit', -1],
+		['stream_limit', 65],
+		['stream_limit', 1.5],
 		['gap_px', -1],
 		['gap_px', 25],
 		['gap_px', 1.5],
@@ -65,13 +68,30 @@ describe('Peek wall preferences', () => {
 		expect(wallDisplayFromWire(wallDisplayToWire(preferences))).toEqual(preferences);
 	});
 
-	it('defaults to uncropped 16:9, Smart streaming, automatic capacity, and no wake lock', () => {
+	it.each([
+		[null, 0],
+		[1, 1],
+		[12, 12],
+		[64, 64]
+	] as const)('round-trips streamLimit %s through wire value %i', (streamLimit, wireLimit) => {
+		const preferences = { ...defaultPeekWallPreferences(), streamLimit };
+		const wire = wallDisplayToWire(preferences);
+		expect(wire.stream_limit).toBe(wireLimit);
+		expect(wallDisplayFromWire(wire)).toEqual(preferences);
+	});
+
+	it('resolves Unlimited streamLimit to maximumWallStreams', () => {
+		expect(effectiveWallStreamLimit(null)).toBe(maximumWallStreams);
+		expect(effectiveWallStreamLimit(6)).toBe(6);
+	});
+
+	it('defaults to uncropped 16:9, Smart streaming, unlimited streams, and no wake lock', () => {
 		expect(defaultPeekWallPreferences()).toEqual({
 			version: 1,
 			tileShape: '16:9',
 			mediaFit: 'contain',
 			streamingMode: 'smart',
-			streamLimit: 12,
+			streamLimit: null,
 			keepAwake: false,
 			gapPx: 10,
 			cornerRadiusPx: 10

@@ -136,7 +136,7 @@
 	);
 	const admissionLabels = {
 		queued: 'Waiting for a stream slot',
-		capacity: 'Device stream budget reached',
+		capacity: 'Stream limit reached',
 		offscreen: 'Offscreen stream paused',
 		hidden: 'Hidden page paused',
 		unsupported: 'No browser-compatible stream',

@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-	demandScore,
-	GridStreamScheduler,
-	type GridTileDemand,
-	webDecoderBudget
-} from './grid-stream-scheduler';
+import { demandScore, GridStreamScheduler, type GridTileDemand } from './grid-stream-scheduler';
 
 function demand(cameraId: string, options: Partial<GridTileDemand> = {}): GridTileDemand {
 	return {
@@ -72,13 +67,21 @@ describe('GridStreamScheduler', () => {
 		expect(scheduler.reconcile([front, focused], 2_000).grants[0]?.cameraId).toBe('garage');
 	});
 
-	it('bounds the browser decoder budget by device concurrency', () => {
-		expect(webDecoderBudget(undefined)).toBe(12);
-		expect(webDecoderBudget(0)).toBe(12);
-		expect(webDecoderBudget(1)).toBe(4);
-		expect(webDecoderBudget(4)).toBe(8);
-		expect(webDecoderBudget(6)).toBe(12);
-		expect(webDecoderBudget(64)).toBe(12);
+	it('admits more than twelve visible cameras across batches when capacity allows', () => {
+		const scheduler = new GridStreamScheduler({ subscriptionSlots: 64, decoderSlots: 64 });
+		const demands = Array.from({ length: 16 }, (_, index) =>
+			demand(`camera-${index}`, { visibleFraction: 1 })
+		);
+
+		let nowMs = 0;
+		let schedule = scheduler.reconcile(demands, nowMs);
+		while (schedule.nextReconcileAtMs !== null) {
+			nowMs = schedule.nextReconcileAtMs;
+			schedule = scheduler.reconcile(demands, nowMs);
+		}
+		expect(schedule.grants).toHaveLength(16);
+		expect(schedule.queuedCameraIds).toEqual([]);
+		expect(schedule.limitedCameraIds).toEqual([]);
 	});
 
 	it('limits Continuous mode to visible or focused cameras without prefetch', () => {

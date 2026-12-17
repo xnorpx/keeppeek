@@ -989,7 +989,7 @@ Stores saved [live-wall](./live-wall.md) dashboards, per-dashboard display setti
 | `tile_shape`       | `TileShape`     | `"16:9"`    | `"16:9"`, `"4:3"`, or `"native"`.                                                                       |
 | `media_fit`        | `MediaFit`      | `"contain"` | `"contain"` or `"cover"` (never stretch).                                                               |
 | `streaming_mode`   | `StreamingMode` | `"smart"`   | `"smart"` or `"continuous"`.                                                                            |
-| `stream_limit`     | `u32`           | `12`        | Whole number `1..=12` (also bounded by browser capacity).                                               |
+| `stream_limit`     | `u32`           | `0`         | Whole number `0..=64` (`0` means Unlimited, admitting every visible tile up to the `64`-tile maximum).  |
 | `keep_awake`       | `bool`          | `false`     | Saved wake-lock intent (browser gesture, visibility, and policy still apply).                           |
 | `gap_px`           | `u32`           | `10`        | Whole pixels `0..=24`.                                                                                  |
 | `corner_radius_px` | `u32`           | `10`        | Whole pixels `0..=24` (`0` means square corners). The UI derives preset names rather than storing them. |

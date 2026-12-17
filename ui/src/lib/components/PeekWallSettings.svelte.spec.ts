@@ -10,7 +10,6 @@ describe('Peek wall display settings', () => {
 		await page.viewport(390, 700);
 		await render(PeekWallSettings, {
 			preferences: defaultPeekWallPreferences(),
-			deviceCapacity: 4,
 			visibleStreams: 3,
 			activeStreams: 3,
 			editable: true,
@@ -33,7 +32,6 @@ describe('Peek wall display settings', () => {
 		const onsave = vi.fn();
 		const { rerender } = await render(PeekWallSettings, {
 			preferences: defaultPeekWallPreferences(),
-			deviceCapacity: 4,
 			visibleStreams: 3,
 			activeStreams: 3,
 			editable: true,
@@ -67,7 +65,6 @@ describe('Peek wall display settings', () => {
 	it('keeps shared dashboard settings read-only without edit permission', async () => {
 		await render(PeekWallSettings, {
 			preferences: defaultPeekWallPreferences(),
-			deviceCapacity: 4,
 			visibleStreams: 2,
 			activeStreams: 2,
 			editable: false,
@@ -84,7 +81,6 @@ describe('Peek wall display settings', () => {
 		const ondiscard = vi.fn();
 		await render(PeekWallSettings, {
 			preferences: { ...defaultPeekWallPreferences(), gapPx: 7 },
-			deviceCapacity: 4,
 			visibleStreams: 2,
 			activeStreams: 2,
 			editable: true,
@@ -103,27 +99,56 @@ describe('Peek wall display settings', () => {
 		await page.getByRole('button', { name: 'Wall display settings' }).click();
 	});
 
-	it('shows demand before Continuous activation and emits preview changes', async () => {
+	it('shows Unlimited by default, reports manual over-limit demand, and lets users clear the limit', async () => {
 		const onchange = vi.fn();
-		await render(PeekWallSettings, {
+		const { rerender } = await render(PeekWallSettings, {
 			preferences: defaultPeekWallPreferences(),
-			deviceCapacity: 4,
-			visibleStreams: 9,
-			activeStreams: 4,
+			visibleStreams: 16,
+			activeStreams: 16,
 			editable: true,
 			onchange
 		});
 		await page.getByRole('button', { name: 'Wall display settings' }).click();
-		await expect.element(page.getByText('9 streams / 9 decoders requested')).toBeVisible();
-		await expect.element(page.getByText('5 over budget')).toBeVisible();
-		await expect.element(page.getByText('Saved', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('16 streams / 16 decoders requested')).toBeVisible();
+		await expect.element(page.getByText('Limit Unlimited / Active 16')).toBeVisible();
+		await expect.element(page.getByText(/over limit/)).not.toBeInTheDocument();
+		const limitInput = page.getByRole('spinbutton', { name: 'Stream limit' });
+		await expect.element(limitInput).toHaveValue(null);
+		await expect.element(limitInput).toHaveAttribute('placeholder', 'Unlimited');
+		await limitInput.fill('4');
 		await page.getByRole('radio', { name: 'Continuous', exact: true }).click();
+		expect(onchange).toHaveBeenCalledWith({
+			...defaultPeekWallPreferences(),
+			streamLimit: 4
+		});
 		expect(onchange).toHaveBeenCalledWith({
 			...defaultPeekWallPreferences(),
 			streamingMode: 'continuous'
 		});
+		await page.getByRole('button', { name: 'Wall display settings' }).click();
+
+		onchange.mockClear();
+		await rerender({
+			preferences: { ...defaultPeekWallPreferences(), streamLimit: 4 },
+			visibleStreams: 9,
+			activeStreams: 4
+		});
+		await page.getByRole('button', { name: 'Wall display settings' }).click();
+		await expect.element(page.getByText('9 streams / 9 decoders requested')).toBeVisible();
+		await expect.element(page.getByText('Limit 4 / Active 4')).toBeVisible();
+		await expect.element(page.getByText('5 over limit')).toBeVisible();
+		await expect.element(page.getByText('Saved', { exact: true })).toBeVisible();
+		await page.getByRole('spinbutton', { name: 'Stream limit' }).fill('');
 		await page.getByRole('radio', { name: '4:3', exact: true }).click();
-		expect(onchange).toHaveBeenCalledWith({ ...defaultPeekWallPreferences(), tileShape: '4:3' });
+		expect(onchange).toHaveBeenCalledWith({
+			...defaultPeekWallPreferences(),
+			streamLimit: null
+		});
+		expect(onchange).toHaveBeenCalledWith({
+			...defaultPeekWallPreferences(),
+			streamLimit: 4,
+			tileShape: '4:3'
+		});
 		await page.getByRole('button', { name: 'Wall display settings' }).click();
 	});
 
@@ -132,7 +157,6 @@ describe('Peek wall display settings', () => {
 		const onchange = vi.fn();
 		const { container } = await render(PeekWallSettings, {
 			preferences: { ...defaultPeekWallPreferences(), tileShape: 'native', mediaFit: 'cover' },
-			deviceCapacity: 4,
 			visibleStreams: 2,
 			activeStreams: 2,
 			editable: true,

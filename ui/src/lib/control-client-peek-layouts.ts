@@ -175,7 +175,8 @@ function wallDisplayFromProto(proto: PeekWallDisplay): PeekWallPreferences {
 		tileShape === null ||
 		mediaFit === null ||
 		streamingMode === null ||
-		proto.streamLimit < 1 ||
+		!Number.isInteger(proto.streamLimit) ||
+		proto.streamLimit < 0 ||
 		proto.streamLimit > maximumWallStreams ||
 		proto.gapPx > maximumWallDecorationPx ||
 		proto.cornerRadiusPx > maximumWallDecorationPx
@@ -187,7 +188,7 @@ function wallDisplayFromProto(proto: PeekWallDisplay): PeekWallPreferences {
 		tileShape,
 		mediaFit,
 		streamingMode,
-		streamLimit: proto.streamLimit,
+		streamLimit: proto.streamLimit === 0 ? null : proto.streamLimit,
 		keepAwake: proto.keepAwake,
 		gapPx: proto.gapPx,
 		cornerRadiusPx: proto.cornerRadiusPx
@@ -241,7 +242,7 @@ function wallDisplayToProto(preferences: PeekWallPreferences): PeekWallDisplay {
 			preferences.streamingMode === 'smart'
 				? PeekWallStreamingMode.SMART
 				: PeekWallStreamingMode.CONTINUOUS,
-		streamLimit: preferences.streamLimit,
+		streamLimit: preferences.streamLimit ?? 0,
 		keepAwake: preferences.keepAwake,
 		gapPx: preferences.gapPx,
 		cornerRadiusPx: preferences.cornerRadiusPx
