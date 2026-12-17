@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3bfd2c25.js";
+            window.path_to_searchindex_js = "searchindex-a8517862.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -1327,7 +1327,7 @@ maximum_attempts = 3
 <tr><td><code>tile_shape</code></td><td><code>TileShape</code></td><td><code>"16:9"</code></td><td><code>"16:9"</code>, <code>"4:3"</code>, or <code>"native"</code>.</td></tr>
 <tr><td><code>media_fit</code></td><td><code>MediaFit</code></td><td><code>"contain"</code></td><td><code>"contain"</code> or <code>"cover"</code> (never stretch).</td></tr>
 <tr><td><code>streaming_mode</code></td><td><code>StreamingMode</code></td><td><code>"smart"</code></td><td><code>"smart"</code> or <code>"continuous"</code>.</td></tr>
-<tr><td><code>stream_limit</code></td><td><code>u32</code></td><td><code>12</code></td><td>Whole number <code>1..=12</code> (also bounded by browser capacity).</td></tr>
+<tr><td><code>stream_limit</code></td><td><code>u32</code></td><td><code>0</code></td><td>Whole number <code>0..=64</code> (<code>0</code> means Unlimited, admitting every visible tile up to the <code>64</code>-tile maximum).</td></tr>
 <tr><td><code>keep_awake</code></td><td><code>bool</code></td><td><code>false</code></td><td>Saved wake-lock intent (browser gesture, visibility, and policy still apply).</td></tr>
 <tr><td><code>gap_px</code></td><td><code>u32</code></td><td><code>10</code></td><td>Whole pixels <code>0..=24</code>.</td></tr>
 <tr><td><code>corner_radius_px</code></td><td><code>u32</code></td><td><code>10</code></td><td>Whole pixels <code>0..=24</code> (<code>0</code> means square corners). The UI derives preset names rather than storing them.</td></tr>
