@@ -10,7 +10,7 @@ use std::{borrow::Cow, collections::HashMap, io::Cursor, sync::OnceLock};
 const MIN_COMPRESSIBLE_BYTES: usize = 512;
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const STATIC_CACHE_CONTROL: &str = "public, max-age=3600";
-const HTML_CACHE_CONTROL: &str = "no-cache";
+const NO_STORE_CACHE_CONTROL: &str = "no-cache, no-store, must-revalidate";
 
 struct CachedUiAsset {
     content_type: &'static str,
@@ -84,6 +84,9 @@ pub(super) fn serve(request: &Request) -> Response {
     let key = path.trim_start_matches('/');
     let index = asset_index();
     if let Some(asset) = index.get(key) {
+        if is_no_store_asset(key) {
+            return build_response(request, asset, NO_STORE_CACHE_CONTROL, false).with_no_cache();
+        }
         let cache_control = if key.starts_with("_app/immutable/") {
             IMMUTABLE_CACHE_CONTROL
         } else {
@@ -107,16 +110,11 @@ pub(super) fn serve(request: &Request) -> Response {
     let document = index
         .get("index.html")
         .expect("the compiled UI must include index.html");
-    if path == "/share" {
-        return build_response(
-            request,
-            document,
-            "no-cache, no-store, must-revalidate",
-            false,
-        )
-        .with_no_cache();
-    }
-    build_response(request, document, HTML_CACHE_CONTROL, true)
+    build_response(request, document, NO_STORE_CACHE_CONTROL, false).with_no_cache()
+}
+
+fn is_no_store_asset(key: &str) -> bool {
+    matches!(key, "index.html" | "_app/version.json")
 }
 
 fn build_response(
@@ -322,5 +320,29 @@ mod tests {
             Vec::new(),
         ));
         assert_eq!(conditional.status_code, 200);
+    }
+
+    #[test]
+    fn shell_and_version_manifest_disable_caching_and_skip_etag() {
+        for url in ["/", "/settings", "/index.html", "/_app/version.json"] {
+            let response = serve(&Request::fake_http("GET", url, Vec::new(), Vec::new()));
+            assert_eq!(response.status_code, 200, "route {url} must serve 200");
+            assert_eq!(
+                header_value(&response, "Cache-Control"),
+                Some(NO_STORE_CACHE_CONTROL),
+                "route {url} must disable caching"
+            );
+            assert_eq!(header_value(&response, "Pragma"), Some("no-cache"));
+            assert_eq!(header_value(&response, "Expires"), Some("0"));
+            assert_eq!(header_value(&response, "ETag"), None);
+
+            let conditional = serve(&Request::fake_http(
+                "GET",
+                url,
+                vec![("If-None-Match".into(), "*".into())],
+                Vec::new(),
+            ));
+            assert_eq!(conditional.status_code, 200, "route {url} must not 304");
+        }
     }
 }
