@@ -157,13 +157,6 @@ export function demandScore(demand: GridTileDemand, withinReleaseGrace: boolean)
 	return score;
 }
 
-export function webDecoderBudget(hardwareConcurrency: number | undefined): number {
-	if (!hardwareConcurrency || !Number.isFinite(hardwareConcurrency) || hardwareConcurrency <= 0) {
-		return 12;
-	}
-	return Math.max(4, Math.min(12, Math.floor(hardwareConcurrency * 2)));
-}
-
 function nonnegativeCapacity(value: number): number {
 	if (!Number.isFinite(value)) return 0;
 	return Math.max(0, Math.floor(value));

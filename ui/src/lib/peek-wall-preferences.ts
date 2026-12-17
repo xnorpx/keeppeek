@@ -1,6 +1,6 @@
 import type { GridStreamingMode } from './grid-stream-scheduler';
 
-export const maximumWallStreams = 12;
+export const maximumWallStreams = 64;
 export const maximumWallDecorationPx = 24;
 export const peekWallAppearancePresets = [
 	{ id: 'current', label: 'Current', gapPx: 10, cornerRadiusPx: 10 },
@@ -14,7 +14,8 @@ export type PeekWallPreferences = {
 	tileShape: PeekTileShape;
 	mediaFit: PeekMediaFit;
 	streamingMode: GridStreamingMode;
-	streamLimit: number;
+	// null disables the manual cap and admits every visible dashboard tile up to maximumWallStreams.
+	streamLimit: number | null;
 	keepAwake: boolean;
 	gapPx: number;
 	cornerRadiusPx: number;
@@ -26,11 +27,15 @@ export function defaultPeekWallPreferences(): PeekWallPreferences {
 		tileShape: '16:9',
 		mediaFit: 'contain',
 		streamingMode: 'smart',
-		streamLimit: maximumWallStreams,
+		streamLimit: null,
 		keepAwake: false,
 		gapPx: 10,
 		cornerRadiusPx: 10
 	};
+}
+
+export function effectiveWallStreamLimit(streamLimit: number | null): number {
+	return streamLimit ?? maximumWallStreams;
 }
 
 export function peekWallAppearancePreset(
@@ -50,7 +55,7 @@ export function wallDisplayToWire(preferences: PeekWallPreferences) {
 		tile_shape: preferences.tileShape,
 		media_fit: preferences.mediaFit,
 		streaming_mode: preferences.streamingMode,
-		stream_limit: preferences.streamLimit,
+		stream_limit: preferences.streamLimit ?? 0,
 		keep_awake: preferences.keepAwake,
 		gap_px: preferences.gapPx,
 		corner_radius_px: preferences.cornerRadiusPx
@@ -88,7 +93,7 @@ export function wallDisplayFromWire(value: unknown): PeekWallPreferences {
 		(tileShape !== '16:9' && tileShape !== '4:3' && tileShape !== 'native') ||
 		(mediaFit !== 'contain' && mediaFit !== 'cover') ||
 		(streamingMode !== 'smart' && streamingMode !== 'continuous') ||
-		!isBoundedInteger(streamLimit, 1, maximumWallStreams) ||
+		!isBoundedInteger(streamLimit, 0, maximumWallStreams) ||
 		typeof keepAwake !== 'boolean' ||
 		!isBoundedInteger(gapPx, 0, maximumWallDecorationPx) ||
 		!isBoundedInteger(cornerRadiusPx, 0, maximumWallDecorationPx)
@@ -100,7 +105,7 @@ export function wallDisplayFromWire(value: unknown): PeekWallPreferences {
 		tileShape,
 		mediaFit,
 		streamingMode,
-		streamLimit,
+		streamLimit: streamLimit === 0 ? null : streamLimit,
 		keepAwake,
 		gapPx,
 		cornerRadiusPx

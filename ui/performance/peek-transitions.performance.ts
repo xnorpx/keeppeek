@@ -73,7 +73,6 @@ const streamSettleBudgetMs = positiveNumberEnvironment(
 );
 const uncoveredBudgetMs = positiveNumberEnvironment('KEEPPEEK_PEEK_UNCOVERED_BUDGET_MS', 100);
 const luminanceFloor = 8;
-const initialHardwareConcurrency = 18;
 const initialWallTimeoutMs = 90_000;
 const focusLoopCount = 3;
 const draftsPath = join(nineCameraDemoRoot(), 'camera-drafts.json');
@@ -281,9 +280,6 @@ test('loops H.264 and H.265 focus over the nine-camera wall within frame budgets
 		)
 	).toBeGreaterThanOrEqual(drafts.selection.minimumStartSeparationSeconds);
 
-	await page.addInitScript((value) => {
-		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value });
-	}, initialHardwareConcurrency);
 	await page.goto('/');
 	await expect(page.locator('[data-peek-camera]')).toHaveCount(drafts.cameras.length);
 	await waitForNonBlackWall(page, drafts.cameras, initialWallTimeoutMs);

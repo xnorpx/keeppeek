@@ -5,13 +5,10 @@
 	import { externalAudienceIdentities } from '$lib/external-authentication-admin';
 	import type { ControlClient } from '$lib/control-client';
 	import type { GridTileVisibility } from '$lib/grid-visibility';
-	import {
-		GridStreamScheduler,
-		type GridTileDemand,
-		webDecoderBudget
-	} from '$lib/grid-stream-scheduler';
+	import { GridStreamScheduler, type GridTileDemand } from '$lib/grid-stream-scheduler';
 	import type { PeekLayoutDraft, PeekLayoutRegistry } from '$lib/peek-layout';
 	import { updatePeekLayout } from '$lib/peek-layout';
+	import { effectiveWallStreamLimit, maximumWallStreams } from '$lib/peek-wall-preferences';
 	import { usePeekViewState } from '$lib/peek-view-context.svelte';
 	import { useLivePeer } from '$lib/stream-peer-context';
 	import type { LivePeerPlan } from '$lib/stream-peer.svelte';
@@ -30,7 +27,10 @@
 	let { controller, health }: Props = $props();
 	const peekViewState = usePeekViewState();
 	const livePeer = useLivePeer();
-	const scheduler = new GridStreamScheduler({ subscriptionSlots: 4, decoderSlots: 4 });
+	const scheduler = new GridStreamScheduler({
+		subscriptionSlots: maximumWallStreams,
+		decoderSlots: maximumWallStreams
+	});
 
 	let cameras = $state.raw<readonly CameraListItem[]>([]);
 	let credentials = $state.raw<readonly AccessCredential[]>([]);
@@ -59,7 +59,8 @@
 
 	$effect(() => {
 		void editing;
-		void activeLayout;
+		const capacity = effectiveWallStreamLimit(activeLayout?.display?.streamLimit ?? null);
+		scheduler.setCapacity({ subscriptionSlots: capacity, decoderSlots: capacity });
 		queueMicrotask(reconcilePlans);
 	});
 
@@ -70,8 +71,6 @@
 	});
 
 	onMount(() => {
-		const capacity = webDecoderBudget(navigator.hardwareConcurrency);
-		scheduler.setCapacity({ subscriptionSlots: capacity, decoderSlots: capacity });
 		const onVisibility = () => {
 			screenActive = document.visibilityState === 'visible';
 			reconcilePlans();

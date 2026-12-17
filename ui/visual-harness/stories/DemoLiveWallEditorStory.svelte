@@ -7,6 +7,7 @@
 	import type { PeekLayout, PeekLayoutAudience, PeekLayoutDraft } from '$lib/peek-layout';
 	import {
 		defaultPeekWallPreferences,
+		effectiveWallStreamLimit,
 		peekWallAppearancePreset,
 		type PeekWallPreferences
 	} from '$lib/peek-wall-preferences';
@@ -108,8 +109,6 @@
 		]
 	};
 
-	const deviceCapacity = 8;
-
 	let mode = $state<'editor' | 'wall'>('editor');
 	let savedLayout = $state.raw<PeekLayout>(initialLayout);
 	let savedPreferences = $state.raw<PeekWallPreferences>(defaultPeekWallPreferences());
@@ -129,8 +128,8 @@
 			wallPreferences.cornerRadiusPx !== savedPreferences.cornerRadiusPx
 	);
 
-	let effectiveBudget = $derived(Math.min(deviceCapacity, wallPreferences.streamLimit));
-	let activeStreams = $derived(Math.min(savedLayout.items.length, effectiveBudget));
+	let effectiveLimit = $derived(effectiveWallStreamLimit(wallPreferences.streamLimit));
+	let activeStreams = $derived(Math.min(savedLayout.items.length, effectiveLimit));
 	let appearancePresetLabel = $derived(peekWallAppearancePreset(wallPreferences).toUpperCase());
 	let audienceLabel = $derived.by(() => {
 		if (savedLayout.audience.everyone) return 'Everyone';
@@ -209,7 +208,7 @@
 
 				<span class="font-mono text-2xs text-text-muted">
 					{appearancePresetLabel} · {wallPreferences.gapPx}PX GAP · {wallPreferences.mediaFit.toUpperCase()}
-					· LIMIT {wallPreferences.streamLimit}
+					· LIMIT {wallPreferences.streamLimit ?? 'UNLIMITED'}
 				</span>
 
 				<span class="flex-1"></span>
@@ -245,7 +244,6 @@
 			<div class="relative min-h-0 flex-1 overflow-hidden bg-ground p-3">
 				<PeekWallSettings
 					preferences={wallPreferences}
-					{deviceCapacity}
 					visibleStreams={savedLayout.items.length}
 					{activeStreams}
 					editable
@@ -264,7 +262,7 @@
 					{#each savedLayout.items as item, index (item.cameraId)}
 						{@const health = healthById.get(item.cameraId)}
 						{@const offline = health?.state === 'offline'}
-						{@const overBudget = !offline && index >= effectiveBudget}
+						{@const overLimit = !offline && index >= effectiveLimit}
 						<article
 							class="relative min-h-0 min-w-0 overflow-hidden bg-video {wallPreferences.cornerRadiusPx ===
 							0
@@ -295,7 +293,7 @@
 									<span
 										class="size-1.5 rounded-full {offline
 											? 'bg-live'
-											: overBudget
+											: overLimit
 												? 'bg-activity'
 												: 'bg-healthy'}"
 									></span>
@@ -317,9 +315,9 @@
 									{#if wallPreferences.mediaFit === 'cover'}
 										<span class="rounded-xs bg-black/80 px-1.5 py-0.5 text-white">Cropped</span>
 									{/if}
-									{#if overBudget}
+									{#if overLimit}
 										<span class="rounded-xs bg-activity/85 px-1.5 py-0.5 font-semibold text-black">
-											OVER BUDGET
+											OVER LIMIT
 										</span>
 									{:else if offline}
 										<span class="rounded-xs bg-live/85 px-1.5 py-0.5 text-white">OFFLINE</span>

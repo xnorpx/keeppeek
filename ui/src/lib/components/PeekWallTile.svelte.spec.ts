@@ -105,7 +105,7 @@ describe('Peek wall tile presentation', () => {
 			admission: 'capacity',
 			onfocus: () => {}
 		});
-		expect(container.textContent).toContain('Device stream budget reached');
+		expect(container.textContent).toContain('Stream limit reached');
 		expect(container.textContent).toContain('No frame received');
 		expect(container.textContent).not.toContain('CONNECTING');
 		expect(container.textContent).not.toContain('Queued');

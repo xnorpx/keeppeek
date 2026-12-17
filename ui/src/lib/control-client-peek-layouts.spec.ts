@@ -76,7 +76,7 @@ describe('Peek layout control client', () => {
 			tileShape: PeekWallTileShape.WIDESCREEN,
 			mediaFit: PeekWallMediaFit.CONTAIN,
 			streamingMode: PeekWallStreamingMode.SMART,
-			streamLimit: preferences.streamLimit,
+			streamLimit: preferences.streamLimit ?? 0,
 			keepAwake: preferences.keepAwake,
 			gapPx: preferences.gapPx,
 			cornerRadiusPx: preferences.cornerRadiusPx
@@ -100,8 +100,28 @@ describe('Peek layout control client', () => {
 			throw new Error('Expected a dashboard save');
 		}
 		const layouts = command.value.action.value.registry?.layouts ?? [];
-		expect(layouts[0].display).toMatchObject({ gapPx: 2, cornerRadiusPx: 0 });
-		expect(layouts.at(-1)?.display).toMatchObject({ gapPx: 2, cornerRadiusPx: 0 });
+		expect(layouts[0].display).toMatchObject({ gapPx: 2, cornerRadiusPx: 0, streamLimit: 0 });
+		expect(layouts.at(-1)?.display).toMatchObject({
+			gapPx: 2,
+			cornerRadiusPx: 0,
+			streamLimit: 0
+		});
+	});
+
+	it('rejects out-of-range stream limits from protobuf display settings', async () => {
+		const proto = makeProtoRegistry();
+		proto.layouts[0].display = create(PeekWallDisplaySchema, {
+			version: 1,
+			tileShape: PeekWallTileShape.WIDESCREEN,
+			mediaFit: PeekWallMediaFit.CONTAIN,
+			streamingMode: PeekWallStreamingMode.SMART,
+			streamLimit: 65,
+			keepAwake: false,
+			gapPx: 10,
+			cornerRadiusPx: 10
+		});
+		const client = new PeekLayoutControlClient(async () => layoutResult(7n, proto));
+		await expect(client.get()).rejects.toThrow('Dashboard display settings are invalid.');
 	});
 
 	it('gets and saves a revisioned principal registry through PeekLayoutCommand', async () => {

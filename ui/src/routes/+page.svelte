@@ -16,8 +16,7 @@
 		GridStreamScheduler,
 		type GridStreamGrant,
 		type GridTileAdmission,
-		type GridTileDemand,
-		webDecoderBudget
+		type GridTileDemand
 	} from '$lib/grid-stream-scheduler';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
@@ -25,7 +24,12 @@
 	import PeekCameraTile from '$lib/components/PeekCameraTile.svelte';
 	import PeekDashboardSwitcher from '$lib/components/PeekDashboardSwitcher.svelte';
 	import PeekWallSettings from '$lib/components/PeekWallSettings.svelte';
-	import { defaultPeekWallPreferences, type PeekWallPreferences } from '$lib/peek-wall-preferences';
+	import {
+		defaultPeekWallPreferences,
+		effectiveWallStreamLimit,
+		maximumWallStreams,
+		type PeekWallPreferences
+	} from '$lib/peek-wall-preferences';
 	import {
 		isBatteryCamera as isBatteryCameraHealth,
 		peekCameraStateColorClass,
@@ -100,7 +104,10 @@
 	const peekViewState = usePeekViewState();
 	const livePeer = useLivePeer();
 	const publishShellHealth = useShellHealthPublisher();
-	const gridScheduler = new GridStreamScheduler({ subscriptionSlots: 4, decoderSlots: 4 });
+	const gridScheduler = new GridStreamScheduler({
+		subscriptionSlots: maximumWallStreams,
+		decoderSlots: maximumWallStreams
+	});
 	const legacyRootCameraId =
 		page.url.pathname === resolve('/') ? (page.url.searchParams.get('camera')?.trim() ?? '') : '';
 	const initialRequestedCameraId = page.url.searchParams.get('camera')?.trim() ?? '';
@@ -259,8 +266,7 @@
 	let controlConnected = $state(false);
 	let schedulerTimer: number | null = null;
 	let livePlanReconcileScheduled = false;
-	let decoderCapacity = $state(4);
-	let wallCapacity = $derived(Math.min(decoderCapacity, wallPreferences.streamLimit));
+	let wallCapacity = $derived(effectiveWallStreamLimit(wallPreferences.streamLimit));
 	let activeStreamCount = $derived(
 		Object.values(livePeer.tracks).filter((track) => track.subscribed).length
 	);
@@ -634,15 +640,14 @@
 			controlConnected = capabilityIds.length > 0;
 		});
 		viewerSelectionReady = true;
-		const decoderBudget = webDecoderBudget(navigator.hardwareConcurrency);
-		decoderCapacity = decoderBudget;
+		const initialCapacity = wallCapacity;
 		gridScheduler.setCapacity({
-			subscriptionSlots: Math.min(decoderBudget, wallPreferences.streamLimit),
-			decoderSlots: Math.min(decoderBudget, wallPreferences.streamLimit)
+			subscriptionSlots: initialCapacity,
+			decoderSlots: initialCapacity
 		});
 		emitTimelinePerformanceEvent('DecoderCapacity', {
-			decoderSlots: decoderBudget,
-			subscriptionSlots: decoderBudget
+			decoderSlots: initialCapacity,
+			subscriptionSlots: initialCapacity
 		});
 		const onVisibility = () => {
 			screenActive = document.visibilityState === 'visible';
@@ -1609,7 +1614,6 @@
 					<PeekWallSettings
 						placement="toolbar"
 						preferences={wallPreferences}
-						deviceCapacity={decoderCapacity}
 						visibleStreams={visibleStreamCount}
 						activeStreams={activeStreamCount}
 						editable={wallEditable && !layoutSaving}

@@ -3,7 +3,10 @@ use crate::api::proto;
 use serde::{Deserialize, Serialize};
 
 const DISPLAY_VERSION: u32 = 1;
-const MAX_STREAMS: u32 = 12;
+// 0 disables the manual stream limit so every visible tile admits up to MAX_STREAMS.
+const UNLIMITED_STREAMS: u32 = 0;
+const MAX_STREAMS: u32 = super::MAX_TILES as u32;
+const _: () = assert!(MAX_STREAMS == 64);
 const MAX_DECORATION_PX: u32 = 24;
 const DEFAULT_DECORATION_PX: u32 = 10;
 
@@ -105,7 +108,7 @@ impl Default for DisplaySettings {
             tile_shape: TileShape::Widescreen,
             media_fit: MediaFit::Contain,
             streaming_mode: StreamingMode::Smart,
-            stream_limit: MAX_STREAMS,
+            stream_limit: UNLIMITED_STREAMS,
             keep_awake: false,
             gap_px: DEFAULT_DECORATION_PX,
             corner_radius_px: DEFAULT_DECORATION_PX,
@@ -120,7 +123,7 @@ impl DisplaySettings {
                 "dashboard display version is unsupported",
             ));
         }
-        if !(1..=MAX_STREAMS).contains(&self.stream_limit) {
+        if self.stream_limit > MAX_STREAMS {
             return Err(RegistryError::new("dashboard stream limit is invalid"));
         }
         if self.gap_px > MAX_DECORATION_PX || self.corner_radius_px > MAX_DECORATION_PX {
@@ -210,8 +213,8 @@ mod tests {
         let defaults = serde_json::to_value(DisplaySettings::default()).unwrap();
         for (field, value) in [
             ("version", serde_json::json!(2)),
-            ("stream_limit", serde_json::json!(0)),
-            ("stream_limit", serde_json::json!(13)),
+            ("stream_limit", serde_json::json!(-1)),
+            ("stream_limit", serde_json::json!(65)),
             ("stream_limit", serde_json::json!(2.5)),
             ("gap_px", serde_json::json!(-1)),
             ("gap_px", serde_json::json!(25)),
@@ -229,6 +232,20 @@ mod tests {
                 .is_ok_and(|settings| settings.validate().is_ok());
             assert!(!accepted, "invalid field {field} must be rejected");
         }
+        assert_eq!(DisplaySettings::default().stream_limit, 0);
+        for limit in [0_u32, 1, 12, 64] {
+            let mut document = defaults.clone();
+            document["stream_limit"] = limit.into();
+            let settings: DisplaySettings = serde_json::from_value(document).unwrap();
+            settings.validate().unwrap();
+            assert_eq!(
+                DisplaySettings::from_proto(settings.to_proto()).unwrap(),
+                settings
+            );
+        }
+        let mut invalid_proto = DisplaySettings::default().to_proto();
+        invalid_proto.stream_limit = 65;
+        assert!(DisplaySettings::from_proto(invalid_proto).is_err());
         for boundary in [0, 24] {
             let mut document = defaults.clone();
             document["gap_px"] = boundary.into();

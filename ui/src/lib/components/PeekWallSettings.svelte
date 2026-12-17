@@ -14,7 +14,6 @@
 
 	type Props = {
 		preferences: PeekWallPreferences;
-		deviceCapacity: number;
 		visibleStreams: number;
 		activeStreams: number;
 		editable?: boolean;
@@ -29,7 +28,6 @@
 	};
 	let {
 		preferences,
-		deviceCapacity,
 		visibleStreams,
 		activeStreams,
 		editable = false,
@@ -56,8 +54,8 @@
 		denied: 'Denied by browser or device',
 		'release-failed': 'Release failed'
 	};
-	let capacity = $derived(Math.min(deviceCapacity, preferences.streamLimit));
-	let overBudget = $derived(Math.max(0, visibleStreams - capacity));
+	let streamLimit = $derived(preferences.streamLimit);
+	let overLimit = $derived(streamLimit === null ? 0 : Math.max(0, visibleStreams - streamLimit));
 
 	$effect(() => {
 		void wakeLock?.setEnabled(preferences.keepAwake);
@@ -99,7 +97,16 @@
 
 	function setStreamLimit(event: Event): void {
 		const input = event.currentTarget as HTMLInputElement;
-		if (input.validity.valid && Number.isInteger(input.valueAsNumber)) {
+		if (input.value.trim() === '' && !input.validity.badInput) {
+			update({ streamLimit: null });
+			return;
+		}
+		if (
+			input.validity.valid &&
+			Number.isInteger(input.valueAsNumber) &&
+			input.valueAsNumber >= 1 &&
+			input.valueAsNumber <= maximumWallStreams
+		) {
 			update({ streamLimit: input.valueAsNumber });
 		}
 	}
@@ -199,8 +206,10 @@
 								>
 								<div id={`${id}-demand`} class="mb-2 space-y-1 font-mono text-xs">
 									<p>{visibleStreams} streams / {visibleStreams} decoders requested</p>
-									<p class="text-muted-foreground">Budget {capacity} / Active {activeStreams}</p>
-									{#if overBudget > 0}<p class="text-activity">{overBudget} over budget</p>{/if}
+									<p class="text-muted-foreground">
+										Limit {streamLimit ?? 'Unlimited'} / Active {activeStreams}
+									</p>
+									{#if overLimit > 0}<p class="text-activity">{overLimit} over limit</p>{/if}
 								</div>
 								<div class="options">
 									{#each ['smart', 'continuous'] as mode}
@@ -225,9 +234,10 @@
 									min="1"
 									max={maximumWallStreams}
 									step="1"
-									value={preferences.streamLimit}
+									placeholder="Unlimited"
+									value={preferences.streamLimit ?? ''}
 									onchange={setStreamLimit}
-									class="h-11 w-20 rounded-sm border border-input bg-background px-2 font-mono focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+									class="h-11 w-24 rounded-sm border border-input bg-background px-2 font-mono placeholder:font-sans placeholder:text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 								/>
 							</label>
 							<div class="border-t border-hairline pt-3">

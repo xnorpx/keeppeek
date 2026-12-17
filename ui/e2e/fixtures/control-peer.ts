@@ -854,7 +854,7 @@ function peekLayoutRegistryToProto(value: JsonObject): ProtoPeekLayoutRegistry {
 									display.streaming_mode === 'continuous'
 										? PeekWallStreamingMode.CONTINUOUS
 										: PeekWallStreamingMode.SMART,
-								streamLimit: Number(display.stream_limit ?? 12),
+								streamLimit: Number(display.stream_limit ?? 0),
 								keepAwake: Boolean(display.keep_awake),
 								gapPx: Number(display.gap_px ?? 10),
 								cornerRadiusPx: Number(display.corner_radius_px ?? 10)

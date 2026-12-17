@@ -83,11 +83,12 @@ test('bounds a nine-camera wall to four live streams and suspends hidden work', 
 	page
 }) => {
 	const phase = process.env.KEEPPEEK_WALL_PERF_PHASE === 'baseline' ? 'baseline' : 'final';
-	await page.addInitScript(() => {
-		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 2 });
-	});
 	await page.goto('/');
 	await expect(page.locator('[data-peek-camera]')).toHaveCount(9);
+	await page.getByRole('button', { name: 'Wall display settings' }).click();
+	await page.getByRole('spinbutton', { name: 'Stream limit' }).fill('4');
+	await page.keyboard.press('Tab');
+	await page.keyboard.press('Escape');
 	await expect(page.locator('[data-peek-camera] [data-status="live"]')).toHaveCount(4, {
 		timeout: 60_000
 	});
@@ -113,7 +114,7 @@ test('bounds a nine-camera wall to four live streams and suspends hidden work', 
 	const measurements = { smart, continuous, hidden };
 	const report = {
 		phase,
-		workload: 'Nine real-media test cameras, four-stream budget, simulated visibility loss',
+		workload: 'Nine real-media test cameras, four-stream manual limit, simulated visibility loss',
 		viewport: page.viewportSize(),
 		browser: page.context().browser()?.version(),
 		platform: `${process.platform}/${process.arch}`,

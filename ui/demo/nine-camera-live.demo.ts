@@ -34,7 +34,6 @@ const recordingDirectory = resolve('test-results/nine-camera-demo-playwright/rec
 const draftsPath = join(nineCameraDemoRoot(), 'camera-drafts.json');
 const scenarioStem = join(outputDirectory, nineCameraLiveStory.paper.scenarioId);
 const recordingTailMs = 500;
-const nineCameraHardwareConcurrency = 18;
 const readyTileState: PeekCameraState = 'healthy';
 
 type CameraDraft = {
@@ -116,9 +115,6 @@ test('shows nine configured RTSP cameras on the production WebRTC wall', async (
 	const pageCreatedAt = performance.now();
 	const page = await context.newPage();
 	const recording = page.video();
-	await page.addInitScript((hardwareConcurrency) => {
-		Object.defineProperty(navigator, 'hardwareConcurrency', { value: hardwareConcurrency });
-	}, nineCameraHardwareConcurrency);
 	let contextClosed = false;
 	let recordingCompleted = false;
 

@@ -234,8 +234,15 @@ test('capacity and crop labels remain separate from mobile camera controls', asy
 	await page.keyboard.press('Tab');
 	await page.keyboard.press('Escape');
 	await expect(page.locator('[data-peek-admission="capacity"]')).toHaveCount(2);
+	await expect(page.getByText('Stream limit reached')).toHaveCount(2);
 	await expectSeparateTileEvidence(page);
 	await page.screenshot({ path: testInfo.outputPath('wall-capacity-320.png') });
+	await page.getByRole('button', { name: 'Wall display settings' }).click();
+	await page.getByRole('spinbutton', { name: 'Stream limit' }).fill('');
+	await page.keyboard.press('Tab');
+	await page.keyboard.press('Escape');
+	await expect(page.locator('[data-peek-admission="capacity"]')).toHaveCount(0);
+	await expect(page.locator('[data-peek-admission="admitted"]')).toHaveCount(3);
 });
 
 for (const width of [320, 390, 768, 1440]) {
@@ -498,7 +505,7 @@ test('admits all 9 cameras on the wall without audio mixing and enables audio on
 	page
 }) => {
 	await page.addInitScript(() => {
-		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 8 });
+		Object.defineProperty(navigator, 'hardwareConcurrency', { configurable: true, value: 2 });
 	});
 	const base = cameras[0];
 	const baseHealth = mixedHealth.cameras?.[0];
@@ -582,6 +589,7 @@ test('admits all 9 cameras on the wall without audio mixing and enables audio on
 		);
 	}
 	await expect(page.getByText('Device stream budget reached')).toHaveCount(0);
+	await expect(page.getByText('Stream limit reached')).toHaveCount(0);
 	await expect.poll(() => controls.mediaSubscriptions.length).toBeGreaterThanOrEqual(9);
 	expect(
 		controls.mediaSubscriptions.filter((sub) => sub.subscriptionId.startsWith('audio-'))
