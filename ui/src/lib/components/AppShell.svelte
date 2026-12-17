@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
+	import { version as uiBuildVersion } from '$app/env';
 	import { onDestroy, onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import * as Tooltip from '$lib/components/ui/tooltip/index.js';
@@ -11,6 +12,7 @@
 	import ScanLineIcon from '@lucide/svelte/icons/scan-line';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import LogOutIcon from '@lucide/svelte/icons/log-out';
+	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
 	import SunIcon from '@lucide/svelte/icons/sun';
 	import ShieldAlertIcon from '@lucide/svelte/icons/shield-alert';
 	import BellOffIcon from '@lucide/svelte/icons/bell-off';
@@ -39,6 +41,11 @@
 	import { workspaceAccessChanged, type AccessConnectionState } from '$lib/access';
 	import type { ReportingAuditPayload, ReportingStatus, ServerHealthResponse } from '$lib/types';
 	import { setShellHealthPublisher } from '$lib/shell-health-context';
+	import {
+		createUiUpdateMonitor,
+		type UiUpdateMonitor,
+		type UiUpdatePending
+	} from '$lib/ui-version';
 
 	const verificationWindow =
 		typeof window !== 'undefined' &&
@@ -75,6 +82,9 @@
 	});
 	let localReconnectAttempt = 0;
 	let localReconnectInFlight = false;
+	let hadAuthenticatedSession = false;
+	let uiUpdatePending = $state.raw<UiUpdatePending | null>(null);
+	let uiUpdateMonitor: UiUpdateMonitor | null = null;
 	function sendReportAudit(payload: ReportingAuditPayload): void {
 		if (accessState.status !== 'authenticated' || accessState.session?.role !== 'administrator') {
 			return;
@@ -162,6 +172,7 @@
 		}
 		if (shellHealth?.system) {
 			appearance.syncServerTimeZone(shellHealth.system.timezone_name ?? null);
+			uiUpdateMonitor?.observeSupervisor(shellHealth.system.supervisor);
 		}
 	});
 	let shellStatusIndicators = $derived.by(() => {
@@ -348,6 +359,12 @@
 			reportingStatus = null;
 		}
 		const authenticated = state.status === 'authenticated';
+		if (authenticated) {
+			if (hadAuthenticatedSession && !wasAuthenticated) {
+				void uiUpdateMonitor?.check({ force: true });
+			}
+			hadAuthenticatedSession = true;
+		}
 		if (authenticated && (!wasAuthenticated || previousPrincipalId !== state.session?.principalId))
 			livePeer.resumeRecovery();
 		if (
@@ -358,8 +375,55 @@
 		}
 	}
 
+	function canAutoReloadForUpdate(): boolean {
+		if (isKeyboardTypingTarget(document.activeElement)) return false;
+		return !document.querySelector('dialog[open]:not([data-workspace-recovery-dialog])');
+	}
+
+	beforeNavigate((navigation) => {
+		if (!uiUpdatePending || !navigation.to || navigation.willUnload) return;
+		if (uiUpdateMonitor?.navigateForUpdate(navigation.to.url.href)) {
+			navigation.cancel();
+		}
+	});
+
+	function attachUiUpdateMonitor(): () => void {
+		let reloadStorage: Storage | null = null;
+		try {
+			reloadStorage = window.sessionStorage;
+		} catch {
+			reloadStorage = null;
+		}
+		uiUpdateMonitor = createUiUpdateMonitor({
+			currentVersion: uiBuildVersion,
+			storage: reloadStorage,
+			reload: () => window.location.reload(),
+			navigate: (href) => window.location.assign(href),
+			canAutoReload: canAutoReloadForUpdate,
+			onPendingChange: (pending) => {
+				uiUpdatePending = pending;
+			}
+		});
+		const onDocumentVisible = () => {
+			if (document.visibilityState === 'visible') void uiUpdateMonitor?.check();
+		};
+		const onPreloadError = (event: Event) => {
+			event.preventDefault();
+			void uiUpdateMonitor?.handlePreloadError();
+		};
+		document.addEventListener('visibilitychange', onDocumentVisible);
+		window.addEventListener('vite:preloadError', onPreloadError);
+		return () => {
+			document.removeEventListener('visibilitychange', onDocumentVisible);
+			window.removeEventListener('vite:preloadError', onPreloadError);
+			uiUpdateMonitor?.dispose();
+			uiUpdateMonitor = null;
+		};
+	}
+
 	onMount(() => {
 		if (verificationWindow) return;
+		const closeUiUpdateMonitor = attachUiUpdateMonitor();
 		const closeAppearance = appearance.initialize();
 		const closeCapabilities = controlClient.onCapabilities((capabilityIds) => {
 			capabilities.updateAdvertised(capabilityIds);
@@ -386,6 +450,7 @@
 		window.addEventListener('pagehide', close);
 		return () => {
 			clearNavigationChord();
+			closeUiUpdateMonitor();
 			closeAppearance();
 			closeCapabilities();
 			closeMcpAccessState();
@@ -771,6 +836,7 @@
 {:else if accessState.status === 'authenticated' || recovering}
 	{#if recovering}
 		<dialog
+			data-workspace-recovery-dialog
 			{@attach lockWorkspace}
 			aria-label="Checking access"
 			oncancel={(event) => event.preventDefault()}
@@ -1013,6 +1079,31 @@
 							{/if}
 						</button>
 					</header>
+				{/if}
+
+				{#if uiUpdatePending}
+					<div
+						role="status"
+						data-testid="ui-update-banner"
+						class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/40 bg-primary/10 px-4 py-2 text-xs text-foreground"
+					>
+						<div class="flex min-w-0 items-center gap-2">
+							<RefreshCwIcon class="size-4 shrink-0 text-primary-soft" />
+							<span class="leading-5">
+								{uiUpdatePending.blockedByGuard
+									? 'A newer KeepPeek interface is available. Hard-refresh this page if reloading does not load it.'
+									: 'KeepPeek updated to a newer version. Reload to load the latest interface.'}
+							</span>
+						</div>
+						<button
+							type="button"
+							onclick={() => uiUpdateMonitor?.reloadNow()}
+							class="inline-flex min-h-11 items-center gap-1.5 rounded-sm border border-primary/50 bg-primary px-2.5 text-xs font-medium text-on-primary hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-7 md:min-h-7"
+						>
+							<RefreshCwIcon class="size-3.5" />
+							Reload now
+						</button>
+					</div>
 				{/if}
 
 				{#if mcpLongEnabledIssue}
