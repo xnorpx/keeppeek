@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-944f10a6.js";
+            window.path_to_searchindex_js = "searchindex-57623a48.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -6195,7 +6195,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><td><strong><code>CI</code> (PR / merge)</strong></td><td>Pull requests &amp; merge groups</td><td>Path-filtered Format, Book (mdBook, Mermaid, Wiki), Clippy, <code>cargo-machete</code>, doctests, and Python object-detection integration. Also runs macOS/Windows builds and service smoke checks, Linux <code>nextest</code>, OS-targeted Rust subsets, UI unit/E2E, and HA Container.</td></tr>
 <tr><td><strong><code>CI</code> (push to <code>main</code>)</strong></td><td>Push to <code>main</code></td><td>Full Rust core and durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.</td></tr>
 <tr><td><strong><code>CodeQL</code></strong></td><td>PRs to <code>main</code>, push, merge group, weekly</td><td>Actions, JavaScript/TypeScript, Python, and Rust static analysis.</td></tr>
-<tr><td><strong><code>Main</code></strong></td><td>Push to <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 and Windows x64/ARM64 builds/tests, NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>
+<tr><td><strong><code>Main</code></strong></td><td>After <code>CI</code> succeeds on <code>main</code>, hourly cron</td><td>Opt-in slow Rust tests, Rust coverage (<code>cargo-llvm-cov</code>), Linux ARM64 and Windows x64/ARM64 builds/tests, NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.</td></tr>
 </tbody>
 </table>
 </div>
