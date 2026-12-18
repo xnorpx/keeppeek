@@ -8,8 +8,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: main-extended-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  # Serialize push and hourly schedule runs so overlapping macOS matrices do not starve runners.
+  group: main-extended-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: read
