@@ -1,16 +1,28 @@
 name: Main
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
 
 concurrency:
-  # Serialize push and hourly schedule runs so overlapping macOS matrices do not starve runners.
-  group: main-extended-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  # Non-qualifying CI runs must not cancel Main, and schedule runs queue behind active runs.
+  group: >-
+    main-extended-${{ github.event_name == 'workflow_run' &&
+      (github.actor == 'xnorpx' &&
+      github.triggering_actor == 'xnorpx' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+      github.event.workflow_run.actor.login == 'xnorpx' &&
+      'main' || format('skipped-{0}', github.run_id)) ||
+      (github.ref == 'refs/heads/main' && 'main' || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
 
 permissions:
   contents: read
@@ -24,8 +36,14 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx'))))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -56,8 +74,14 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx'))))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -100,8 +124,14 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx'))))
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 75 || 45 }}
     strategy:
@@ -318,8 +348,14 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx'))))
     runs-on: ${{ matrix.os }}
     # ponytail: Keep a single build job with a 55-minute limit for cold macOS and Windows fixture builds.
     # Split fixture builds into separate jobs if either runner approaches 55 minutes.
@@ -398,8 +434,14 @@ jobs:
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx'))))
     needs: [platform-ui-e2e-build]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -460,8 +502,14 @@ jobs:
       ${{ !cancelled() &&
       github.repository == 'xnorpx/keeppeek' &&
       ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
-       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx')) &&
-      (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
+       (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'xnorpx/keeppeek' &&
+          github.event.workflow_run.actor.login == 'xnorpx')))) }}
     needs:
       [
         slow-rust,
