@@ -11641,6 +11641,7 @@ fn serve_with_state_on_listener_inner(
     if let Some(logging) = logging {
         logging.close_streams();
     }
+    logging::close_all_sessions(&session_reaper_state);
     if !server.join_timeout(SERVER_SHUTDOWN_GRACE_PERIOD) {
         tracing::warn!(
             timeout_seconds = SERVER_SHUTDOWN_GRACE_PERIOD.as_secs(),
@@ -26382,9 +26383,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(filter_file.path().parent().unwrap());
     }
 
+    struct LogShutdownTestCleanup {
+        shutdown: Shutdown,
+        directory: PathBuf,
+    }
+
+    impl Drop for LogShutdownTestCleanup {
+        fn drop(&mut self) {
+            self.shutdown.cancel();
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    fn subscribe_logs_request(request_id: u64, tail: u32) -> proto::Request {
+        proto::Request {
+            request_id,
+            command: Some(control_request::Command::LoggingCommand(
+                proto::LoggingCommand {
+                    action: Some(logging_command::Action::SubscribeLogs(
+                        proto::SubscribeLogs {
+                            after_sequence: None,
+                            tail,
+                        },
+                    )),
+                },
+            )),
+        }
+    }
+
+    fn assert_server_stopped(
+        stopped_rx: &std::sync::mpsc::Receiver<()>,
+        server: std::thread::JoinHandle<anyhow::Result<std::net::SocketAddr>>,
+    ) {
+        match stopped_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(()) => {
+                server.join().unwrap().unwrap();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                server.join().unwrap().unwrap();
+                panic!("server stopped without sending shutdown completion signal");
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("server did not stop within 10s while a log stream remained subscribed");
+            }
+        }
+    }
+
     #[test]
     fn live_server_shutdown_closes_active_log_stream() {
-        let (state, _logging, _dispatch, filter_file) = logging_test_state("trace");
+        let (state, logging, _dispatch, filter_file) = logging_test_state("trace");
         let session_id = SessionId::from_u64(9002);
         state
             .api_session_owners
@@ -26394,33 +26441,33 @@ mod tests {
         let _notifications = state.webrtc.stage_test_api_session(session_id, 16);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let shutdown = Shutdown::new();
-        let server_shutdown = shutdown.clone();
+        let _cleanup = LogShutdownTestCleanup {
+            shutdown: shutdown.clone(),
+            directory: filter_file.path().parent().unwrap().to_path_buf(),
+        };
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();
         let handler = ServerControlHandler::new(state.clone(), router_tx.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let (stopped_tx, stopped_rx) = std::sync::mpsc::sync_channel(1);
+        let server_state = state.clone();
+        let server_shutdown = shutdown.clone();
         let server = std::thread::spawn(move || {
-            let result = serve_with_state_on_listener(listener, server_shutdown, router_tx, state);
+            let result = serve_with_state_on_listener_ready(
+                listener,
+                server_shutdown,
+                router_tx,
+                server_state,
+                ready_tx,
+            );
             let _ = stopped_tx.send(());
             result
         });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("live test server must bind and start before shutdown");
 
         let sub_resp = handler
-            .handle_for_session(
-                session_id,
-                proto::Request {
-                    request_id: 1,
-                    command: Some(control_request::Command::LoggingCommand(
-                        proto::LoggingCommand {
-                            action: Some(logging_command::Action::SubscribeLogs(
-                                proto::SubscribeLogs {
-                                    after_sequence: None,
-                                    tail: 10,
-                                },
-                            )),
-                        },
-                    )),
-                },
-            )
+            .handle_for_session(session_id, subscribe_logs_request(1, 10))
             .response;
         assert!(matches!(
             sub_resp.result,
@@ -26428,13 +26475,17 @@ mod tests {
         ));
 
         shutdown.cancel();
-        let stopped = stopped_rx.recv_timeout(Duration::from_secs(2));
-        server.join().unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(filter_file.path().parent().unwrap());
-
+        assert_server_stopped(&stopped_rx, server);
         assert!(
-            stopped.is_ok(),
-            "server did not stop while a log stream remained subscribed"
+            matches!(
+                logging.subscribe_raw(None, 1),
+                Err(crate::logging::LogStreamError::Closed)
+            ),
+            "server shutdown must close the log stream hub"
+        );
+        assert!(
+            state.log_streams.lock().unwrap().is_empty(),
+            "server shutdown must close active log stream workers"
         );
     }
 

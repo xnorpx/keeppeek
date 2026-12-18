@@ -80,13 +80,30 @@ pub(super) fn close_session(state: &ServerState, session_id: SessionId) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&session_id);
-    if let Some(mut stream) = active {
-        stream.cancelled.store(true, Ordering::Release);
-        if let Some(handle) = stream.handle.take()
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
-        }
+    if let Some(stream) = active {
+        stop_active_stream(stream);
+    }
+}
+
+pub(super) fn close_all_sessions(state: &ServerState) {
+    let active: Vec<ActiveLogStream> = {
+        let mut streams = state
+            .log_streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        streams.drain().map(|(_, stream)| stream).collect()
+    };
+    for stream in active {
+        stop_active_stream(stream);
+    }
+}
+
+fn stop_active_stream(mut stream: ActiveLogStream) {
+    stream.cancelled.store(true, Ordering::Release);
+    if let Some(handle) = stream.handle.take()
+        && handle.thread().id() != std::thread::current().id()
+    {
+        let _ = handle.join();
     }
 }
 
