@@ -43,6 +43,7 @@ const dependabotPullRequestJobs = new Set([
 	'ci.yml:changes',
 	'ci.yml:fmt',
 	'ci.yml:godzilla',
+	'ci.yml:rust-test',
 	'ci.yml:rust-compatibility-gate',
 	'ci.yml:ui-e2e',
 	'ci.yml:ui-playback-performance',

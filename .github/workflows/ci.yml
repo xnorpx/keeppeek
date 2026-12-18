@@ -601,8 +601,19 @@ jobs:
 
   rust-test:
     name: Rust Test (${{ matrix.os }}, ${{ matrix.suite }})
-    needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    needs: [changes, ui-unit-bun, object-detection-example]
+    # Wait for fast macOS jobs so long Rust test suites cannot starve them past GitHub's queue limit.
+    if: >-
+      ${{ !cancelled() &&
+      github.repository == 'xnorpx/keeppeek' &&
+      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
+       (github.event_name == 'pull_request' &&
+        github.actor == 'dependabot[bot]' &&
+        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
+        github.event.pull_request.user.login == 'dependabot[bot]')) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
+      needs.changes.result == 'success' &&
+      (github.event_name == 'push' || needs.changes.outputs.rust == 'true') }}
     runs-on: ${{ matrix.os }}
     # ponytail: Allow 90m for Windows core (cold-cache full workspace nextest on main), 75m for macOS core, 45m for Linux core and non-Linux durable-state, and 30m for Linux durable-state.
     timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os == 'windows-latest' && 90 || (matrix.os == 'macos-latest' && 75 || 45)) || (matrix.os != 'ubuntu-latest' && 45 || 30) }}
