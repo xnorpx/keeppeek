@@ -300,17 +300,15 @@ impl McpContext<'_> {
         }
     }
 
-    pub(super) fn require_data_management(&self, camera_ids: &[String]) -> Result<(), ToolError> {
+    pub(super) fn require_data_management_read(
+        &self,
+        camera_ids: &[String],
+    ) -> Result<(), ToolError> {
         self.require_admin()?;
         let config = self.state.mcp.config();
         if !config.allow_data_management {
             return Err(ToolError::forbidden(
                 "MCP data management tools are disabled by server configuration ([mcp].allow_data_management = false)",
-            ));
-        }
-        if self.read_only_header {
-            return Err(ToolError::forbidden(
-                "MCP data management tools are blocked because X-KeepPeek-MCP-Read-Only is active",
             ));
         }
         for camera_id in camera_ids {
@@ -319,6 +317,16 @@ impl McpContext<'_> {
                     "camera is outside [mcp].data_camera_ids scope",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn require_data_management(&self, camera_ids: &[String]) -> Result<(), ToolError> {
+        self.require_data_management_read(camera_ids)?;
+        if self.read_only_header {
+            return Err(ToolError::forbidden(
+                "MCP data management tools are blocked because X-KeepPeek-MCP-Read-Only is active",
+            ));
         }
         Ok(())
     }
@@ -594,12 +602,20 @@ fn response_byte_limit(config: &McpConfig, request: &JsonRpcRequest) -> usize {
     let tool_name = params
         .and_then(|value| value.get("name"))
         .and_then(Value::as_str);
-    if tool_name == Some("get_camera_snapshot") || tool_name == Some("get_event_snapshot") {
-        // Snapshots use max_snapshot_bytes plus base64 expansion and JSON metadata envelope.
+    if matches!(
+        tool_name,
+        Some(
+            "get_camera_snapshot"
+                | "get_event_snapshot"
+                | "get_timeline_frame"
+                | "sample_timeline_frames"
+        )
+    ) {
+        // Snapshots and timeline frames use max_snapshot_bytes plus base64 and JSON metadata overhead.
         let base64_bytes = config.max_snapshot_bytes.div_ceil(3).saturating_mul(4);
         return config
             .max_response_bytes
-            .max(base64_bytes.saturating_add(4_096));
+            .max(base64_bytes.saturating_add(8_192));
     }
     let is_read_artifact = config.allow_camera_debugging
         && tool_name == Some("camera_debugging")
@@ -608,7 +624,8 @@ fn response_byte_limit(config: &McpConfig, request: &JsonRpcRequest) -> usize {
             .and_then(|args| args.get("action"))
             .and_then(Value::as_str)
             == Some("read_artifact");
-    if is_read_artifact {
+    let is_read_export = config.allow_data_management && tool_name == Some("read_export_chunk");
+    if is_read_artifact || is_read_export {
         return config
             .max_response_bytes
             .max(READ_ARTIFACT_MAX_RESPONSE_BYTES);
@@ -968,6 +985,19 @@ fn dispatch_tool(
             .map(|r| (r, false))
         }
         "get_camera_snapshot" => tool_get_camera_snapshot(ctx, args).map(|r| (r, false)),
+        "get_timeline_frame" => {
+            super::mcp_media::tool_get_timeline_frame(ctx, args).map(|r| (r, false))
+        }
+        "sample_timeline_frames" => {
+            super::mcp_media::tool_sample_timeline_frames(ctx, args).map(|r| (r, false))
+        }
+        "list_recording_segments" => {
+            super::mcp_media::tool_list_recording_segments(ctx, args).map(|r| (r, false))
+        }
+        "list_exports" => super::mcp_media::tool_list_exports(ctx, args).map(|r| (r, false)),
+        "get_export_status" => {
+            super::mcp_media::tool_get_export_status(ctx, args).map(|r| (r, false))
+        }
         "list_operational_events" => tool_list_operational_events(ctx, args).map(|r| (r, false)),
         "get_event_snapshot" => tool_get_event_snapshot(ctx, args).map(|r| (r, false)),
         "get_privacy_status" => tool_get_privacy_status(ctx, args).map(|r| (r, false)),
@@ -1057,6 +1087,17 @@ fn dispatch_onboarding_or_write_tool(
         "manage_homekit" => super::mcp_homekit::tool_manage_homekit(ctx, args).map(|r| (r, false)),
         "manage_saved_searches" => {
             super::mcp_events::tool_manage_saved_searches(ctx, args).map(|r| (r, false))
+        }
+        "create_clip_export" => {
+            super::mcp_media::tool_create_clip_export(ctx, args).map(|r| (r, false))
+        }
+        "create_timelapse_export" => {
+            super::mcp_media::tool_create_timelapse_export(ctx, args).map(|r| (r, false))
+        }
+        "cancel_export" => super::mcp_media::tool_cancel_export(ctx, args).map(|r| (r, false)),
+        "delete_export" => super::mcp_media::tool_delete_export(ctx, args).map(|r| (r, false)),
+        "read_export_chunk" => {
+            super::mcp_media::tool_read_export_chunk(ctx, args).map(|r| (r, false))
         }
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
@@ -4232,6 +4273,11 @@ display_name = "Front Door"
                 "list_saved_searches",
                 "get_recording_coverage",
                 "get_camera_snapshot",
+                "get_timeline_frame",
+                "sample_timeline_frames",
+                "list_recording_segments",
+                "list_exports",
+                "get_export_status",
                 "list_operational_events",
                 "get_event_snapshot",
                 "get_privacy_status",
@@ -4762,7 +4808,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 41);
+        assert_eq!(tools.len(), 51);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())

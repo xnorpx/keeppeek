@@ -387,9 +387,8 @@ fn authorize_camera_view(
     Ok(())
 }
 
-fn verify_privacy_fail_closed(
+pub(super) fn verify_camera_privacy_fail_closed(
     state: &ServerState,
-    request: &SnapshotRequest<'_>,
     camera: &CameraEntry,
 ) -> Result<MediaPermit, ControlCommandError> {
     let now = chrono::Utc::now();
@@ -398,14 +397,22 @@ fn verify_privacy_fail_closed(
     let active_or_unverifiable =
         !matches!(by_id, Ok((false, _))) || !matches!(by_ip, Ok((false, _)));
     if active_or_unverifiable {
-        audit_snapshot(state, request, &camera.info.id, "denied_privacy");
         return Err(privacy_denied_error());
     }
-    let Some(permit) = state.privacy.media_permit(camera.info.id.as_str().into()) else {
+    state
+        .privacy
+        .media_permit(camera.info.id.as_str().into())
+        .ok_or_else(privacy_denied_error)
+}
+
+fn verify_privacy_fail_closed(
+    state: &ServerState,
+    request: &SnapshotRequest<'_>,
+    camera: &CameraEntry,
+) -> Result<MediaPermit, ControlCommandError> {
+    verify_camera_privacy_fail_closed(state, camera).inspect_err(|_| {
         audit_snapshot(state, request, &camera.info.id, "denied_privacy");
-        return Err(privacy_denied_error());
-    };
-    Ok(permit)
+    })
 }
 
 fn privacy_denied_error() -> ControlCommandError {
@@ -1040,7 +1047,7 @@ fn downscale_to_box_if_needed(image: RgbImage, max_width: u32, max_height: u32) 
     image::imageops::resize(&image, target_w, target_h, FilterType::Triangle)
 }
 
-fn scaled_dimensions_for_box(
+pub(super) fn scaled_dimensions_for_box(
     width: u32,
     height: u32,
     max_width: u32,
@@ -1070,7 +1077,7 @@ fn scaled_dimensions_for_box(
     }
 }
 
-fn encode_within_budget(
+pub(super) fn encode_within_budget(
     image: &RgbImage,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ControlCommandError> {

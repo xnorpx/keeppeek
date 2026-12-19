@@ -175,7 +175,7 @@ pub(in crate::server) fn create(
     create_with_owner(state, requester, None, request, timing)
 }
 
-pub(super) fn create_with_owner(
+pub(in crate::server) fn create_with_owner(
     state: &ServerState,
     requester: &str,
     owner_key: Option<String>,

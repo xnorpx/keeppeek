@@ -99,6 +99,23 @@ pub(super) fn context(state: &ServerState) -> Result<SessionContext, ControlComm
     policy_context(&policy)
 }
 
+/// Returns whether an active guest share grant currently references `job_id`.
+pub(super) fn has_active_grant_for_export(
+    state: &ServerState,
+    job_id: &str,
+) -> Result<bool, ControlCommandError> {
+    let mut owner = state.sharing.store.lock().map_err(|_| unavailable())?;
+    let Some((store, anchor)) = owner.as_mut() else {
+        return Ok(false);
+    };
+    let clock = anchor
+        .sample(raw_clock().map_err(|_| unavailable())?)
+        .map_err(|_| unavailable())?;
+    store
+        .has_active_grant_for_export(job_id, clock)
+        .map_err(|_| unavailable())
+}
+
 pub(super) fn page_context(state: &ServerState) -> Result<SessionContext, ControlCommandError> {
     let policy = state.sharing.policy.read().map_err(|_| unavailable())?;
     policy_context(&policy)

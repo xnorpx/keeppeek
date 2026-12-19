@@ -146,7 +146,7 @@ pub(super) fn read_fragment_range(
     Ok(buf)
 }
 
-pub(super) fn index_fragment_metadata(
+pub(crate) fn index_fragment_metadata(
     source: &CatalogMediaFragment,
     deadline: Instant,
     cancel: &AtomicBool,
@@ -285,8 +285,33 @@ fn codec_label(decoder: &mp4::Mp4VideoDecoderConfig) -> Option<&'static str> {
     }
 }
 
-pub(super) fn picture_time_ns(picture: &Picture) -> i128 {
+pub(crate) fn picture_time_ns(picture: &Picture) -> i128 {
     picture.presentation_ns.unwrap_or(picture.stored_ns)
+}
+
+/// Probes codec label and video resolution from an fMP4 initialization header.
+pub(crate) fn probe_init_video_format(
+    path: &Path,
+    init_offset: u64,
+    init_len: u64,
+) -> Option<(String, u32, u32)> {
+    if init_len == 0 || init_len > MAX_INIT_BYTES {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(init_offset)).ok()?;
+    let mut init_bytes = vec![0u8; usize::try_from(init_len).ok()?];
+    file.read_exact(&mut init_bytes).ok()?;
+    let reader = mp4::Mp4Reader::read_header(std::io::Cursor::new(&init_bytes), init_len).ok()?;
+    let (_, track) = reader
+        .tracks()
+        .iter()
+        .find(|(_, track)| matches!(track.track_type(), Ok(mp4::TrackType::Video)))?;
+    let decoder = track.video_decoder_config_for_description(1).ok()??;
+    let label = codec_label(&decoder)
+        .unwrap_or(decoder.codec.as_str())
+        .to_owned();
+    Some((label, u32::from(decoder.width), u32::from(decoder.height)))
 }
 
 pub(super) fn select_picture_in_fragment(

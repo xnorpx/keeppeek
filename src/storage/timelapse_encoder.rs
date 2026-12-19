@@ -516,6 +516,26 @@ fn stream_sha256_and_size(
     Ok((total, encode_lower_hex(&hasher.finalize())))
 }
 
+/// Decodes one planned recorded sample to an RGB24 frame using the local worker binary.
+pub(crate) fn decode_sample_rgb24_frame(
+    catalog: &RecordingCatalogHandle,
+    sample: &TimelapseSample,
+    output_width: u32,
+    output_height: u32,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TimelapseEncodeError> {
+    decode_sample_rgb24(
+        catalog,
+        sample,
+        output_width,
+        output_height,
+        "ffmpeg",
+        deadline,
+        cancel,
+    )
+}
+
 fn decode_sample_rgb24(
     catalog: &RecordingCatalogHandle,
     sample: &TimelapseSample,

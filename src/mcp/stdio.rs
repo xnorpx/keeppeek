@@ -41,11 +41,13 @@ const MAX_STDIO_RESPONSE_BYTES: u64 = 2 * 1_024 * 1_024;
 const MAX_SEARCH_LOG_LIMIT: usize = 200;
 const READ_ARTIFACT_CHUNK_BYTES: usize = 65_536;
 const MAX_PULL_ARTIFACT_BYTES: u64 = 256 * 1_024 * 1_024;
+const MAX_PULL_EXPORT_BYTES: u64 = 512 * 1_024 * 1_024;
 const MAX_PULL_CHUNKS: usize = 32_768;
 const ACCESS_KEY_ENV: &str = "KEEPPEEK_ACCESS_KEY";
 
 const _: () = {
     assert!(MAX_PULL_ARTIFACT_BYTES > 0);
+    assert!(MAX_PULL_EXPORT_BYTES >= MAX_PULL_ARTIFACT_BYTES);
     assert!(MAX_PULL_CHUNKS > 0);
 };
 
@@ -92,6 +94,22 @@ impl From<LogLevelArg> for LogLevel {
     }
 }
 
+/// Artifact selector accepted by `keeppeek mcp pull-export --artifact`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExportArtifactArg {
+    Media,
+    Manifest,
+}
+
+impl ExportArtifactArg {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Media => "media",
+            Self::Manifest => "manifest",
+        }
+    }
+}
+
 /// Subcommands available under `keeppeek mcp`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum McpCommand {
@@ -117,6 +135,17 @@ pub enum McpCommand {
         /// Specific artifact filenames to download (defaults to all capture artifacts).
         #[arg(long = "artifact", value_name = "NAME")]
         artifacts: Vec<String>,
+    },
+    /// Download a ready clip or timelapse export and verify its SHA-256 digest.
+    PullExport {
+        /// Export job identifier to download.
+        export_id: String,
+        /// Destination file path or output directory (uses server file_name when a directory).
+        #[arg(long, value_name = "PATH")]
+        output: PathBuf,
+        /// Which export artifact to download (`media` MP4 or timelapse `manifest`).
+        #[arg(long, value_enum, default_value_t = ExportArtifactArg::Media)]
+        artifact: ExportArtifactArg,
     },
     /// Fetch snapshot logs or stream live SSE logs from a KeepPeek server.
     Logs {
@@ -326,6 +355,14 @@ pub fn run(args: McpArgs) -> anyhow::Result<()> {
         }) => {
             let mut stdout = io::stdout().lock();
             return execute_pull_capture(&client, &capture_id, &output, &artifacts, &mut stdout);
+        }
+        Some(McpCommand::PullExport {
+            export_id,
+            output,
+            artifact,
+        }) => {
+            let mut stdout = io::stdout().lock();
+            return execute_pull_export(&client, &export_id, &output, artifact, &mut stdout);
         }
         Some(McpCommand::Logs {
             level,
@@ -668,15 +705,21 @@ struct PullTransferState {
     offset: u64,
     expected_sha256: Option<String>,
     expected_total: Option<u64>,
+    max_bytes: u64,
 }
 
 impl PullTransferState {
     fn new() -> Self {
+        Self::with_max_bytes(MAX_PULL_ARTIFACT_BYTES)
+    }
+
+    fn with_max_bytes(max_bytes: u64) -> Self {
         Self {
             hasher: Sha256::new(),
             offset: 0,
             expected_sha256: None,
             expected_total: None,
+            max_bytes,
         }
     }
 
@@ -701,8 +744,9 @@ impl PullTransferState {
             }
             None => {
                 anyhow::ensure!(
-                    total_bytes <= MAX_PULL_ARTIFACT_BYTES,
-                    "artifact '{artifact}' total_bytes ({total_bytes}) exceeds limit ({MAX_PULL_ARTIFACT_BYTES} bytes)"
+                    total_bytes <= self.max_bytes,
+                    "artifact '{artifact}' total_bytes ({total_bytes}) exceeds limit ({} bytes)",
+                    self.max_bytes
                 );
                 self.expected_total = Some(total_bytes);
                 total_bytes
@@ -811,6 +855,124 @@ fn stream_artifact_chunks_bounded(
         "artifact '{artifact}' SHA-256 mismatch: expected {server_sha256}, got {actual_sha256}"
     );
     Ok((state.offset, actual_sha256))
+}
+
+fn execute_pull_export<W: Write>(
+    client: &McpHttpClient,
+    export_id: &str,
+    output: &Path,
+    artifact: ExportArtifactArg,
+    writer: &mut W,
+) -> anyhow::Result<()> {
+    let trimmed_id = export_id.trim();
+    anyhow::ensure!(
+        !trimmed_id.is_empty()
+            && trimmed_id.len() <= 128
+            && !matches!(trimmed_id, "." | "..")
+            && trimmed_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')),
+        "invalid export_id"
+    );
+    let (file_name, bytes_written, sha256) =
+        download_verified_export(client, trimmed_id, artifact, output)?;
+    writeln!(writer, "{file_name}\t{bytes_written}\t{sha256}")?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn download_verified_export(
+    client: &McpHttpClient,
+    export_id: &str,
+    artifact: ExportArtifactArg,
+    output: &Path,
+) -> anyhow::Result<(String, u64, String)> {
+    let mut state = PullTransferState::with_max_bytes(MAX_PULL_EXPORT_BYTES);
+    let first_chunk = client.call_tool(
+        "read_export_chunk",
+        json!({
+            "export_id": export_id,
+            "artifact": artifact.as_str(),
+            "offset": 0,
+            "length": READ_ARTIFACT_CHUNK_BYTES,
+        }),
+    )?;
+    let server_file_name = chunk_str(&first_chunk, "file_name")?.to_owned();
+    validate_export_file_name(&server_file_name)?;
+    let (final_path, parent_dir) = resolve_export_output_path(output, &server_file_name)?;
+    std::fs::create_dir_all(&parent_dir)?;
+    let temp_path = parent_dir.join(format!(".pull-export-{}.tmp", uuid::Uuid::new_v4()));
+    let temp_guard = TempFileGuard::new(temp_path.clone());
+    let mut out_file = File::create(&temp_path)?;
+    let mut finished = state.apply_chunk(&server_file_name, &first_chunk, &mut out_file)?;
+    for _ in 1..MAX_PULL_CHUNKS {
+        if finished {
+            break;
+        }
+        let chunk = client.call_tool(
+            "read_export_chunk",
+            json!({
+                "export_id": export_id,
+                "artifact": artifact.as_str(),
+                "offset": state.offset,
+                "length": READ_ARTIFACT_CHUNK_BYTES,
+            }),
+        )?;
+        finished = state.apply_chunk(&server_file_name, &chunk, &mut out_file)?;
+    }
+    anyhow::ensure!(
+        finished,
+        "export '{export_id}' exceeded maximum chunk count ({MAX_PULL_CHUNKS})"
+    );
+    let expected_total = state.expected_total.unwrap_or(0);
+    anyhow::ensure!(
+        state.offset == expected_total,
+        "export '{export_id}' truncated ({} != {expected_total} bytes)",
+        state.offset
+    );
+    let actual_sha256 = digest_hex(&state.hasher.finalize());
+    let server_sha256 = state.expected_sha256.unwrap_or_default();
+    anyhow::ensure!(
+        actual_sha256 == server_sha256,
+        "export '{export_id}' SHA-256 mismatch: expected {server_sha256}, got {actual_sha256}"
+    );
+    out_file.sync_all()?;
+    drop(out_file);
+    temp_guard.persist(&final_path)?;
+    Ok((server_file_name, state.offset, actual_sha256))
+}
+
+fn validate_export_file_name(name: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !name.is_empty()
+            && name.len() <= 255
+            && !matches!(name, "." | "..")
+            && !name.contains('/')
+            && !name.contains('\\')
+            && !name.contains('\0'),
+        "invalid export file_name returned by server"
+    );
+    Ok(())
+}
+
+fn resolve_export_output_path(
+    output: &Path,
+    server_file_name: &str,
+) -> anyhow::Result<(PathBuf, PathBuf)> {
+    if output.is_dir() || output.to_string_lossy().ends_with(['/', '\\']) {
+        let final_path = output.join(server_file_name);
+        anyhow::ensure!(
+            final_path.parent() == Some(output),
+            "export file path escaped output directory"
+        );
+        return Ok((final_path, output.to_path_buf()));
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok((output.to_path_buf(), parent))
 }
 
 fn decode_artifact_payload(chunk: &Value) -> anyhow::Result<Vec<u8>> {
@@ -1953,5 +2115,117 @@ mod tests {
         assert_eq!(args["query"], "timeout");
         assert_eq!(args["since_sequence"], 42);
         assert_eq!(args["limit"], MAX_SEARCH_LOG_LIMIT);
+    }
+
+    #[test]
+    fn pull_export_downloads_verified_chunks_and_rejects_sha256_mismatch() {
+        let payload: Vec<u8> = b"keeppeek-mp4-export-bytes-0123456789abcdef".repeat(20);
+        let payload_sha = digest_hex(&Sha256::digest(&payload));
+        let payload_srv = payload.clone();
+        let sha_srv = payload_sha.clone();
+        let (origin, server) = spawn_mock_http_server(2, move |_m, _p, _h, body| {
+            let rpc: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(rpc["params"]["name"], "read_export_chunk");
+            let args = &rpc["params"]["arguments"];
+            assert_eq!(args["export_id"], "exp-pull-1");
+            assert_eq!(args["artifact"], "media");
+            let offset = args["offset"].as_u64().unwrap() as usize;
+            let split = 500usize;
+            let end = if offset == 0 {
+                split.min(payload_srv.len())
+            } else {
+                payload_srv.len()
+            };
+            let slice = &payload_srv[offset..end];
+            let structured = json!({
+                "export_id": "exp-pull-1",
+                "camera_id": "cam-1",
+                "artifact": "media",
+                "file_name": "front-2026.mp4",
+                "sha256": sha_srv,
+                "total_bytes": payload_srv.len(),
+                "offset": offset,
+                "length": slice.len(),
+                "bytes_read": slice.len(),
+                "next_offset": end,
+                "eof": end >= payload_srv.len(),
+                "encoding": "base64",
+                "data": BASE64.encode(slice),
+            });
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": rpc["id"],
+                "result": {
+                    "content": [{ "type": "text", "text": structured.to_string() }],
+                    "structuredContent": structured,
+                    "isError": false,
+                }
+            });
+            (200, "application/json".to_owned(), reply.to_string())
+        });
+        let client = McpHttpClient::new(&origin, None, true).unwrap();
+        let out_dir =
+            std::env::temp_dir().join(format!("keeppeek-pull-export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let mut stdout = Vec::new();
+        execute_pull_export(
+            &client,
+            "exp-pull-1",
+            &out_dir,
+            ExportArtifactArg::Media,
+            &mut stdout,
+        )
+        .unwrap();
+        let downloaded = out_dir.join("front-2026.mp4");
+        assert_eq!(std::fs::read(&downloaded).unwrap(), payload);
+        let line = String::from_utf8(stdout).unwrap();
+        assert_eq!(
+            line.trim(),
+            format!("front-2026.mp4\t{}\t{payload_sha}", payload.len())
+        );
+        let _ = server.join();
+
+        let (bad_origin, bad_server) = spawn_mock_http_server(1, move |_m, _p, _h, body| {
+            let rpc: Value = serde_json::from_str(&body).unwrap();
+            let structured = json!({
+                "export_id": "exp-bad",
+                "camera_id": "cam-1",
+                "artifact": "media",
+                "file_name": "corrupt.mp4",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                "total_bytes": 4,
+                "offset": 0,
+                "length": 4,
+                "bytes_read": 4,
+                "next_offset": 4,
+                "eof": true,
+                "encoding": "base64",
+                "data": BASE64.encode(b"data"),
+            });
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": rpc["id"],
+                "result": {
+                    "content": [{ "type": "text", "text": structured.to_string() }],
+                    "structuredContent": structured,
+                    "isError": false,
+                }
+            });
+            (200, "application/json".to_owned(), reply.to_string())
+        });
+        let bad_client = McpHttpClient::new(&bad_origin, None, true).unwrap();
+        let bad_file = out_dir.join("should-not-exist.mp4");
+        let err = execute_pull_export(
+            &bad_client,
+            "exp-bad",
+            &bad_file,
+            ExportArtifactArg::Media,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("SHA-256 mismatch"));
+        assert!(!bad_file.exists());
+        let _ = bad_server.join();
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }
