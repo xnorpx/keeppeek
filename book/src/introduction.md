@@ -2,6 +2,8 @@
 
 KeepPeek records IP cameras locally as standard MP4 files. Watch multi-camera live walls, search events, and connect cameras to Home Assistant and Apple HomeKit without vendor clouds, subscriptions, or bundled AI models. KeepPeek runs natively on Linux, macOS, and Windows. Try it in 60 seconds with four built-in free public demo cameras before connecting your own hardware.
 
+Visit [keeppeek.app](https://keeppeek.app) or join the [KeepPeek Discord](https://discord.gg/sNxh3qJweK) for setup help, camera brands, MCP debugging, and development chat.
+
 > **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. See [Release readiness and known limitations](./release-readiness.md) before relying on a build.
 
 ## Product tour

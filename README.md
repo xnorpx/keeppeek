@@ -3,6 +3,33 @@
 </div>
 
 <div align="center">
+	<a href="https://github.com/xnorpx/keeppeek/actions/workflows/ci.yml">
+		<img
+			src="https://img.shields.io/github/actions/workflow/status/xnorpx/keeppeek/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI"
+			alt="CI status"
+		>
+	</a>
+	<a href="https://keeppeek.app">
+		<img
+			src="https://img.shields.io/badge/Website-keeppeek.app-B45309?style=for-the-badge"
+			alt="KeepPeek website"
+		>
+	</a>
+	<a href="https://xnorpx.github.io/keeppeek/">
+		<img
+			src="https://img.shields.io/badge/Docs-KeepPeek_Book-0F766E?style=for-the-badge&logo=mdbook&logoColor=white"
+			alt="The KeepPeek Book documentation"
+		>
+	</a>
+	<a href="https://discord.gg/sNxh3qJweK">
+		<img
+			src="https://img.shields.io/badge/Discord-Join_Server-5865F2?style=for-the-badge&logo=discord&logoColor=white"
+			alt="Join the KeepPeek Discord"
+		>
+	</a>
+</div>
+
+<div align="center">
 	<a href="https://xnorpx.github.io/keeppeek/">
 		<img
 			src="assets/readme_hero.jpg"
@@ -14,7 +41,7 @@
 	<sub><em>Note: The camera feed images shown inside this UI rendering are AI-generated.</em></sub>
 </div>
 
-**[▶ Watch the introduction video](https://xnorpx.github.io/keeppeek/)** · [More walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
+**[▶ Watch the introduction video](https://xnorpx.github.io/keeppeek/)** · [More walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html) · [Homepage](https://keeppeek.app) · [Join Discord](https://discord.gg/sNxh3qJweK)
 
 > **Status:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes
 > in minor releases.
@@ -33,6 +60,7 @@ MP4 files with zero video transcoding.
 
 ## Documentation & Resources
 
+- **[KeepPeek Homepage](https://keeppeek.app)** — Project overview and links.
 - **[The KeepPeek Book](https://xnorpx.github.io/keeppeek/)** — Installation (Linux, Docker, macOS,
   Windows), browser H.265 setup, 60-second public demo tryout, live wall, Keep timelines, Apple HomeKit (HAP),
   Home Assistant, MCP agent setup, external AI, and full configuration reference.
@@ -41,6 +69,8 @@ MP4 files with zero video transcoding.
 - **[Examples & Starter Configs](examples/README.md)** — Ready-to-run `config.toml` packs, Docker
   Compose, `systemd`, reverse proxies, integrations, and the reference Python AI detector.
 - **[Public API (`api/`)](api/README.md)** — MIT-licensed WebRTC, protobuf, and HTTP contracts.
+- **[Discord Community](https://discord.gg/sNxh3qJweK)** — Chat about setup, camera brands, MCP
+  camera debugging, integrations, and development.
 - **[Releases](https://github.com/xnorpx/keeppeek/releases)** — Prebuilt binaries and checksums.
 
 ## License

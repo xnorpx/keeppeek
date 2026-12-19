@@ -1,6 +1,6 @@
 # Contributing
 
-Follow these scope rules, repository policies (`AGENTS.md`), local validation scripts (`scripts/fix.*`, `scripts/check-fast.*`, `scripts/check.*`), AI-contribution standards, and pull-request steps for every contribution. Read [Users and design choices](./users-and-design-choices.md) before proposing scope changes. File defects through [Reporting bugs](./reporting-bugs.md), and use [GitHub Discussions](https://github.com/xnorpx/keeppeek/discussions) for questions or feature proposals.
+Follow these scope rules, repository policies (`AGENTS.md`), local validation scripts (`scripts/fix.*`, `scripts/check-fast.*`, `scripts/check.*`), AI-contribution standards, and pull-request steps for every contribution. Read [Users and design choices](./users-and-design-choices.md) before proposing scope changes. File defects through [Reporting bugs](./reporting-bugs.md), and use [GitHub Discussions](https://github.com/xnorpx/keeppeek/discussions) for questions or feature proposals. Join the [KeepPeek Discord](https://discord.gg/sNxh3qJweK) for community and development chat.
 
 ## Scope boundaries and high-fit work
 

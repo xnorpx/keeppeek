@@ -6,3 +6,6 @@ contact_links:
   - name: Ask a support or usage question
     url: https://github.com/xnorpx/keeppeek/discussions/new?category=q-a
     about: Get help with setup, camera configuration, troubleshooting, and using KeepPeek.
+  - name: Join the KeepPeek Discord
+    url: https://discord.gg/sNxh3qJweK
+    about: Chat about setup, camera brands, MCP camera debugging, integrations, and development.

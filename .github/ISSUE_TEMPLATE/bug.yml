@@ -9,7 +9,7 @@ body:
       value: |
         ## GitHub Issues are for reproducible KeepPeek defects
 
-        Use [Q&A](https://github.com/xnorpx/keeppeek/discussions/categories/q-a) for setup help, troubleshooting, and usage questions. Use [Suggestions](https://github.com/xnorpx/keeppeek/discussions/categories/suggestions) for feature proposals.
+        Use [Q&A](https://github.com/xnorpx/keeppeek/discussions/categories/q-a) or the [KeepPeek Discord](https://discord.gg/sNxh3qJweK) for setup help, troubleshooting, and usage questions. Use [Suggestions](https://github.com/xnorpx/keeppeek/discussions/categories/suggestions) for feature proposals.
 
         Before filing, inspect KeepPeek Health, camera diagnosis, server logs, and the browser console where relevant. Reports that are support requests, feature proposals, duplicates, or missing the required reproduction and environment details may be closed.
 
