@@ -201,7 +201,7 @@ Default `local_networks`: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168
 
 **Type:** `UpdatesConfig` (`deny_unknown_fields`) | **Section:** `[updates]` | **Ownership:** Operator (Administrator UI/API or file) | **Apply:** Live (UI/API) / Supervisor poll | **Source:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs)
 
-Administrators can edit `[updates]` live from **Settings → System & updates**. KeepPeek saves the change to `config.toml` and reloads supervisor policy live. Ordinary server settings saves and `POST /config/apply` restores preserve `[updates]`.
+Administrators can edit `[updates]` live from **Settings → System & updates**. KeepPeek saves the change to `config.toml` and reloads supervisor policy live. Ordinary server settings saves and `POST /config/apply` restores preserve `[updates]`. See [Automatic updates and security](./automatic-updates-and-security.md) for verification controls and trade-offs.
 
 | Field     | Type                      | Default    | Limits and notes                                                                                                                                                                                                                                          |
 | --------- | ------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
