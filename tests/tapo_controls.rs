@@ -1013,6 +1013,7 @@ impl WebRtcPeer {
                 sdp_type: "offer".to_owned(),
                 sdp: offer.to_sdp_string(),
             },
+            include_previews: false,
         };
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder

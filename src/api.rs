@@ -169,12 +169,25 @@ pub struct SanitizedConfig {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateRequest {
     pub offer: SdpOffer,
+    #[serde(default)]
+    pub include_previews: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CreateCameraPreview {
+    pub source_id: String,
+    pub codec: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captured_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreateResponse {
     pub session_id: String,
     pub answer: SdpAnswer,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<CreateCameraPreview>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

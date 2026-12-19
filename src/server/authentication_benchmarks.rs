@@ -430,6 +430,7 @@ fn create_body() -> Vec<u8> {
             sdp_type: "offer".into(),
             sdp: crate::webrtc::test_api_offer().to_sdp_string(),
         },
+        include_previews: false,
     })
     .unwrap();
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());

@@ -199,6 +199,24 @@ impl CameraSnapshotCache {
             .remove(camera_id);
     }
 
+    /// Returns a warm cached JPEG snapshot without waking cameras or performing network I/O.
+    pub(super) fn peek_cached(
+        &self,
+        camera_id: &str,
+        now: Instant,
+        max_age: Duration,
+    ) -> Option<(Vec<u8>, i64)> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = entries.get(camera_id)?;
+        if now.saturating_duration_since(entry.captured_at) >= max_age {
+            return None;
+        }
+        Some((entry.payload.clone(), entry.captured_at_ms))
+    }
+
     fn remove_in_flight(&self, camera_id: &str) {
         self.in_flight
             .lock()
