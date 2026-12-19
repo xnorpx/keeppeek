@@ -111,8 +111,8 @@ New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
   -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
 
 # Optional: if accessing the KeepPeek Web UI from another device on the LAN (not only 127.0.0.1),
-# add Program: Any rules for TCP 8081 (HTTP) and inbound UDP (ephemeral ports bound by WebRTC
-# sessions in src/webrtc.rs) scoped to your viewing LAN CIDR(s):
+# add Program: Any rules for TCP 8081 (HTTP) and inbound UDP (ephemeral ports bound by live
+# WebRTC sessions) scoped to your viewing LAN CIDR(s):
 # New-NetFirewallRule -DisplayName "KeepPeek Web UI (TCP)" `
 #   -Direction Inbound -Protocol TCP -LocalPort 8081 `
 #   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
@@ -138,7 +138,7 @@ New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push & BCUDP)" `
   -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
 ```
 
-> **Port-scoped TCP rules:** Even with port-scoped TCP rules (`2121`, `2122–2150`, `2525`, `8081`), delete any auto-created `Inbound` `Block` rules on `keeppeek.exe`. Allow inbound UDP from your camera subnet when `transport = "udp"` (BCUDP) is active because BCUDP replies use OS-assigned ephemeral UDP ports. Also allow inbound UDP from your viewing LAN CIDR(s) because live WebRTC sessions (`src/webrtc.rs`) bind ephemeral UDP ports across devices and subnets.
+> **Port-scoped TCP rules:** Even with port-scoped TCP rules (`2121`, `2122–2150`, `2525`, `8081`), delete any auto-created `Inbound` `Block` rules on `keeppeek.exe`. Allow inbound UDP from your camera subnet when `transport = "udp"` (BCUDP) is active for ephemeral reply ports. Also allow inbound UDP from your viewing LAN CIDR(s) because live WebRTC sessions bind ephemeral UDP ports.
 
 ### Linux (`ufw`, `firewalld`, and Docker)
 
