@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -292,9 +292,14 @@ New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
   -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
 
 # Optional: if accessing the KeepPeek Web UI from another device on the LAN (not only 127.0.0.1),
-# add one Program: Any TCP rule for your configured HTTP port (default 8081) scoped to your LAN CIDR:
+# add Program: Any rules for TCP 8081 (HTTP) and inbound UDP (ephemeral ports bound by live
+# WebRTC sessions) scoped to your viewing LAN CIDR(s):
 # New-NetFirewallRule -DisplayName "KeepPeek Web UI (TCP)" `
 #   -Direction Inbound -Protocol TCP -LocalPort 8081 `
+#   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
+#
+# New-NetFirewallRule -DisplayName "KeepPeek WebRTC Media (UDP)" `
+#   -Direction Inbound -Protocol UDP `
 #   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
 </code></pre>
 <h4 id="fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false"><a class="header" href="#fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false">Fallback: single-executable rule (if you cannot use <code>Private</code> + <code>NotifyOnListen False</code>)</a></h4>
@@ -310,7 +315,7 @@ New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push &amp; BCUDP)" `
   -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
 </code></pre>
 <blockquote>
-<p><strong>Port-scoped TCP rules:</strong> Even with port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>), delete any auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code>. You must also allow inbound UDP from your camera subnet whenever <code>transport = "udp"</code> (BCUDP) is active, because BCUDP replies use OS-assigned ephemeral UDP ports.</p>
+<p><strong>Port-scoped TCP rules:</strong> Even with port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>, <code>8081</code>), delete any auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code>. Allow inbound UDP from your camera subnet when <code>transport = "udp"</code> (BCUDP) is active for ephemeral reply ports. Also allow inbound UDP from your viewing LAN CIDR(s) because live WebRTC sessions bind ephemeral UDP ports.</p>
 </blockquote>
 <h3 id="linux-ufw-firewalld-and-docker"><a class="header" href="#linux-ufw-firewalld-and-docker">Linux (<code>ufw</code>, <code>firewalld</code>, and Docker)</a></h3>
 <p>Linux host firewalls filter by port and connection tracking rather than binary path, so <code>keeppeek-supervisor</code> updates keep your rules intact. Two battery-camera caveats apply:</p>
@@ -453,6 +458,7 @@ smtp_wake_record_secs = 0
 </ul>
 </li>
 </ul>
+<p>After moving KeepPeek to a new host IP, check <strong>FTP Server</strong> and <strong>SMTP Server</strong> in the Reolink app. Update both target addresses to the new KeepPeek LAN IP.</p>
 <h2 id="notes-on-waking-sleeping-cameras"><a class="header" href="#notes-on-waking-sleeping-cameras">Notes on waking sleeping cameras</a></h2>
 <ul>
 <li>If live view fails right after sleep because your router or Wi-Fi AP stops forwarding <code>192.168.x.x:2015</code> BCUDP packets, configure local Reolink P2P wake DNS redirection under <a href="./configuration-reference.html#battery-wake"><code>[battery_wake]</code></a>.</li>

@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -249,7 +249,7 @@
 </tbody>
 </table>
 </div>
-<p>Applying a configuration ZIP to an existing named metadata volume keeps its <code>guest-review/grants.db</code> grants, revocations, and counters. A replacement host with an empty guest store needs new links. Back up <code>homekit.db</code> with <code>config.toml</code> if existing Apple Home pairings must survive a host rebuild. For offline catalog and media backups, see <a href="./recording-archive-recovery.html">Recording archive recovery</a>. For version changes, see <a href="./upgrades-and-migrations.html">Upgrades and migrations</a>.</p>
+<p>Applying a configuration ZIP to an existing named metadata volume keeps its <code>guest-review/grants.db</code> grants, revocations, and counters. A replacement host with an empty guest store needs new links. Back up <code>homekit.db</code> with <code>config.toml</code> if existing Apple Home pairings must survive a host rebuild. For offline catalog and media backups, see <a href="./recording-archive-recovery.html">Recording archive recovery</a>. For version changes, see <a href="./upgrades-and-migrations.html">Upgrades and migrations</a>. To copy <code>config.toml</code> and <code>secrets.toml</code> manually to another host, see <a href="./upgrades-and-migrations.html#copy-configtoml-and-secretstoml-to-a-replacement-host">Copy <code>config.toml</code> and <code>secrets.toml</code> to a replacement host</a>.</p>
 <h2 id="safe-activation"><a class="header" href="#safe-activation">Safe activation</a></h2>
 <ol>
 <li><strong>Pre-stage verification:</strong> <code>POST /config/apply</code> enforces format-3 structure, manifest checksums, and an exact two-member layout (≤16 MiB per TOML, ≤1 GiB compressed or expanded). It also verifies merged configuration and secrets, target file permissions, free disk space, and remote lockout-guard authorization when applicable.</li>

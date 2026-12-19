@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -312,6 +312,13 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </div>
 <p><strong>Migration boundaries:</strong> Existing <code>config.toml</code> sections stay authoritative. Legacy files never merge into them, and recreating retired files has no effect.</p>
 <p>KeepPeek has <strong>no general-purpose downgrade command</strong>. Older binaries reject <code>identity_schema = 1</code> fail-closed and may fail to open a migrated catalog. Keep pre-upgrade config, catalog, and media together whenever you may need rollback. See <a href="./configuration-reference.html">Configuration reference</a> and <a href="./backup-and-restore.html#what-survives-a-restart">What survives a restart</a>.</p>
+<h2 id="copy-configtoml-and-secretstoml-to-a-replacement-host"><a class="header" href="#copy-configtoml-and-secretstoml-to-a-replacement-host">Copy <code>config.toml</code> and <code>secrets.toml</code> to a replacement host</a></h2>
+<p>When copying <code>config.toml</code> and <code>secrets.toml</code> manually to a replacement host with different drives, adjust storage settings before startup:</p>
+<ul>
+<li><strong>Delete old storage bindings:</strong> Delete <code>[storage.metadata]</code>, <code>[storage.metadata_pending]</code>, <code>[storage.named_volumes]</code> (<code>[[storage.named_volumes.volumes]]</code> and <code>[[storage.named_volumes.placement]]</code>), <code>recording_catalog_path</code>, <code>medium_term_path</code>, and <code>long_term_path</code>. Startup then creates local storage bindings instead of exiting with code <code>1</code>.</li>
+<li><strong>Write UTF-8 without a BOM on Windows:</strong> PowerShell 5.1 <code>Out-File</code> defaults to UTF-16, which fails UTF-8 decoding. <code>Set-Content -Encoding utf8</code> adds a UTF-8 BOM that external TOML tools may reject. Write plain UTF-8 without a BOM (for example with <code>[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))</code>).</li>
+<li><strong>Size <code>long_term_max_gb</code> for the target disk:</strong> Inspect <code>long_term_max_gb</code> under <code>[storage]</code>. Lower it when the replacement host has a smaller disk.</li>
+</ul>
 <h2 id="move-storage-deliberately"><a class="header" href="#move-storage-deliberately">Move storage deliberately</a></h2>
 <p>Use <strong>Settings → Storage &amp; retention → Named storage volumes</strong> to relocate media or metadata without manual SQL edits.</p>
 <h3 id="1-add-a-destination-volume"><a class="header" href="#1-add-a-destination-volume">1. Add a destination volume</a></h3>

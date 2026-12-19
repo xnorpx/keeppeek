@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -462,7 +462,8 @@ sudo chown 65532:65532 keeppeek-data
 <pre><code class="language-powershell">sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 </code></pre>
-<p><code>KeepPeekService</code> reads configuration from its service account profile, which may differ from your interactive <code>%APPDATA%</code>. Verify the service identity and active data paths before migrating between standalone and service runs. See <a href="#windows-1">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
+<p><code>KeepPeekService</code> runs under <code>LocalSystem</code> by default and reads configuration from <code>C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\</code>. That path differs from your interactive <code>%APPDATA%\keeppeek\</code>. Verify the service identity and active data paths before migrating between standalone and service runs.</p>
+<p>To open KeepPeek from another LAN device, browse to <code>http://&lt;LAN-IP&gt;:8081</code> or <code>http://&lt;hostname&gt;.local:8081</code> (when your LAN resolves OS mDNS). Other custom hostnames require <code>[direct_card].allowed_origins</code>. First configure <a href="#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>. Set the LAN interface to the <code>Private</code> profile with <code>NotifyOnListen False</code>. Add <code>Program: Any</code> inbound TCP <code>8081</code> and UDP rules for LAN WebRTC media and supervised upgrades. See <a href="#windows-1">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
 <h2 id="foreground-terminal-dashboard-tui"><a class="header" href="#foreground-terminal-dashboard-tui">Foreground terminal dashboard (TUI)</a></h2>
 <p>Running <code>keeppeek</code> in an interactive terminal opens a read-only live health dashboard by default (<code>--tui auto</code>). It polls server health every <code>2 s</code> and shows process CPU, memory, active viewers, storage pressure, warnings, and per-stream status.</p>
 <ul>
@@ -1303,9 +1304,14 @@ New-NetFirewallRule -DisplayName "KeepPeek Argus BCUDP (UDP)" `
   -RemoteAddress 192.168.6.0/24 -Profile Private -Action Allow -Enabled True
 
 # Optional: if accessing the KeepPeek Web UI from another device on the LAN (not only 127.0.0.1),
-# add one Program: Any TCP rule for your configured HTTP port (default 8081) scoped to your LAN CIDR:
+# add Program: Any rules for TCP 8081 (HTTP) and inbound UDP (ephemeral ports bound by live
+# WebRTC sessions) scoped to your viewing LAN CIDR(s):
 # New-NetFirewallRule -DisplayName "KeepPeek Web UI (TCP)" `
 #   -Direction Inbound -Protocol TCP -LocalPort 8081 `
+#   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
+#
+# New-NetFirewallRule -DisplayName "KeepPeek WebRTC Media (UDP)" `
+#   -Direction Inbound -Protocol UDP `
 #   -RemoteAddress 192.168.137.0/24 -Profile Private -Action Allow -Enabled True
 </code></pre>
 <h4 id="fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false"><a class="header" href="#fallback-single-executable-rule-if-you-cannot-use-private--notifyonlisten-false">Fallback: single-executable rule (if you cannot use <code>Private</code> + <code>NotifyOnListen False</code>)</a></h4>
@@ -1321,7 +1327,7 @@ New-NetFirewallRule -DisplayName "KeepPeek Inbound (Battery Push &amp; BCUDP)" `
   -Direction Inbound -Program $exe -Action Allow -Profile Any -Enabled True
 </code></pre>
 <blockquote>
-<p><strong>Port-scoped TCP rules:</strong> Even with port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>), delete any auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code>. You must also allow inbound UDP from your camera subnet whenever <code>transport = "udp"</code> (BCUDP) is active, because BCUDP replies use OS-assigned ephemeral UDP ports.</p>
+<p><strong>Port-scoped TCP rules:</strong> Even with port-scoped TCP rules (<code>2121</code>, <code>2122–2150</code>, <code>2525</code>, <code>8081</code>), delete any auto-created <code>Inbound</code> <code>Block</code> rules on <code>keeppeek.exe</code>. Allow inbound UDP from your camera subnet when <code>transport = "udp"</code> (BCUDP) is active for ephemeral reply ports. Also allow inbound UDP from your viewing LAN CIDR(s) because live WebRTC sessions bind ephemeral UDP ports.</p>
 </blockquote>
 <h3 id="linux-ufw-firewalld-and-docker"><a class="header" href="#linux-ufw-firewalld-and-docker">Linux (<code>ufw</code>, <code>firewalld</code>, and Docker)</a></h3>
 <p>Linux host firewalls filter by port and connection tracking rather than binary path, so <code>keeppeek-supervisor</code> updates keep your rules intact. Two battery-camera caveats apply:</p>
@@ -1464,6 +1470,7 @@ smtp_wake_record_secs = 0
 </ul>
 </li>
 </ul>
+<p>After moving KeepPeek to a new host IP, check <strong>FTP Server</strong> and <strong>SMTP Server</strong> in the Reolink app. Update both target addresses to the new KeepPeek LAN IP.</p>
 <h2 id="notes-on-waking-sleeping-cameras"><a class="header" href="#notes-on-waking-sleeping-cameras">Notes on waking sleeping cameras</a></h2>
 <ul>
 <li>If live view fails right after sleep because your router or Wi-Fi AP stops forwarding <code>192.168.x.x:2015</code> BCUDP packets, configure local Reolink P2P wake DNS redirection under <a href="#battery-wake"><code>[battery_wake]</code></a>.</li>
@@ -1769,8 +1776,15 @@ smtp_wake_record_secs = 0
 </div>
 <p><strong>Stream admission and manual limit:</strong> KeepPeek applies no automatic browser decoder cap. By default, every visible dashboard tile streams up to the <code>64</code>-tile layout maximum. <strong>Wall display settings</strong> displays requested streams, the active limit, active streams, and any over-limit count before you enable <strong>Continuous</strong>. Set a manual <strong>Stream limit</strong> (<code>1</code>–<code>64</code>) if a viewing device cannot decode every tile smoothly. Leave the field blank to return to Unlimited. KeepPeek never requests a codec that the browser cannot decode.</p>
 <ul>
-<li><strong>Admission pacing:</strong> Admits up to <code>3</code> cameras per batch with a <code>40 ms</code> delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.</li>
-<li><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays <strong>Server did not admit this stream</strong> while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</li>
+<li>
+<p><strong>Upgraded dashboards:</strong> Dashboards saved before Unlimited became the default keep their saved <code>stream_limit</code> (for example <code>12</code>). Clear <strong>Stream limit</strong> to blank (<code>Unlimited</code>) in <strong>Wall display settings</strong> and save the dashboard.</p>
+</li>
+<li>
+<p><strong>Admission pacing:</strong> Admits up to <code>3</code> cameras per batch with a <code>40 ms</code> delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.</p>
+</li>
+<li>
+<p><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays <strong>Server did not admit this stream</strong> while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</p>
+</li>
 </ul>
 <h2 id="viewer-stream-switching-and-live-video-quality"><a class="header" href="#viewer-stream-switching-and-live-video-quality">Viewer stream switching and live video quality</a></h2>
 <p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. For <strong>H.265 (HEVC)</strong> cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS). See <a href="#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for enabling H.265 in Chrome on <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">Windows</a> and <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Linux</a>. If a requested stream uses an unsupported codec or fails to start, Viewer falls back to a compatible stream and displays an explicit notice.</p>
@@ -4779,7 +4793,7 @@ maximum_attempts = 3
 </tbody>
 </table>
 </div>
-<p>Applying a configuration ZIP to an existing named metadata volume keeps its <code>guest-review/grants.db</code> grants, revocations, and counters. A replacement host with an empty guest store needs new links. Back up <code>homekit.db</code> with <code>config.toml</code> if existing Apple Home pairings must survive a host rebuild. For offline catalog and media backups, see <a href="#recording-archive-recovery">Recording archive recovery</a>. For version changes, see <a href="#upgrades-and-migrations">Upgrades and migrations</a>.</p>
+<p>Applying a configuration ZIP to an existing named metadata volume keeps its <code>guest-review/grants.db</code> grants, revocations, and counters. A replacement host with an empty guest store needs new links. Back up <code>homekit.db</code> with <code>config.toml</code> if existing Apple Home pairings must survive a host rebuild. For offline catalog and media backups, see <a href="#recording-archive-recovery">Recording archive recovery</a>. For version changes, see <a href="#upgrades-and-migrations">Upgrades and migrations</a>. To copy <code>config.toml</code> and <code>secrets.toml</code> manually to another host, see <a href="#copy-configtoml-and-secretstoml-to-a-replacement-host">Copy <code>config.toml</code> and <code>secrets.toml</code> to a replacement host</a>.</p>
 <h2 id="safe-activation"><a class="header" href="#safe-activation">Safe activation</a></h2>
 <ol>
 <li><strong>Pre-stage verification:</strong> <code>POST /config/apply</code> enforces format-3 structure, manifest checksums, and an exact two-member layout (≤16 MiB per TOML, ≤1 GiB compressed or expanded). It also verifies merged configuration and secrets, target file permissions, free disk space, and remote lockout-guard authorization when applicable.</li>
@@ -5044,6 +5058,13 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </div>
 <p><strong>Migration boundaries:</strong> Existing <code>config.toml</code> sections stay authoritative. Legacy files never merge into them, and recreating retired files has no effect.</p>
 <p>KeepPeek has <strong>no general-purpose downgrade command</strong>. Older binaries reject <code>identity_schema = 1</code> fail-closed and may fail to open a migrated catalog. Keep pre-upgrade config, catalog, and media together whenever you may need rollback. See <a href="#configuration-reference">Configuration reference</a> and <a href="#what-survives-a-restart">What survives a restart</a>.</p>
+<h2 id="copy-configtoml-and-secretstoml-to-a-replacement-host"><a class="header" href="#copy-configtoml-and-secretstoml-to-a-replacement-host">Copy <code>config.toml</code> and <code>secrets.toml</code> to a replacement host</a></h2>
+<p>When copying <code>config.toml</code> and <code>secrets.toml</code> manually to a replacement host with different drives, adjust storage settings before startup:</p>
+<ul>
+<li><strong>Delete old storage bindings:</strong> Delete <code>[storage.metadata]</code>, <code>[storage.metadata_pending]</code>, <code>[storage.named_volumes]</code> (<code>[[storage.named_volumes.volumes]]</code> and <code>[[storage.named_volumes.placement]]</code>), <code>recording_catalog_path</code>, <code>medium_term_path</code>, and <code>long_term_path</code>. Startup then creates local storage bindings instead of exiting with code <code>1</code>.</li>
+<li><strong>Write UTF-8 without a BOM on Windows:</strong> PowerShell 5.1 <code>Out-File</code> defaults to UTF-16, which fails UTF-8 decoding. <code>Set-Content -Encoding utf8</code> adds a UTF-8 BOM that external TOML tools may reject. Write plain UTF-8 without a BOM (for example with <code>[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))</code>).</li>
+<li><strong>Size <code>long_term_max_gb</code> for the target disk:</strong> Inspect <code>long_term_max_gb</code> under <code>[storage]</code>. Lower it when the replacement host has a smaller disk.</li>
+</ul>
 <h2 id="move-storage-deliberately"><a class="header" href="#move-storage-deliberately">Move storage deliberately</a></h2>
 <p>Use <strong>Settings → Storage &amp; retention → Named storage volumes</strong> to relocate media or metadata without manual SQL edits.</p>
 <h3 id="1-add-a-destination-volume"><a class="header" href="#1-add-a-destination-volume">1. Add a destination volume</a></h3>

@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -287,8 +287,15 @@
 </div>
 <p><strong>Stream admission and manual limit:</strong> KeepPeek applies no automatic browser decoder cap. By default, every visible dashboard tile streams up to the <code>64</code>-tile layout maximum. <strong>Wall display settings</strong> displays requested streams, the active limit, active streams, and any over-limit count before you enable <strong>Continuous</strong>. Set a manual <strong>Stream limit</strong> (<code>1</code>–<code>64</code>) if a viewing device cannot decode every tile smoothly. Leave the field blank to return to Unlimited. KeepPeek never requests a codec that the browser cannot decode.</p>
 <ul>
-<li><strong>Admission pacing:</strong> Admits up to <code>3</code> cameras per batch with a <code>40 ms</code> delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.</li>
-<li><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays <strong>Server did not admit this stream</strong> while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</li>
+<li>
+<p><strong>Upgraded dashboards:</strong> Dashboards saved before Unlimited became the default keep their saved <code>stream_limit</code> (for example <code>12</code>). Clear <strong>Stream limit</strong> to blank (<code>Unlimited</code>) in <strong>Wall display settings</strong> and save the dashboard.</p>
+</li>
+<li>
+<p><strong>Admission pacing:</strong> Admits up to <code>3</code> cameras per batch with a <code>40 ms</code> delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.</p>
+</li>
+<li>
+<p><strong>Server authorization and eviction errors:</strong> The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays <strong>Server did not admit this stream</strong> while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower <strong>Stream limit</strong>, inspect diagnostics, and retry.</p>
+</li>
 </ul>
 <h2 id="viewer-stream-switching-and-live-video-quality"><a class="header" href="#viewer-stream-switching-and-live-video-quality">Viewer stream switching and live video quality</a></h2>
 <p>In <code>/viewer</code>, select <strong>Auto</strong>, <strong>High</strong>, <strong>Low</strong>, <strong>Main</strong>, or <strong>Sub</strong> for the focused camera. For <strong>H.265 (HEVC)</strong> cameras, use <strong>Google Chrome</strong> with H.265 hardware decoding enabled (automatic on macOS). See <a href="./get-started.html#browser-requirements-and-h265-hevc-playback">Browser requirements and H.265 (HEVC) playback</a> for enabling H.265 in Chrome on <a href="https://apps.microsoft.com/detail/9nmzlz57r3t7">Windows</a> and <a href="https://wiki.archlinux.org/title/Chromium#Hardware_video_acceleration">Linux</a>. If a requested stream uses an unsupported codec or fails to start, Viewer falls back to a compatible stream and displays an explicit notice.</p>

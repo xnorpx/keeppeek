@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-57623a48.js";
+            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-41edea56.js"></script>
@@ -260,7 +260,8 @@ sudo chown 65532:65532 keeppeek-data
 <pre><code class="language-powershell">sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 </code></pre>
-<p><code>KeepPeekService</code> reads configuration from its service account profile, which may differ from your interactive <code>%APPDATA%</code>. Verify the service identity and active data paths before migrating between standalone and service runs. See <a href="./upgrades-and-migrations.html#windows">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
+<p><code>KeepPeekService</code> runs under <code>LocalSystem</code> by default and reads configuration from <code>C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\</code>. That path differs from your interactive <code>%APPDATA%\keeppeek\</code>. Verify the service identity and active data paths before migrating between standalone and service runs.</p>
+<p>To open KeepPeek from another LAN device, browse to <code>http://&lt;LAN-IP&gt;:8081</code> or <code>http://&lt;hostname&gt;.local:8081</code> (when your LAN resolves OS mDNS). Other custom hostnames require <code>[direct_card].allowed_origins</code>. First configure <a href="./battery-cameras-and-push-ingest.html#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>. Set the LAN interface to the <code>Private</code> profile with <code>NotifyOnListen False</code>. Add <code>Program: Any</code> inbound TCP <code>8081</code> and UDP rules for LAN WebRTC media and supervised upgrades. See <a href="./upgrades-and-migrations.html#windows">Upgrades and migrations</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md">Windows service guide</a> for lifecycle and logging details.</p>
 <h2 id="foreground-terminal-dashboard-tui"><a class="header" href="#foreground-terminal-dashboard-tui">Foreground terminal dashboard (TUI)</a></h2>
 <p>Running <code>keeppeek</code> in an interactive terminal opens a read-only live health dashboard by default (<code>--tui auto</code>). It polls server health every <code>2 s</code> and shows process CPU, memory, active viewers, storage pressure, warnings, and per-stream status.</p>
 <ul>
