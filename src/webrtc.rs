@@ -13,7 +13,7 @@ use crate::{
 use bytes::Bytes;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError, bounded};
 use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
-use polling::{Event as PollEvent, Events, Poller};
+use polling::{Event as PollEvent, Events, PollMode, Poller};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -46,7 +46,8 @@ use str0m::{
 mod background;
 mod bandwidth;
 mod camera_updates;
-pub(crate) mod dependency_descriptor;
+#[doc(hidden)]
+pub mod dependency_descriptor;
 mod live_timing;
 mod session_registry;
 mod subscriptions;
@@ -592,6 +593,8 @@ fn test_media_frame_data(data: MediaFrameData) -> plurality::Arc<MediaFrameData>
 struct MediaFrameData {
     permit: Option<MediaPermit>,
     avcc: Bytes,
+    rtp_packets: OnceLock<Vec<Arc<[u8]>>>,
+    #[cfg(test)]
     annexb: OnceLock<Arc<[u8]>>,
     h264_profile_level_id: OnceLock<Option<u32>>,
 }
@@ -601,11 +604,24 @@ impl MediaFrameData {
         Self {
             avcc,
             permit: None,
+            rtp_packets: OnceLock::new(),
+            #[cfg(test)]
             annexb: OnceLock::new(),
             h264_profile_level_id: OnceLock::new(),
         }
     }
 
+    fn rtp_packets(&self, codec: VideoCodec) -> &[Arc<[u8]>] {
+        self.rtp_packets.get_or_init(|| {
+            dependency_descriptor::packetize_avcc(
+                codec,
+                &self.avcc,
+                dependency_descriptor::MAX_RTP_VIDEO_PAYLOAD_BYTES,
+            )
+        })
+    }
+
+    #[cfg(test)]
     fn init_annexb(&self) -> &Arc<[u8]> {
         self.annexb.get_or_init(|| {
             let mut scratch = crate::buffer_pool::take(self.avcc.len());
@@ -617,10 +633,6 @@ impl MediaFrameData {
     #[cfg(test)]
     fn annexb(&self) -> &[u8] {
         self.init_annexb().as_ref()
-    }
-
-    fn annexb_arc(&self) -> Arc<[u8]> {
-        Arc::clone(self.init_annexb())
     }
 
     fn h264_profile_level_id(&self) -> Option<u32> {
@@ -1218,15 +1230,12 @@ struct QueuedDataMessage {
     payload: GuardedMedia<crate::buffer_pool::PooledVec>,
 }
 
+const CONTROL_ENVELOPE_NOTIFICATION_TAG: u32 = 3;
+
 pub(crate) fn control_notification_encoded_len(
     notification: &crate::api::proto::Notification,
 ) -> usize {
-    ControlEnvelope {
-        message: Some(control_envelope::Message::Notification(
-            notification.clone(),
-        )),
-    }
-    .encoded_len()
+    prost::encoding::message::encoded_len(CONTROL_ENVELOPE_NOTIFICATION_TAG, notification)
 }
 
 impl ApiMediaRuntime {
@@ -1605,12 +1614,16 @@ impl ApiMediaRuntime {
         let mut payload = crate::buffer_pool::take(256);
         while let Some(notification) = self.control_notifications.pop_front() {
             payload.clear();
-            ControlEnvelope {
-                message: Some(control_envelope::Message::Notification(
-                    notification.value.clone(),
-                )),
-            }
-            .encode(&mut *payload)?;
+            let encoded_len = prost::encoding::message::encoded_len(
+                CONTROL_ENVELOPE_NOTIFICATION_TAG,
+                &notification.value,
+            );
+            payload.reserve(encoded_len);
+            prost::encoding::message::encode(
+                CONTROL_ENVELOPE_NOTIFICATION_TAG,
+                &notification.value,
+                &mut payload,
+            );
             let wrote = notification.deliver(|_| write(&payload)).transpose()?;
             if wrote == Some(true) {
                 self.permits.remember(notification.permit.as_ref())?;
@@ -1770,7 +1783,7 @@ const fn stream_as_u8(stream: StreamKind) -> u8 {
 }
 
 impl SessionSender {
-    fn try_send(
+    fn try_send_without_notify(
         &self,
         sequence: u64,
         source: Source,
@@ -1810,6 +1823,17 @@ impl SessionSender {
             }
             Err(TrySendError::Disconnected(_)) => {}
         }
+        result
+    }
+
+    #[cfg(test)]
+    fn try_send(
+        &self,
+        sequence: u64,
+        source: Source,
+        frame: MediaFrame,
+    ) -> Result<(), TrySendError<SessionCommand>> {
+        let result = self.try_send_without_notify(sequence, source, frame);
         if !matches!(result, Err(TrySendError::Disconnected(_)))
             && let Err(error) = self.poller.notify()
         {
@@ -1975,6 +1999,41 @@ impl Drop for AudioSubscription {
     }
 }
 
+struct SourceBitrateAtomic {
+    /// `u64::MAX` means no estimate observed yet.
+    estimate_bps: AtomicU64,
+    max_frame_bytes: AtomicUsize,
+}
+
+impl Default for SourceBitrateAtomic {
+    fn default() -> Self {
+        Self {
+            estimate_bps: AtomicU64::new(u64::MAX),
+            max_frame_bytes: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl SourceBitrateAtomic {
+    fn estimate_bps(&self) -> Option<u64> {
+        let raw = self.estimate_bps.load(Ordering::Relaxed);
+        (raw != u64::MAX).then_some(raw)
+    }
+
+    fn set_estimate_bps(&self, estimate_bps: Option<u64>) {
+        let raw = estimate_bps.map_or(u64::MAX, |bps| bps.min(u64::MAX - 1));
+        self.estimate_bps.store(raw, Ordering::Relaxed);
+    }
+
+    fn max_frame_bytes(&self) -> usize {
+        self.max_frame_bytes.load(Ordering::Relaxed)
+    }
+
+    fn set_max_frame_bytes(&self, bytes: usize) {
+        self.max_frame_bytes.store(bytes, Ordering::Relaxed);
+    }
+}
+
 struct SourceState {
     subscribers: Vec<SessionSender>,
     raw_subscribers: Vec<RawVideoSubscriber>,
@@ -2003,8 +2062,7 @@ impl Default for SourceState {
 struct SourceBitrate {
     window_started: Instant,
     window_bytes: u64,
-    estimate_bps: Option<u64>,
-    max_frame_bytes: usize,
+    shared: Arc<SourceBitrateAtomic>,
 }
 
 impl SourceBitrate {
@@ -2012,22 +2070,53 @@ impl SourceBitrate {
         Self {
             window_started: Instant::now(),
             window_bytes: 0,
-            estimate_bps: None,
-            max_frame_bytes: 0,
+            shared: Arc::new(SourceBitrateAtomic::default()),
         }
+    }
+
+    fn shared(&self) -> Arc<SourceBitrateAtomic> {
+        Arc::clone(&self.shared)
+    }
+
+    fn reset(&mut self) {
+        self.window_started = Instant::now();
+        self.window_bytes = 0;
+        self.shared.set_estimate_bps(None);
+        self.shared.set_max_frame_bytes(0);
+    }
+
+    fn estimate_bps(&self) -> Option<u64> {
+        self.shared.estimate_bps()
+    }
+
+    fn max_frame_bytes(&self) -> usize {
+        self.shared.max_frame_bytes()
+    }
+
+    #[cfg(test)]
+    fn set_estimate_bps(&self, estimate_bps: Option<u64>) {
+        self.shared.set_estimate_bps(estimate_bps);
+    }
+
+    #[cfg(test)]
+    fn set_max_frame_bytes(&self, bytes: usize) {
+        self.shared.set_max_frame_bytes(bytes);
     }
 
     fn observe(&mut self, received_at: Instant, bytes: usize) {
         self.window_bytes = self.window_bytes.saturating_add(bytes as u64);
-        self.max_frame_bytes = self.max_frame_bytes.max(bytes);
+        if bytes > self.shared.max_frame_bytes() {
+            self.shared.set_max_frame_bytes(bytes);
+        }
         let elapsed = received_at.saturating_duration_since(self.window_started);
         if elapsed < SOURCE_BITRATE_WINDOW {
             return;
         }
         let sample_bps = (self.window_bytes as f64 * 8.0 / elapsed.as_secs_f64()) as u64;
-        self.estimate_bps = Some(self.estimate_bps.map_or(sample_bps, |estimate| {
+        let next = self.shared.estimate_bps().map_or(sample_bps, |estimate| {
             estimate.saturating_mul(3).saturating_add(sample_bps) / 4
-        }));
+        });
+        self.shared.set_estimate_bps(Some(next));
         self.window_started = received_at;
         self.window_bytes = 0;
     }
@@ -2088,6 +2177,7 @@ struct Inner {
     camera_preview_keyframes: Mutex<HashMap<IpAddr, CameraPreviewKeyframe>>,
     privacy: RwLock<Option<Arc<PrivacyRegistry>>>,
     privacy_epochs: Mutex<HashMap<IpAddr, u64>>,
+    camera_ids: RwLock<HashMap<IpAddr, Arc<str>>>,
     sessions: SessionRegistry,
     control_handler: Arc<RwLock<Option<Weak<dyn ControlRequestHandler>>>>,
     published_frames: AtomicU64,
@@ -2206,6 +2296,8 @@ struct SourceSubscription {
     variant_unavailable: bool,
     high_source: Source,
     low_source: Option<Source>,
+    high_bitrate: Arc<SourceBitrateAtomic>,
+    low_bitrate: Option<Arc<SourceBitrateAtomic>>,
     control: Option<Arc<SessionControl>>,
     recording_demand: Option<RecordingDemand>,
     recording_label: Option<String>,
@@ -2269,6 +2361,7 @@ impl SourceSubscription {
         source: Source,
         demand_guard: Option<RecordingDemandGuard>,
     ) -> Self {
+        let high_bitrate = inner.source_bitrate_atomic(source);
         let subscription = Self {
             inner,
             sender,
@@ -2277,6 +2370,8 @@ impl SourceSubscription {
             variant_unavailable: false,
             high_source: source,
             low_source: None,
+            high_bitrate,
+            low_bitrate: None,
             control: None,
             recording_demand: None,
             recording_label: None,
@@ -2305,6 +2400,8 @@ impl SourceSubscription {
         let demand_guard = recording_demand
             .as_ref()
             .map(|demand| demand.acquire(format!("{recording_label}/{}", active_source.stream)));
+        let high_bitrate = inner.source_bitrate_atomic(high_source);
+        let low_bitrate = low_source.map(|source| inner.source_bitrate_atomic(source));
         let subscription = Self {
             inner,
             sender,
@@ -2313,6 +2410,8 @@ impl SourceSubscription {
             variant_unavailable: false,
             high_source,
             low_source,
+            high_bitrate,
+            low_bitrate,
             control: Some(control),
             recording_demand,
             recording_label: Some(recording_label),
@@ -2401,6 +2500,8 @@ impl SourceSubscription {
             self.cancel_pending_switch();
             self.high_source = high_source;
             self.low_source = low_source;
+            self.high_bitrate = self.inner.source_bitrate_atomic(high_source);
+            self.low_bitrate = low_source.map(|source| self.inner.source_bitrate_atomic(source));
             self.variant_unavailable = false;
             self.upgrade_since = None;
             self.downgrade_since = None;
@@ -2420,7 +2521,27 @@ impl SourceSubscription {
         desired_egress_bitrate(average_bps, max_frame_bytes)
     }
 
+    fn bitrate_atomic_for(&self, source: Source) -> Option<&SourceBitrateAtomic> {
+        if source == self.high_source {
+            Some(self.high_bitrate.as_ref())
+        } else if self.low_source == Some(source) {
+            self.low_bitrate.as_deref()
+        } else {
+            None
+        }
+    }
+
     fn source_delivery_requirements(&self, source: Source) -> (u64, usize) {
+        let default_bps = match source.stream {
+            StreamKind::Main => DEFAULT_MAIN_BITRATE.as_u64(),
+            StreamKind::Sub => DEFAULT_SUB_BITRATE.as_u64(),
+        };
+        if let Some(atomic) = self.bitrate_atomic_for(source) {
+            return (
+                atomic.estimate_bps().unwrap_or(default_bps),
+                atomic.max_frame_bytes(),
+            );
+        }
         let sources = self
             .inner
             .sources
@@ -2428,29 +2549,27 @@ impl SourceSubscription {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = sources.get(&source);
         let average_bps = state
-            .and_then(|state| state.bitrate.estimate_bps)
-            .unwrap_or_else(|| match source.stream {
-                StreamKind::Main => DEFAULT_MAIN_BITRATE.as_u64(),
-                StreamKind::Sub => DEFAULT_SUB_BITRATE.as_u64(),
-            });
-        let max_frame_bytes = state.map_or(0, |state| state.bitrate.max_frame_bytes);
+            .and_then(|state| state.bitrate.estimate_bps())
+            .unwrap_or(default_bps);
+        let max_frame_bytes = state.map_or(0, |state| state.bitrate.max_frame_bytes());
         (average_bps, max_frame_bytes)
     }
 
     fn source_bitrate(&self, source: Source) -> Bitrate {
+        let default_bitrate = match source.stream {
+            StreamKind::Main => DEFAULT_MAIN_BITRATE,
+            StreamKind::Sub => DEFAULT_SUB_BITRATE,
+        };
+        if let Some(atomic) = self.bitrate_atomic_for(source) {
+            return atomic.estimate_bps().map_or(default_bitrate, Bitrate::bps);
+        }
         self.inner
             .sources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&source)
-            .and_then(|state| state.bitrate.estimate_bps)
-            .map_or_else(
-                || match source.stream {
-                    StreamKind::Main => DEFAULT_MAIN_BITRATE,
-                    StreamKind::Sub => DEFAULT_SUB_BITRATE,
-                },
-                Bitrate::bps,
-            )
+            .and_then(|state| state.bitrate.estimate_bps())
+            .map_or(default_bitrate, Bitrate::bps)
     }
 
     fn source_keyframe(&self, source: Source) -> Option<MediaFrame> {
@@ -2714,6 +2833,30 @@ impl Drop for SourceSubscription {
 }
 
 impl Inner {
+    fn source_bitrate_atomic(&self, source: Source) -> Arc<SourceBitrateAtomic> {
+        let mut sources = self
+            .sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sources.entry(source).or_default().bitrate.shared()
+    }
+
+    fn camera_id(&self, ip: IpAddr) -> Arc<str> {
+        if let Some(id) = self
+            .camera_ids
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&ip)
+        {
+            return Arc::clone(id);
+        }
+        let mut ids = self
+            .camera_ids
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(ids.entry(ip).or_insert_with(|| Arc::from(ip.to_string())))
+    }
+
     fn refresh_camera_capabilities(&self, source_id: &str) {
         for control in self.sessions.api_controls() {
             if control.camera_updates.mark(source_id) {
@@ -3110,7 +3253,7 @@ impl Publisher {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if registry.is_none() {
-                Self::send_audio_to_subscribers(
+                let wakes = Self::send_audio_to_subscribers(
                     &mut subscribers,
                     source,
                     &GuardedMedia {
@@ -3120,6 +3263,7 @@ impl Publisher {
                     },
                 );
                 drop(subscribers);
+                wakes.notify_all();
                 let mut raw_subscribers = self
                     .inner
                     .raw_audio_subscribers
@@ -3141,13 +3285,12 @@ impl Publisher {
                     .iter()
                     .any(|subscriber| subscriber.source == source)
         };
-        // ponytail: Skip camera_ip.to_string() + media_permit when no listener subscribes to source.
+        // ponytail: Skip camera_id + media_permit when no listener subscribes to source.
         if !has_subscribers {
             return;
         }
-        let Some(permit) =
-            registry.and_then(|reg| reg.media_permit(source.camera_ip.to_string().into()))
-        else {
+        let camera_id = self.inner.camera_id(source.camera_ip);
+        let Some(permit) = registry.and_then(|reg| reg.media_permit(camera_id)) else {
             return;
         };
         let guarded = GuardedMedia {
@@ -3156,13 +3299,15 @@ impl Publisher {
             permit: Some(permit),
         };
         guarded.deliver(|delivered_frame| {
-            let mut subscribers = self
-                .inner
-                .audio_subscribers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Self::send_audio_to_subscribers(&mut subscribers, source, &guarded);
-            drop(subscribers);
+            let wakes = {
+                let mut subscribers = self
+                    .inner
+                    .audio_subscribers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                Self::send_audio_to_subscribers(&mut subscribers, source, &guarded)
+            };
+            wakes.notify_all();
             let mut raw_subscribers = self
                 .inner
                 .raw_audio_subscribers
@@ -3204,8 +3349,8 @@ impl Publisher {
         }
         drop(capabilities);
         if capability_changed {
-            self.inner
-                .refresh_camera_capabilities(&source.camera_ip.to_string());
+            let camera_id = self.inner.camera_id(source.camera_ip);
+            self.inner.refresh_camera_capabilities(&camera_id);
         }
     }
 
@@ -3213,7 +3358,8 @@ impl Publisher {
         subscribers: &mut Vec<AudioSubscriber>,
         source: Source,
         guarded: &GuardedMedia<WebRtcAudioFrame>,
-    ) {
+    ) -> WakeBatch {
+        let mut wakes = WakeBatch::default();
         subscribers.retain(|subscriber| {
             if subscriber.source != source {
                 return true;
@@ -3221,7 +3367,7 @@ impl Publisher {
             match subscriber.sender.try_send(guarded.clone()) {
                 Ok(()) => {
                     if let Some(poller) = &subscriber.poller {
-                        let _ = poller.notify();
+                        wakes.push(Arc::clone(poller));
                     }
                     true
                 }
@@ -3229,6 +3375,7 @@ impl Publisher {
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        wakes
     }
 
     fn send_audio_to_raw_subscribers(
@@ -3391,7 +3538,7 @@ impl Publisher {
             if matches(source) {
                 state.keyframe = None;
                 if reset_bitrate {
-                    state.bitrate = SourceBitrate::new();
+                    state.bitrate.reset();
                 }
                 state.next_sequence = state.next_sequence.wrapping_add(1);
                 for subscriber in &state.subscribers {
@@ -3525,11 +3672,11 @@ impl Publisher {
             }
         }
         let frame_bytes = avcc.len();
-        let epoch = self.camera_epoch(source.camera_ip);
         self.inner.published_frames.fetch_add(1, Ordering::Relaxed);
         self.inner
             .published_bytes
             .fetch_add(frame_bytes as u64, Ordering::Relaxed);
+        let needs_raw_epoch;
         {
             let mut sources = self
                 .inner
@@ -3542,7 +3689,13 @@ impl Publisher {
             if state.subscribers.is_empty() && state.raw_subscribers.is_empty() && !is_keyframe {
                 return;
             }
-            if privacy.is_none() && !(is_keyframe && source.stream == StreamKind::Sub) {
+            needs_raw_epoch = !state.raw_subscribers.is_empty();
+            if privacy.is_none() {
+                let epoch = if needs_raw_epoch {
+                    self.camera_epoch(source.camera_ip)
+                } else {
+                    0
+                };
                 let frame = MediaFrame {
                     codec,
                     is_keyframe,
@@ -3550,12 +3703,29 @@ impl Publisher {
                     timestamp,
                     data: self.inner.frame_pool.alloc(MediaFrameData::new(avcc)),
                 };
-                self.deliver_video_frame(source, state, frame, epoch);
+                let preview_frame =
+                    (is_keyframe && source.stream == StreamKind::Sub).then(|| frame.clone());
+                let wakes = self.deliver_video_frame(source, state, frame, epoch);
+                drop(sources);
+                wakes.notify_all();
+                if let Some(preview_frame) = preview_frame {
+                    self.inner
+                        .camera_preview_keyframes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            source.camera_ip,
+                            CameraPreviewKeyframe {
+                                frame: preview_frame,
+                            },
+                        );
+                }
                 return;
             }
         }
         let permit = if let Some(privacy) = privacy {
-            let Some(permit) = privacy.media_permit(source.camera_ip.to_string().into()) else {
+            let camera_id = self.inner.camera_id(source.camera_ip);
+            let Some(permit) = privacy.media_permit(camera_id) else {
                 return;
             };
             Some(permit)
@@ -3584,13 +3754,26 @@ impl Publisher {
                     },
                 );
         }
-        let mut sources = self
-            .inner
-            .sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = sources.entry(source).or_default();
-        self.deliver_video_frame(source, state, frame, epoch);
+        let epoch = if needs_raw_epoch {
+            self.camera_epoch(source.camera_ip)
+        } else {
+            0
+        };
+        let wakes = {
+            let mut sources = self
+                .inner
+                .sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = sources.entry(source).or_default();
+            let epoch = if !needs_raw_epoch && !state.raw_subscribers.is_empty() {
+                self.camera_epoch(source.camera_ip)
+            } else {
+                epoch
+            };
+            self.deliver_video_frame(source, state, frame, epoch)
+        };
+        wakes.notify_all();
     }
 
     fn deliver_video_frame(
@@ -3599,7 +3782,7 @@ impl Publisher {
         state: &mut SourceState,
         frame: MediaFrame,
         epoch: u64,
-    ) {
+    ) -> WakeBatch {
         if frame.is_keyframe {
             state.keyframe = Some(frame.clone());
         }
@@ -3616,19 +3799,66 @@ impl Publisher {
             });
         }
 
+        let mut wakes = WakeBatch::default();
         state.subscribers.retain(|subscriber| {
-            match subscriber.try_send(sequence, source, frame.clone()) {
+            match subscriber.try_send_without_notify(sequence, source, frame.clone()) {
                 Ok(()) => {
                     self.inner.delivered_frames.fetch_add(1, Ordering::Relaxed);
+                    wakes.push(Arc::clone(&subscriber.poller));
                     true
                 }
                 Err(TrySendError::Full(_)) => {
                     self.inner.queue_drops.fetch_add(1, Ordering::Relaxed);
+                    wakes.push(Arc::clone(&subscriber.poller));
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        wakes
+    }
+}
+
+/// Inline wake list that avoids heap allocation for up to 8 concurrent sessions per camera.
+#[derive(Default)]
+struct WakeBatch {
+    inline: [Option<Arc<Poller>>; 8],
+    len: usize,
+    overflow: Vec<Arc<Poller>>,
+}
+
+impl WakeBatch {
+    fn push(&mut self, poller: Arc<Poller>) {
+        // Deduplicate sibling tracks belonging to the same WebRTC session before storing.
+        if self.inline[..self.len]
+            .iter()
+            .flatten()
+            .any(|existing| Arc::ptr_eq(existing, &poller))
+            || self
+                .overflow
+                .iter()
+                .any(|existing| Arc::ptr_eq(existing, &poller))
+        {
+            return;
+        }
+        if self.len < self.inline.len() {
+            self.inline[self.len] = Some(poller);
+            self.len += 1;
+        } else {
+            self.overflow.push(poller);
+        }
+    }
+
+    fn notify_all(self) {
+        for poller in self.inline[..self.len]
+            .iter()
+            .flatten()
+            .chain(&self.overflow)
+        {
+            if let Err(error) = poller.notify() {
+                tracing::debug!(%error, "unable to wake WebRTC session");
+            }
+        }
     }
 }
 
@@ -4300,8 +4530,8 @@ impl WebRtc {
                     StreamKind::Main => active_main += state.subscribers.len(),
                     StreamKind::Sub => active_sub += state.subscribers.len(),
                 }
-                source_bitrate_bps =
-                    source_bitrate_bps.saturating_add(state.bitrate.estimate_bps.unwrap_or(0));
+                let bitrate_bps = state.bitrate.estimate_bps();
+                source_bitrate_bps = source_bitrate_bps.saturating_add(bitrate_bps.unwrap_or(0));
                 WebRtcSourceHealth {
                     live_audio: self
                         .live
@@ -4311,7 +4541,7 @@ impl WebRtc {
                     camera_ip: source.camera_ip,
                     stream: source.stream,
                     subscribers: state.subscribers.len(),
-                    bitrate_bps: state.bitrate.estimate_bps,
+                    bitrate_bps,
                     has_keyframe: state.keyframe.is_some(),
                     keyframe_age_ms: state.keyframe.as_ref().map(|frame| {
                         now.saturating_duration_since(frame.received_at)
@@ -4422,25 +4652,26 @@ impl WebRtc {
 fn live_video_decoder_config(frame: &MediaFrame) -> Option<(u32, u32, Vec<u8>)> {
     let parameters = match frame.codec {
         VideoCodec::H264 => {
-            let (Some(sps), Some(pps)) = nal::extract_h264_sps_pps(&frame.data.avcc) else {
+            let (Some(sps), Some(pps)) = nal::extract_h264_sps_pps_slices(&frame.data.avcc) else {
                 return None;
             };
             retina::codec::h264::parameters_from_sps_and_pps(
-                &sps,
-                &pps,
+                sps,
+                pps,
                 retina::codec::h26x::Framing::FourByteLength,
             )
             .ok()?
         }
         VideoCodec::H265 => {
-            let (Some(vps), Some(sps), Some(pps)) = nal::extract_h265_params(&frame.data.avcc)
+            let (Some(vps), Some(sps), Some(pps)) =
+                nal::extract_h265_param_slices(&frame.data.avcc)
             else {
                 return None;
             };
             retina::codec::h265::parameters_from_vps_sps_pps(
-                &vps,
-                &sps,
-                &pps,
+                vps,
+                sps,
+                pps,
                 retina::codec::h26x::Framing::FourByteLength,
             )
             .ok()?
@@ -4458,10 +4689,15 @@ struct PolledSocket {
 
 impl PolledSocket {
     fn register(socket: UdpSocket, poller: Arc<Poller>, key: usize) -> std::io::Result<Self> {
+        let mode = if poller.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        };
         // SAFETY: `PolledSocket` owns `socket` and `poller` and removes `socket` in `delete()`
         // or `Drop` before `socket` is dropped.
         unsafe {
-            poller.add(&socket, PollEvent::readable(key))?;
+            poller.add_with_mode(&socket, PollEvent::readable(key), mode)?;
         }
         Ok(Self {
             socket,
@@ -4498,9 +4734,20 @@ struct SessionIo {
     answer: SdpAnswer,
 }
 
+const WEBRTC_UDP_SOCKET_BUFFER_BYTES: usize = 1024 * 1024;
+
+fn configure_webrtc_udp_socket(socket: &UdpSocket) -> std::io::Result<()> {
+    socket.set_nonblocking(true)?;
+    let sock_ref = socket2::SockRef::from(socket);
+    // Best-effort buffer sizing absorbs 4K IDR bursts; OS rmem_max/wmem_max may clamp.
+    let _ = sock_ref.set_send_buffer_size(WEBRTC_UDP_SOCKET_BUFFER_BYTES);
+    let _ = sock_ref.set_recv_buffer_size(WEBRTC_UDP_SOCKET_BUFFER_BYTES);
+    Ok(())
+}
+
 fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.set_nonblocking(true)?;
+    configure_webrtc_udp_socket(&socket)?;
     let port = socket.local_addr()?.port();
     let mut rtc = rtc_config().build(Instant::now());
     for ip in candidate_addresses() {
@@ -4519,7 +4766,7 @@ fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
 
 fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChannels)> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.set_nonblocking(true)?;
+    configure_webrtc_udp_socket(&socket)?;
     let port = socket.local_addr()?.port();
     let mut rtc = rtc_config().set_ice_lite(true).build(Instant::now());
     let channels = configure_session_channels(&mut rtc);
@@ -4943,7 +5190,9 @@ fn drive_api_session(
                     Err(error) => return Err(error.into()),
                 }
             }
-            poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+            if !poller.supports_level() {
+                poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+            }
         }
 
         let now = Instant::now();
@@ -5502,7 +5751,12 @@ fn send_datagram(
     bytes: &[u8],
     destination: SocketAddr,
 ) -> anyhow::Result<()> {
-    permits.send(|| socket.send_to(bytes, destination))?;
+    permits.send(|| match socket.send_to(bytes, destination) {
+        Ok(_) => Ok(()),
+        // Drop single UDP datagram when kernel send buffer saturates; WebRTC NACK recovers it.
+        Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(error),
+    })?;
     Ok(())
 }
 
@@ -5536,8 +5790,9 @@ fn drain_api_outputs(
     control_runtime: &mut ApiControlRuntime,
 ) -> anyhow::Result<Instant> {
     let mut flushed_pending = false;
+    let mut now = Instant::now();
     loop {
-        match bandwidth::poll_api_output(rtc, media, Instant::now())? {
+        match bandwidth::poll_api_output(rtc, media, now)? {
             Output::Timeout(deadline) => {
                 if let Some(estimate_bps) = media.bandwidth.transport_estimate_bps() {
                     control.record_transport_estimate(estimate_bps);
@@ -5553,6 +5808,7 @@ fn drain_api_outputs(
                     let data_after = media.outbound.len();
                     if control_after < control_before || data_after < data_before {
                         flushed_pending = true;
+                        now = Instant::now();
                         continue;
                     }
                 }
@@ -6263,7 +6519,9 @@ fn drive_session(
                     Err(error) => return Err(error.into()),
                 }
             }
-            poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+            if !poller.supports_level() {
+                poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+            }
         }
 
         let now = Instant::now();
@@ -6898,12 +7156,7 @@ fn write_permitted_frame(
         return Ok(false);
     };
 
-    let payload = frame.data.annexb_arc();
-    let packets = dependency_descriptor::packetize_annexb(
-        frame.codec,
-        &payload,
-        dependency_descriptor::MAX_RTP_VIDEO_PAYLOAD_BYTES,
-    );
+    let packets = frame.data.rtp_packets(frame.codec);
     if packets.is_empty() {
         return Ok(false);
     }
@@ -6919,7 +7172,7 @@ fn write_permitted_frame(
     let frame_number = media_clock.next_frame_number;
     media_clock.next_frame_number = media_clock.next_frame_number.wrapping_add(1);
     let packet_count = packets.len();
-    for (idx, rtp_payload) in packets.into_iter().enumerate() {
+    for (idx, rtp_payload) in packets.iter().enumerate() {
         let start_of_frame = idx == 0;
         let end_of_frame = idx + 1 == packet_count;
         let seq_no = SeqNo::from(media_clock.next_seq_no);
@@ -6939,7 +7192,7 @@ fn write_permitted_frame(
                 seq_no,
                 media_time,
                 frame.received_at,
-                rtp_payload,
+                Arc::clone(rtp_payload),
             )
             .marker(end_of_frame)
             .ext_vals(ext_vals)
@@ -7573,9 +7826,17 @@ mod tests {
         let second = SourceSubscription::fixed(inner.clone(), second_sender, sub_source, None);
         let third = SourceSubscription::fixed(inner.clone(), third_sender, main_source, None);
         {
-            let mut sources = inner.sources.lock().unwrap();
-            sources.get_mut(&main_source).unwrap().bitrate.estimate_bps = Some(8_000_000);
-            sources.get_mut(&sub_source).unwrap().bitrate.estimate_bps = Some(500_000);
+            let sources = inner.sources.lock().unwrap();
+            sources
+                .get(&main_source)
+                .unwrap()
+                .bitrate
+                .set_estimate_bps(Some(8_000_000));
+            sources
+                .get(&sub_source)
+                .unwrap()
+                .bitrate
+                .set_estimate_bps(Some(500_000));
         }
 
         webrtc.live.publish(
@@ -8147,7 +8408,7 @@ mod tests {
             .entry(high_source)
             .or_default()
             .bitrate
-            .estimate_bps = Some(4_000_000);
+            .set_estimate_bps(Some(4_000_000));
         let control = Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Sub));
         let mut subscription = SourceSubscription::adaptive(
             inner,
@@ -12626,5 +12887,34 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn direct_notification_envelope_encoding_matches_control_envelope() {
+        let notification = crate::api::proto::Notification {
+            event: Some(crate::api::proto::notification::Event::LiveEvent(
+                crate::api::proto::Event {
+                    text: Some("motion-42".to_owned()),
+                    ..Default::default()
+                },
+            )),
+        };
+        let expected = ControlEnvelope {
+            message: Some(control_envelope::Message::Notification(
+                notification.clone(),
+            )),
+        }
+        .encode_to_vec();
+        assert_eq!(
+            control_notification_encoded_len(&notification),
+            expected.len()
+        );
+        let mut actual = crate::buffer_pool::take(256);
+        prost::encoding::message::encode(
+            CONTROL_ENVELOPE_NOTIFICATION_TAG,
+            &notification,
+            &mut actual,
+        );
+        assert_eq!(actual.as_slice(), expected.as_slice());
     }
 }

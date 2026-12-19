@@ -18,6 +18,7 @@ use crate::{
 };
 use ::isapi::blocking::{Client as IsapiClient, Speaker as IsapiSpeaker, Talk as IsapiTalk};
 use ::isapi::{Credentials as IsapiCredentials, management::AudioCodec as IsapiAudioCodec};
+use polling::{Event as PollEvent, Events as PollEvents, PollMode, Poller};
 use retina::{
     client::{
         Credentials,
@@ -41,10 +42,12 @@ const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const TCP_READ_BUFFER_SIZE: usize = 1024 * 1024;
+const TCP_HANDSHAKE_READ_BUFFER_SIZE: usize = 16 * 1024;
+const TCP_PLAY_READ_BUFFER_SIZE: usize = 64 * 1024;
 const UDP_READ_BUFFER_SIZE: usize = 65_536;
 const UDP_RECEIVE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
-const UDP_TCP_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const TCP_POLL_KEY: usize = 0;
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtspTransport {
@@ -55,6 +58,33 @@ pub enum RtspTransport {
 struct UdpSockets {
     rtp: UdpSocket,
     rtcp: UdpSocket,
+}
+
+fn wait_tcp_writable(stream: &TcpStream, timeout: Duration) -> std::io::Result<()> {
+    struct Guard<'a> {
+        poller: &'a Poller,
+        stream: &'a TcpStream,
+    }
+
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            let _ = self.poller.delete(self.stream);
+        }
+    }
+
+    // Use a dedicated poller so readable TCP or UDP events do not spin or consume Oneshot interests.
+    let poller = Poller::new()?;
+    // SAFETY: `Guard::drop` deletes `stream` from `poller` before `wait_tcp_writable` returns.
+    unsafe {
+        poller.add(stream, PollEvent::writable(0))?;
+    }
+    let _guard = Guard {
+        poller: &poller,
+        stream,
+    };
+    let mut events = PollEvents::new();
+    poller.wait(&mut events, Some(timeout))?;
+    Ok(())
 }
 
 fn source_epoch(session: uuid::Uuid) -> std::sync::Arc<crate::storage::segment::RecordingRtpEpoch> {
@@ -180,12 +210,27 @@ impl std::error::Error for RtspStatusError {}
 struct BlockingRtsp {
     client: RtspClient,
     shutdown: Shutdown,
+    poller: Poller,
+    poll_events: PollEvents,
     connection: Option<(TcpConnectionId, TcpStream)>,
     deadline: Option<Instant>,
     op_deadline: Option<Instant>,
     items: VecDeque<CodecItem>,
     read_buffer: Vec<u8>,
+    udp_buffer: Vec<u8>,
     udp_streams: HashMap<usize, UdpSockets>,
+}
+
+impl Drop for BlockingRtsp {
+    fn drop(&mut self) {
+        if let Some((_, stream)) = self.connection.take() {
+            let _ = self.poller.delete(&stream);
+        }
+        for (_, sockets) in self.udp_streams.drain() {
+            let _ = self.poller.delete(&sockets.rtp);
+            let _ = self.poller.delete(&sockets.rtcp);
+        }
+    }
 }
 
 impl BlockingRtsp {
@@ -229,14 +274,18 @@ impl BlockingRtsp {
             client: RtspClient::new(ClientOptions {
                 credentials: Some(credentials),
                 unknown_rtcp_ssrc,
+                frame_allocator: |cap| crate::buffer_pool::take(cap).into_raw_vec(),
                 ..ClientOptions::default()
             }),
             shutdown,
+            poller: Poller::new()?,
+            poll_events: PollEvents::new(),
             connection: None,
             deadline: None,
             op_deadline,
             items: VecDeque::new(),
-            read_buffer: vec![0; TCP_READ_BUFFER_SIZE],
+            read_buffer: vec![0; TCP_HANDSHAKE_READ_BUFFER_SIZE],
+            udp_buffer: Vec::new(),
             udp_streams: HashMap::new(),
         };
         driver.apply(Input::Command {
@@ -259,7 +308,31 @@ impl BlockingRtsp {
             RtspTransport::Udp => {
                 let sockets = self.bind_udp_pair()?;
                 let client_port = sockets.rtp.local_addr()?.port();
-                self.udp_streams.insert(stream, sockets);
+                if self.udp_buffer.len() < UDP_READ_BUFFER_SIZE {
+                    self.udp_buffer.resize(UDP_READ_BUFFER_SIZE, 0);
+                }
+                let mode = self.poll_mode();
+                let rtcp_key = Self::udp_poll_key(stream, UdpPacketKind::Rtcp);
+                let rtp_key = Self::udp_poll_key(stream, UdpPacketKind::Rtp);
+                // SAFETY: `BlockingRtsp::drop` removes every UDP socket from `self.poller` before drop.
+                unsafe {
+                    self.poller.add_with_mode(
+                        &sockets.rtcp,
+                        PollEvent::readable(rtcp_key),
+                        mode,
+                    )?;
+                    if let Err(error) =
+                        self.poller
+                            .add_with_mode(&sockets.rtp, PollEvent::readable(rtp_key), mode)
+                    {
+                        let _ = self.poller.delete(&sockets.rtcp);
+                        return Err(error.into());
+                    }
+                }
+                if let Some(prev) = self.udp_streams.insert(stream, sockets) {
+                    let _ = self.poller.delete(&prev.rtp);
+                    let _ = self.poller.delete(&prev.rtcp);
+                }
                 Command::SetupUdp {
                     stream,
                     client_port,
@@ -304,7 +377,11 @@ impl BlockingRtsp {
             time: now(),
             command: Command::Play,
         })?;
-        self.wait_for_state(ClientState::Playing)
+        self.wait_for_state(ClientState::Playing)?;
+        if self.read_buffer.len() < TCP_PLAY_READ_BUFFER_SIZE {
+            self.read_buffer.resize(TCP_PLAY_READ_BUFFER_SIZE, 0);
+        }
+        Ok(())
     }
 
     fn play_reporting_failure(
@@ -362,6 +439,19 @@ impl BlockingRtsp {
                 Output::OpenTcp { connection, target } => {
                     let stream = self.connect_tcp(target.host.as_ref(), target.port)?;
                     stream.set_nodelay(true)?;
+                    stream.set_nonblocking(true)?;
+                    if let Some((_, prev)) = self.connection.take() {
+                        let _ = self.poller.delete(&prev);
+                    }
+                    let mode = self.poll_mode();
+                    // SAFETY: `CloseTcp` and `BlockingRtsp::drop` delete `stream` from `self.poller` before drop.
+                    unsafe {
+                        self.poller.add_with_mode(
+                            &stream,
+                            PollEvent::readable(TCP_POLL_KEY),
+                            mode,
+                        )?;
+                    }
                     self.connection = Some((connection, stream));
                     self.client.handle_input(Input::TcpConnected {
                         time: now(),
@@ -369,11 +459,7 @@ impl BlockingRtsp {
                     })?;
                 }
                 Output::TcpTransmit { connection, data } => {
-                    {
-                        let stream = self.connection_for(connection)?;
-                        stream.write_all(&data)?;
-                        stream.flush()?;
-                    }
+                    self.write_tcp_all(connection, &data)?;
                     self.client.handle_input(Input::TcpWriteCompleted {
                         time: now(),
                         connection,
@@ -384,8 +470,9 @@ impl BlockingRtsp {
                         .connection
                         .as_ref()
                         .is_some_and(|(actual, _)| *actual == connection)
+                        && let Some((_, stream)) = self.connection.take()
                     {
-                        let _ = self.connection.take();
+                        let _ = self.poller.delete(&stream);
                     }
                 }
                 Output::Event(event) => self.handle_event(event)?,
@@ -496,15 +583,60 @@ impl BlockingRtsp {
         Ok(())
     }
 
+    fn poll_mode(&self) -> PollMode {
+        if self.poller.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        }
+    }
+
+    const fn udp_poll_key(stream: usize, kind: UdpPacketKind) -> usize {
+        1 + stream * 2
+            + match kind {
+                UdpPacketKind::Rtcp => 0,
+                UdpPacketKind::Rtp => 1,
+            }
+    }
+
+    fn write_tcp_all(&mut self, connection: TcpConnectionId, data: &[u8]) -> anyhow::Result<()> {
+        let mut written = 0usize;
+        let deadline = self.op_deadline.map_or_else(
+            || Instant::now() + TCP_WRITE_TIMEOUT,
+            |d| d.min(Instant::now() + TCP_WRITE_TIMEOUT),
+        );
+        while written < data.len() {
+            if self.shutdown.is_cancelled() {
+                anyhow::bail!("RTSP operation cancelled");
+            }
+            let res = self.connection_for(connection)?.write(&data[written..]);
+            match res {
+                Ok(0) => anyhow::bail!("RTSP TCP write returned zero bytes"),
+                Ok(n) => written += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        anyhow::bail!("RTSP TCP write timed out");
+                    }
+                    let (_, stream) = self
+                        .connection
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("RTSP core has no active TCP connection"))?;
+                    wait_tcp_writable(stream, remaining.min(SOCKET_POLL_INTERVAL))?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
     fn pump_socket(&mut self) -> anyhow::Result<()> {
         if self
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.apply(Input::Timeout { time: now() })?;
-            return Ok(());
-        }
-        if self.pump_udp()? {
             return Ok(());
         }
         let effective_deadline = match (self.deadline, self.op_deadline) {
@@ -514,84 +646,171 @@ impl BlockingRtsp {
         let timeout = effective_deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .map(|timeout| timeout.min(SOCKET_POLL_INTERVAL))
-            .unwrap_or(SOCKET_POLL_INTERVAL)
-            .min(if self.udp_streams.is_empty() {
-                SOCKET_POLL_INTERVAL
+            .unwrap_or(SOCKET_POLL_INTERVAL);
+        self.poll_events.clear();
+        self.poller.wait(&mut self.poll_events, Some(timeout))?;
+        if self.poll_events.is_empty() {
+            self.client.handle_input(Input::Timeout { time: now() })?;
+            self.drain_outputs()?;
+            return Ok(());
+        }
+        let mut tcp_ready = false;
+        let mut ready_udp = [(0usize, UdpPacketKind::Rtcp); 16];
+        let mut ready_udp_len = 0usize;
+        let mut udp_overflow = false;
+        for event in self.poll_events.iter() {
+            if event.key == TCP_POLL_KEY {
+                tcp_ready = true;
             } else {
-                UDP_TCP_POLL_INTERVAL
-            })
-            .max(Duration::from_millis(1));
-        let mut buffer = std::mem::take(&mut self.read_buffer);
-        let read = {
-            let (_, stream) = self
-                .connection
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("RTSP core has no active TCP connection"))?;
-            stream.set_read_timeout(Some(timeout))?;
-            stream.read(&mut buffer)
-        };
-        match read {
-            Ok(0) => {
-                let connection = self.active_connection()?;
-                self.apply(Input::TcpClosed {
-                    time: now(),
-                    connection,
-                })?;
-            }
-            Ok(len) => {
-                let connection = self.active_connection()?;
-                self.apply(Input::TcpData {
-                    time: now(),
-                    connection,
-                    data: &buffer[..len],
-                })?;
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                self.client.handle_input(Input::Timeout { time: now() })?;
-                self.drain_outputs()?;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        self.read_buffer = buffer;
-        self.pump_udp()?;
-        Ok(())
-    }
-
-    fn pump_udp(&mut self) -> anyhow::Result<bool> {
-        let mut datagrams = Vec::new();
-        let mut buffer = [0u8; UDP_READ_BUFFER_SIZE];
-        for (&stream, sockets) in &self.udp_streams {
-            for (kind, socket) in [
-                (UdpPacketKind::Rtcp, &sockets.rtcp),
-                (UdpPacketKind::Rtp, &sockets.rtp),
-            ] {
-                loop {
-                    match socket.recv(&mut buffer) {
-                        Ok(len) => datagrams.push((stream, kind, buffer[..len].to_vec())),
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                            break;
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
+                let offset = event.key - 1;
+                let stream = offset / 2;
+                let kind = if offset % 2 == 0 {
+                    UdpPacketKind::Rtcp
+                } else {
+                    UdpPacketKind::Rtp
+                };
+                if ready_udp_len < ready_udp.len() {
+                    ready_udp[ready_udp_len] = (stream, kind);
+                    ready_udp_len += 1;
+                } else {
+                    udp_overflow = true;
                 }
             }
         }
-        let received = !datagrams.is_empty();
-        for (stream, kind, data) in datagrams {
-            self.apply(Input::UdpData {
-                time: now(),
-                stream,
-                kind,
-                data: &data,
-            })?;
+        let level_mode = self.poller.supports_level();
+        if udp_overflow {
+            self.pump_all_udp()?;
+        } else {
+            for &(stream, kind) in &ready_udp[..ready_udp_len] {
+                self.pump_udp_socket(stream, kind)?;
+                if !level_mode && let Some(sockets) = self.udp_streams.get(&stream) {
+                    let socket = match kind {
+                        UdpPacketKind::Rtcp => &sockets.rtcp,
+                        UdpPacketKind::Rtp => &sockets.rtp,
+                    };
+                    self.poller.modify_with_mode(
+                        socket,
+                        PollEvent::readable(Self::udp_poll_key(stream, kind)),
+                        PollMode::Oneshot,
+                    )?;
+                }
+            }
         }
-        Ok(received)
+        if tcp_ready {
+            self.pump_tcp()?;
+            if !level_mode && let Some((_, stream)) = &self.connection {
+                self.poller.modify_with_mode(
+                    stream,
+                    PollEvent::readable(TCP_POLL_KEY),
+                    PollMode::Oneshot,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pump_tcp(&mut self) -> anyhow::Result<()> {
+        let mut buffer = std::mem::take(&mut self.read_buffer);
+        let result = (|| -> anyhow::Result<()> {
+            let read = {
+                let (_, stream) = self
+                    .connection
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("RTSP core has no active TCP connection"))?;
+                stream.read(&mut buffer)
+            };
+            match read {
+                Ok(0) => {
+                    let connection = self.active_connection()?;
+                    self.apply(Input::TcpClosed {
+                        time: now(),
+                        connection,
+                    })?;
+                }
+                Ok(len) => {
+                    let connection = self.active_connection()?;
+                    self.apply(Input::TcpData {
+                        time: now(),
+                        connection,
+                        data: &buffer[..len],
+                    })?;
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(())
+        })();
+        self.read_buffer = buffer;
+        result
+    }
+
+    fn pump_udp_socket(&mut self, stream: usize, kind: UdpPacketKind) -> anyhow::Result<()> {
+        let mut buffer = std::mem::take(&mut self.udp_buffer);
+        let result = (|| -> anyhow::Result<()> {
+            loop {
+                let recv = {
+                    let Some(sockets) = self.udp_streams.get(&stream) else {
+                        break;
+                    };
+                    let socket = match kind {
+                        UdpPacketKind::Rtcp => &sockets.rtcp,
+                        UdpPacketKind::Rtp => &sockets.rtp,
+                    };
+                    socket.recv(&mut buffer)
+                };
+                match recv {
+                    Ok(len) => self.apply(Input::UdpData {
+                        time: now(),
+                        stream,
+                        kind,
+                        data: &buffer[..len],
+                    })?,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::ConnectionRefused
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(())
+        })();
+        self.udp_buffer = buffer;
+        result
+    }
+
+    fn pump_all_udp(&mut self) -> anyhow::Result<()> {
+        let streams: Vec<usize> = self.udp_streams.keys().copied().collect();
+        let level_mode = self.poller.supports_level();
+        for stream in streams {
+            for kind in [UdpPacketKind::Rtcp, UdpPacketKind::Rtp] {
+                self.pump_udp_socket(stream, kind)?;
+                if !level_mode && let Some(sockets) = self.udp_streams.get(&stream) {
+                    let socket = match kind {
+                        UdpPacketKind::Rtcp => &sockets.rtcp,
+                        UdpPacketKind::Rtp => &sockets.rtp,
+                    };
+                    self.poller.modify_with_mode(
+                        socket,
+                        PollEvent::readable(Self::udp_poll_key(stream, kind)),
+                        PollMode::Oneshot,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn active_connection(&self) -> anyhow::Result<TcpConnectionId> {
@@ -1139,6 +1358,7 @@ impl RtspLoop {
                         }
                         let timestamp = frame.timestamp().elapsed_duration();
                         let duration = frame.duration();
+                        // Copy small audio payloads out so retained storage frames never pin a 64 KiB TCP slab.
                         let data = crate::buffer_pool::copy_bytes(frame.data());
                         let data_len = data.len();
                         stats.on_audio_frame(data_len);

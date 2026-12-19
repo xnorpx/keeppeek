@@ -652,6 +652,12 @@ impl AudioFrame {
     pub fn data(&self) -> &[u8] {
         &self.data
     }
+
+    /// Consumes the frame and returns its backing payload buffer.
+    #[inline]
+    pub fn into_data(self) -> Bytes {
+        self.data
+    }
 }
 
 impl std::fmt::Debug for AudioFrame {
@@ -731,6 +737,12 @@ impl MessageFrame {
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Consumes the frame and returns its backing payload buffer.
+    #[inline]
+    pub fn into_data(self) -> Bytes {
+        self.data
     }
 }
 
@@ -1004,6 +1016,17 @@ impl Depacketizer {
             DepacketizerInner::H264(d) => d.set_frame_format(format),
             #[cfg(feature = "h265")]
             DepacketizerInner::H265(d) => d.set_frame_format(format),
+            _ => {}
+        }
+    }
+
+    /// Sets the allocator used to reserve output video frame buffers.
+    #[doc(hidden)]
+    pub fn set_frame_allocator(&mut self, alloc: fn(usize) -> Vec<u8>) {
+        match &mut self.inner {
+            DepacketizerInner::H264(d) => d.set_frame_allocator(alloc),
+            #[cfg(feature = "h265")]
+            DepacketizerInner::H265(d) => d.set_frame_allocator(alloc),
             _ => {}
         }
     }

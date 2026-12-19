@@ -259,12 +259,12 @@ impl SharedFixture {
 
     fn set_source_demands(&self) {
         // Source demand is a controlled input. These payloads do not measure the ingest estimator.
-        let mut sources = self.session.inner.sources.lock().unwrap();
-        for (source, state) in &mut *sources {
-            state.bitrate.estimate_bps = Some(match source.stream {
+        let sources = self.session.inner.sources.lock().unwrap();
+        for (source, state) in &*sources {
+            state.bitrate.set_estimate_bps(Some(match source.stream {
                 StreamKind::Main => 4_000_000,
                 StreamKind::Sub => 500_000,
-            });
+            }));
         }
     }
 

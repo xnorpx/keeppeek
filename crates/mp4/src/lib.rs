@@ -92,11 +92,14 @@ mod fragmented;
 pub use fragmented::{
     FragmentedMetadataUsage, FragmentedMp4Writer, FragmentedTrackConfig, Mp4ByteRange,
     Mp4FragmentInfo, normalize_fragment_sample_description_indices,
+    normalize_fragment_sample_description_indices_in_place,
 };
+
+const READ_MP4_BUFFER_BYTES: usize = 64 * 1024;
 
 pub fn read_mp4(f: File) -> Result<Mp4Reader<BufReader<File>>> {
     let size = f.metadata()?.len();
-    let reader = BufReader::new(f);
+    let reader = BufReader::with_capacity(READ_MP4_BUFFER_BYTES, f);
     let mp4 = reader::Mp4Reader::read_header(reader, size)?;
     Ok(mp4)
 }

@@ -2,7 +2,7 @@ use ascii::AsciiString;
 
 use std::io::Error as IoError;
 use std::io::Result as IoResult;
-use std::io::{BufReader, BufWriter, ErrorKind, Read};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind};
 
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -65,7 +65,7 @@ impl ClientConnection {
 
         Self {
             source,
-            sink: SequentialWriterBuilder::new(BufWriter::with_capacity(16 * 1024, write_socket)),
+            sink: SequentialWriterBuilder::new(BufWriter::with_capacity(8 * 1024, write_socket)),
             remote_addr,
             next_header_source: first_header,
             no_more_requests: false,
@@ -103,43 +103,69 @@ impl ClientConnection {
     }
 }
 
-fn read_limited_line(reader: &mut impl Read, max_bytes: usize) -> IoResult<AsciiString> {
+fn read_limited_line(reader: &mut impl BufRead, max_bytes: usize) -> IoResult<AsciiString> {
     let mut buf = Vec::new();
     let mut pending_cr = false;
 
     loop {
-        let mut byte_buffer = [0_u8; 1];
-        if reader.read(&mut byte_buffer)? == 0 {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
             return Err(IoError::new(ErrorKind::ConnectionAborted, "Unexpected EOF"));
         }
-        let byte = byte_buffer[0];
-
-        if pending_cr {
-            if byte == b'\n' {
-                return AsciiString::from_ascii(buf)
-                    .map_err(|_| IoError::new(ErrorKind::InvalidInput, "Header is not in ASCII"));
+        let mut consumed = 0usize;
+        while consumed < available.len() {
+            if pending_cr {
+                let byte = available[consumed];
+                consumed += 1;
+                if byte == b'\n' {
+                    reader.consume(consumed);
+                    return AsciiString::from_ascii(buf).map_err(|_| {
+                        IoError::new(ErrorKind::InvalidInput, "Header is not in ASCII")
+                    });
+                }
+                if buf.len() >= max_bytes {
+                    reader.consume(consumed);
+                    return Err(IoError::new(
+                        ErrorKind::InvalidData,
+                        "HTTP request line or header exceeds the configured limit",
+                    ));
+                }
+                buf.push(b'\r');
+                if byte == b'\r' {
+                    continue;
+                }
+                pending_cr = false;
+                if buf.len() >= max_bytes {
+                    reader.consume(consumed);
+                    return Err(IoError::new(
+                        ErrorKind::InvalidData,
+                        "HTTP request line or header exceeds the configured limit",
+                    ));
+                }
+                buf.push(byte);
+                continue;
             }
-            if buf.len() >= max_bytes {
+            let rest = &available[consumed..];
+            let chunk_len = rest
+                .iter()
+                .position(|&byte| byte == b'\r')
+                .unwrap_or(rest.len());
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if chunk_len > remaining {
+                reader.consume(consumed + remaining + 1);
                 return Err(IoError::new(
                     ErrorKind::InvalidData,
                     "HTTP request line or header exceeds the configured limit",
                 ));
             }
-            buf.push(b'\r');
-        }
-
-        if byte == b'\r' {
-            pending_cr = true;
-        } else {
-            if buf.len() >= max_bytes {
-                return Err(IoError::new(
-                    ErrorKind::InvalidData,
-                    "HTTP request line or header exceeds the configured limit",
-                ));
+            buf.extend_from_slice(&rest[..chunk_len]);
+            consumed += chunk_len;
+            if consumed < available.len() {
+                consumed += 1;
+                pending_cr = true;
             }
-            buf.push(byte);
-            pending_cr = false;
         }
+        reader.consume(consumed);
     }
 }
 
@@ -311,13 +337,14 @@ impl Iterator for ClientConnection {
             .find(|h| h.field.equiv("Connection"))
             .map(|h| h.value.as_str());
 
-        let lowercase = connection_header.map(|h| h.to_ascii_lowercase());
-
-        match lowercase {
-            Some(ref val) if val.contains("close") => self.no_more_requests = true,
-            Some(ref val) if val.contains("upgrade") => self.no_more_requests = true,
-            Some(ref val)
-                if !val.contains("keep-alive") && *rq.http_version() == HTTPVersion(1, 0) =>
+        match connection_header {
+            Some(val) if contains_ignore_ascii_case(val, b"close") => self.no_more_requests = true,
+            Some(val) if contains_ignore_ascii_case(val, b"upgrade") => {
+                self.no_more_requests = true;
+            }
+            Some(val)
+                if !contains_ignore_ascii_case(val, b"keep-alive")
+                    && *rq.http_version() == HTTPVersion(1, 0) =>
             {
                 self.no_more_requests = true;
             }
@@ -328,6 +355,13 @@ impl Iterator for ClientConnection {
         // returning the request
         Some(rq)
     }
+}
+
+fn contains_ignore_ascii_case(haystack: &str, needle_lower: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle_lower.len())
+        .any(|window| window.eq_ignore_ascii_case(needle_lower))
 }
 
 /// Parses a "HTTP/1.1" string.

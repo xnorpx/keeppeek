@@ -131,6 +131,8 @@ WHEN EXISTS(SELECT 1 FROM archive_replicas WHERE kind='recording' AND recording_
 BEGIN SELECT RAISE(ABORT,'archive deletion protects the verified primary'); END;
 CREATE INDEX IF NOT EXISTS archive_replicas_pending_eviction
     ON archive_replicas(recording_id) WHERE kind='recording' AND local_evicted=2;
+CREATE INDEX IF NOT EXISTS archive_replicas_evicted_recordings
+    ON archive_replicas(recording_id) WHERE kind='recording' AND local_evicted!=0;
 CREATE INDEX IF NOT EXISTS archive_transfer_reservations
     ON archive_replicas(target_id,job_id,target_reserved_bytes,target_materialized_bytes)
     WHERE target_reserved_bytes>target_materialized_bytes;

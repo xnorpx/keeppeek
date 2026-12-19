@@ -64,14 +64,7 @@ pub fn remux(
     let (video_track, audio_track) = tracks(&reader)?;
     let mut remaining_samples = SAMPLES_MAX;
     reserve_samples(&reader, &mut remaining_samples)?;
-    let mut evidence = observe(
-        &mut reader,
-        &video_track,
-        &audio_track,
-        video,
-        options,
-        work,
-    )?;
+    let mut evidence = observe(&reader, &video_track, &audio_track, video, options, work)?;
     let video_samples = video_samples(&mut reader, &video_track, video, options, work)?;
     let audio_samples = audio_samples(
         audio_context,
@@ -219,7 +212,7 @@ fn reserve_samples(reader: &Reader<'_>, remaining: &mut u32) -> anyhow::Result<(
 }
 
 fn observe(
-    reader: &mut Reader<'_>,
+    reader: &Reader<'_>,
     video_track: &Track,
     audio_track: &Track,
     period: Period<'_>,
@@ -237,20 +230,30 @@ fn observe(
 }
 
 fn first_pts(
-    reader: &mut Reader<'_>,
+    reader: &Reader<'_>,
     track: &Track,
     period: Period<'_>,
     options: Options,
     work: &Work<'_>,
 ) -> anyhow::Result<Option<i64>> {
+    let mp4_track = reader
+        .tracks()
+        .get(&track.id)
+        .context("missing observed track")?;
+    let origin = (i128::from(period.recording_started_at_ms)
+        - i128::from(options.playback_origin_ms))
+    .checked_mul(i128::from(track.config.timescale))
+    .context("recording origin overflow")?
+    .div_euclid(1_000);
     let mut earliest = None;
-    for index in 1..=reader.sample_count(track.id)? {
+    for index in 1..=mp4_track.sample_count() {
         work.check()?;
-        let sample = reader
-            .read_sample(track.id, index)?
+        let timing = mp4_track
+            .sample_timing(index)?
             .context("missing observed sample")?;
-        let ticks = normalized_start(&sample, track.config.timescale, period, options)?
-            .checked_add(i128::from(sample.rendering_offset))
+        let ticks = timing
+            .presentation_time
+            .checked_add(origin)
             .context("observed PTS overflow")?;
         let micros = ticks
             .checked_mul(1_000_000)

@@ -139,7 +139,7 @@ impl Router {
         match query {
             RouterQuery::ListCameras => {
                 let mut cameras = self.cameras.values().cloned().collect::<Vec<_>>();
-                cameras.sort_unstable_by_key(|status| status.id.clone());
+                cameras.sort_unstable_by(|a, b| a.id.cmp(&b.id));
                 Ok(RouterResponse::Cameras(cameras))
             }
             RouterQuery::GetCamera(id) => self

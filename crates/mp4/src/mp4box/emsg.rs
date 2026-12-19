@@ -180,9 +180,7 @@ impl<W: Write> WriteBox<&mut W> for EmsgBox {
             _ => return Err(Error::InvalidData("version must be 0 or 1")),
         }
 
-        for &byte in &self.message_data {
-            writer.write_u8(byte)?;
-        }
+        writer.write_all(&self.message_data)?;
 
         Ok(size)
     }
@@ -214,10 +212,8 @@ fn read_null_terminated_utf8_string<R: Read + Seek>(reader: &mut R, end: u64) ->
 }
 
 fn write_null_terminated_str<W: Write>(writer: &mut W, string: &str) -> Result<()> {
-    for byte in string.bytes() {
-        writer.write_u8(byte)?;
-    }
-    writer.write_u8(0)?;
+    writer.write_all(string.as_bytes())?;
+    writer.write_all(&[0])?;
     Ok(())
 }
 

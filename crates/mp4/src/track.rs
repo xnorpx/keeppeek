@@ -190,6 +190,15 @@ struct FragmentSampleIndex {
     sizes: SamplePrefixes,
 }
 
+struct SampleMeta {
+    offset: u64,
+    size: u32,
+    start_time: u64,
+    duration: u32,
+    rendering_offset: i64,
+    is_sync: bool,
+}
+
 #[derive(Debug)]
 pub struct Mp4Track {
     pub trak: TrakBox,
@@ -1046,41 +1055,178 @@ impl Mp4Track {
         Ok(Some(Mp4SampleLocation { offset, size }))
     }
 
-    pub(crate) fn read_sample<R: Read + Seek>(
+    fn fragmented_sample_meta(&self, sample_id: u32) -> Result<Option<SampleMeta>> {
+        let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) else {
+            return Err(Error::BoxInTrafNotFound(self.track_id(), BoxType::TrafBox));
+        };
+        let traf = &self.trafs[traf_idx];
+        let base_offset = self
+            .traf_base_offsets
+            .get(traf_idx)
+            .copied()
+            .unwrap_or_else(|| traf.tfhd.base_data_offset.unwrap_or(0));
+        let default_size = traf
+            .tfhd
+            .default_sample_size
+            .unwrap_or(self.default_sample_size);
+        let default_duration = traf
+            .tfhd
+            .default_sample_duration
+            .unwrap_or(self.default_sample_duration);
+        let default_flags = traf
+            .tfhd
+            .default_sample_flags
+            .unwrap_or(self.default_sample_flags);
+
+        let mut offset = base_offset;
+        let mut size = default_size;
+        let mut start_time = self.fragment_indexes[traf_idx].start;
+        let mut duration = default_duration;
+        let mut flags = default_flags;
+        let mut rendering_offset = 0i64;
+
+        if let Some(trun) = &traf.trun {
+            let preceding_bytes = self.fragment_indexes[traf_idx].sizes.before(
+                &trun.sample_sizes,
+                default_size,
+                sample_idx,
+            )?;
+            offset = offset
+                .checked_add_signed(i64::from(trun.data_offset.unwrap_or(0)))
+                .and_then(|start| start.checked_add(preceding_bytes))
+                .ok_or(Error::InvalidData("fragment sample offset overflow"))?;
+            if let Some(&s) = trun.sample_sizes.get(sample_idx) {
+                size = s;
+            }
+            let elapsed = self.fragment_indexes[traf_idx].durations.before(
+                &trun.sample_durations,
+                default_duration,
+                sample_idx,
+            )?;
+            start_time = start_time
+                .checked_add(elapsed)
+                .ok_or(Error::InvalidData("fragment sample time overflow"))?;
+            if let Some(&d) = trun.sample_durations.get(sample_idx) {
+                duration = d;
+            }
+            if trun.flags & TrunBox::FLAG_SAMPLE_CTS != 0 {
+                let bits = *trun.sample_cts.get(sample_idx).ok_or_else(|| {
+                    Error::EntryInTrunNotFound(self.track_id(), BoxType::TrunBox, sample_id)
+                })?;
+                rendering_offset = match trun.version {
+                    0 => i64::from(bits),
+                    1 => i64::from(i32::from_be_bytes(bits.to_be_bytes())),
+                    _ => return Err(Error::InvalidData("unsupported composition-time version")),
+                };
+            }
+            if let Some(&sample_flags) = trun.sample_flags.get(sample_idx) {
+                flags = sample_flags;
+            } else if sample_idx == 0
+                && let Some(first_sample_flags) = trun.first_sample_flags
+            {
+                flags = first_sample_flags;
+            }
+        } else {
+            return Err(Error::BoxInTrafNotFound(self.track_id(), BoxType::TrunBox));
+        }
+
+        Ok(Some(SampleMeta {
+            offset,
+            size,
+            start_time,
+            duration,
+            rendering_offset,
+            is_sync: (flags & 0x0001_0000) == 0,
+        }))
+    }
+
+    pub(crate) fn read_sample_at<R: Read + Seek>(
         &self,
         reader: &mut R,
+        stream_end: u64,
+        reader_pos: &mut Option<u64>,
         sample_id: u32,
     ) -> Result<Option<Mp4Sample>> {
-        let sample_offset = match self.sample_offset(sample_id) {
-            Ok(offset) => offset,
-            Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        let sample_size = match self.sample_size(sample_id) {
-            Ok(size) => size,
-            Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
-            Err(err) => return Err(err),
+        let meta = if !self.trafs.is_empty() {
+            let Some(meta) = self.fragmented_sample_meta(sample_id)? else {
+                return Ok(None);
+            };
+            let sample_end = meta
+                .offset
+                .checked_add(u64::from(meta.size))
+                .ok_or(Error::InvalidData("sample offset overflow"))?;
+            if sample_end > stream_end {
+                return Err(Error::InvalidData("sample extends past end of stream"));
+            }
+            meta
+        } else {
+            let offset = match self.sample_offset(sample_id) {
+                Ok(offset) => offset,
+                Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            let size = match self.sample_size(sample_id) {
+                Ok(size) => size,
+                Err(Error::EntryInStblNotFound(_, _, _)) => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            let sample_end = offset
+                .checked_add(u64::from(size))
+                .ok_or(Error::InvalidData("sample offset overflow"))?;
+            if sample_end > stream_end {
+                return Err(Error::InvalidData("sample extends past end of stream"));
+            }
+            let Some(header) = self.sample_header(sample_id)? else {
+                return Ok(None);
+            };
+            SampleMeta {
+                offset,
+                size,
+                start_time: header.start_time,
+                duration: header.duration,
+                rendering_offset: header.rendering_offset,
+                is_sync: header.is_sync,
+            }
         };
 
-        let stream_len = reader.seek(SeekFrom::End(0))?;
-        let sample_end = sample_offset
-            .checked_add(u64::from(sample_size))
-            .ok_or(Error::InvalidData("sample offset overflow"))?;
-        if sample_end > stream_len {
-            return Err(Error::InvalidData("sample extends past end of stream"));
-        }
-        let alloc_size = usize::try_from(sample_size)
+        let sample_end = meta.offset + u64::from(meta.size);
+        let alloc_size = usize::try_from(meta.size)
             .map_err(|_| Error::InvalidData("sample size exceeds addressable memory"))?;
 
-        let mut buffer = vec![0x0u8; alloc_size];
-        reader.seek(SeekFrom::Start(sample_offset))?;
-        reader.read_exact(&mut buffer)?;
+        if *reader_pos != Some(meta.offset) {
+            let sought = match *reader_pos {
+                Some(current) => {
+                    if let Ok(delta) = i64::try_from(i128::from(meta.offset) - i128::from(current))
+                    {
+                        reader.seek(SeekFrom::Current(delta))
+                    } else {
+                        reader.seek(SeekFrom::Start(meta.offset))
+                    }
+                }
+                None => reader.seek(SeekFrom::Start(meta.offset)),
+            };
+            match sought {
+                Ok(pos) => *reader_pos = Some(pos),
+                Err(error) => {
+                    *reader_pos = None;
+                    return Err(error.into());
+                }
+            }
+        }
 
-        let Some(mut header) = self.sample_header(sample_id)? else {
-            return Ok(None);
-        };
-        header.bytes = Bytes::from(buffer);
-        Ok(Some(header))
+        let mut buffer = vec![0x0u8; alloc_size];
+        // Clear cached cursor before read_exact so partial/failed reads force an absolute seek next time.
+        *reader_pos = None;
+        reader.read_exact(&mut buffer)?;
+        *reader_pos = Some(sample_end);
+
+        Ok(Some(Mp4Sample {
+            start_time: meta.start_time,
+            duration: meta.duration,
+            rendering_offset: meta.rendering_offset,
+            is_sync: meta.is_sync,
+            bytes: Bytes::from(buffer),
+        }))
     }
 
     /// Returns timing and sync metadata without reading or allocating the encoded payload.
@@ -1507,7 +1653,10 @@ mod tests {
         };
         let track = Mp4Track::from(&trak);
         let mut reader = Cursor::new(vec![0u8; 16]);
-        let err = track.read_sample(&mut reader, 1).unwrap_err();
+        let mut pos = Some(0);
+        let err = track
+            .read_sample_at(&mut reader, 16, &mut pos, 1)
+            .unwrap_err();
         assert!(matches!(err, Error::InvalidData(_)));
     }
 }
