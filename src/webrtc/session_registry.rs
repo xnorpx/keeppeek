@@ -1,13 +1,13 @@
 use super::{ApiSessionControl, SessionId};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     thread::JoinHandle,
 };
 
 #[derive(Default)]
 pub(super) struct SessionRegistry {
-    api_sessions: Mutex<HashMap<SessionId, Arc<ApiSessionControl>>>,
+    api_sessions: RwLock<HashMap<SessionId, Arc<ApiSessionControl>>>,
     threads: Mutex<Vec<SessionThread>>,
     session_ids: Mutex<HashSet<SessionId>>,
 }
@@ -40,14 +40,14 @@ impl SessionRegistry {
 
     pub(super) fn contains_api(&self, session_id: SessionId) -> bool {
         self.api_sessions
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&session_id)
     }
 
     pub(super) fn api_control(&self, session_id: SessionId) -> Option<Arc<ApiSessionControl>> {
         self.api_sessions
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&session_id)
             .cloned()
@@ -55,21 +55,21 @@ impl SessionRegistry {
 
     pub(super) fn insert_api(&self, session_id: SessionId, control: Arc<ApiSessionControl>) {
         self.api_sessions
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session_id, control);
     }
 
     pub(super) fn remove_api(&self, session_id: SessionId) -> Option<Arc<ApiSessionControl>> {
         self.api_sessions
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&session_id)
     }
 
     pub(super) fn api_controls(&self) -> Vec<Arc<ApiSessionControl>> {
         self.api_sessions
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
@@ -78,7 +78,7 @@ impl SessionRegistry {
 
     pub(super) fn active_api_ids(&self) -> HashSet<SessionId> {
         self.api_sessions
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .copied()
@@ -87,7 +87,7 @@ impl SessionRegistry {
 
     pub(super) fn clear_api(&self) {
         self.api_sessions
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
@@ -105,6 +105,9 @@ impl SessionRegistry {
                 .threads
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !threads.iter().any(|thread| thread.handle.is_finished()) {
+                return;
+            }
             let mut active = Vec::with_capacity(threads.len());
             let mut finished = Vec::new();
             for thread in std::mem::take(&mut *threads) {

@@ -1,7 +1,8 @@
 //! AOM Dependency Descriptor RTP header extension and Annex-B video RTP packetizer.
 
-use crate::storage::VideoCodec;
+use crate::storage::{VideoCodec, nal};
 use std::fmt::Debug;
+use std::sync::Arc;
 use str0m::rtp::{ExtensionSerializer, ExtensionValues};
 
 /// RTP header extension URI for the AOM Dependency Descriptor.
@@ -96,8 +97,49 @@ impl ExtensionSerializer for DependencyDescriptorSerializer {
     }
 }
 
+/// Packetizes an AVCC/HVCC (4-byte length-prefixed) video frame directly into shared RFC 6184
+/// (H.264) or RFC 7798 (H.265) RTP payloads capped at `max_payload` bytes each.
+///
+/// Sharing `Arc<[u8]>` payloads across viewers avoids both AVCC→Annex-B conversion and per-viewer
+/// packetization copies (`str0m::rtp::RtpWrite` stores `Arc<[u8]>` natively).
+pub fn packetize_avcc(codec: VideoCodec, avcc: &[u8], max_payload: usize) -> Vec<Arc<[u8]>> {
+    assert!(
+        max_payload >= 4,
+        "RTP video payload ceiling must accommodate FU headers"
+    );
+    let est_packets = avcc.len() / max_payload.saturating_sub(3).max(1) + 4;
+    let mut packets = Vec::with_capacity(est_packets);
+    let mut stack_scratch = [0u8; MAX_RTP_VIDEO_PAYLOAD_BYTES];
+    let mut heap_scratch = if max_payload > MAX_RTP_VIDEO_PAYLOAD_BYTES {
+        vec![0u8; max_payload]
+    } else {
+        Vec::new()
+    };
+    let scratch: &mut [u8] = if max_payload <= MAX_RTP_VIDEO_PAYLOAD_BYTES {
+        &mut stack_scratch[..max_payload]
+    } else {
+        &mut heap_scratch[..max_payload]
+    };
+
+    nal::for_each_avcc_nalu(avcc, |nal| {
+        if nal.is_empty() {
+            return;
+        }
+        if nal.len() <= max_payload {
+            packets.push(Arc::<[u8]>::from(nal));
+            return;
+        }
+        match codec {
+            VideoCodec::H264 => fragment_h264_fua_arc(nal, max_payload, scratch, &mut packets),
+            VideoCodec::H265 => fragment_h265_fu_arc(nal, max_payload, scratch, &mut packets),
+        }
+    });
+    packets
+}
+
 /// Packetizes an Annex-B encoded video frame into RFC 6184 (H.264) or RFC 7798 (H.265) RTP
 /// payloads capped at `max_payload` bytes each.
+#[cfg(test)]
 pub fn packetize_annexb(codec: VideoCodec, annexb: &[u8], max_payload: usize) -> Vec<Vec<u8>> {
     // ponytail: Direct Annex-B packetization replaces str0m's private internal packetizer so
     // StreamTx::write_rtp can attach per-packet DependencyDescriptor values (start_of_frame /
@@ -123,6 +165,7 @@ pub fn packetize_annexb(codec: VideoCodec, annexb: &[u8], max_payload: usize) ->
     packets
 }
 
+#[cfg(test)]
 fn annexb_nals(annexb: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut pos = 0;
     let len = annexb.len();
@@ -169,6 +212,61 @@ fn annexb_nals(annexb: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
+fn fragment_h264_fua_arc(
+    nal: &[u8],
+    max_payload: usize,
+    scratch: &mut [u8],
+    out: &mut Vec<Arc<[u8]>>,
+) {
+    if nal.len() < 2 {
+        return;
+    }
+    let header = nal[0];
+    let fu_indicator = (header & 0xE0) | 28;
+    let nal_type = header & 0x1F;
+    let body = &nal[1..];
+    let chunk_size = max_payload - 2;
+    let total_chunks = body.len().div_ceil(chunk_size);
+    for (idx, chunk) in body.chunks(chunk_size).enumerate() {
+        let start = u8::from(idx == 0) << 7;
+        let end = u8::from(idx + 1 == total_chunks) << 6;
+        let pkt_len = 2 + chunk.len();
+        scratch[0] = fu_indicator;
+        scratch[1] = start | end | nal_type;
+        scratch[2..pkt_len].copy_from_slice(chunk);
+        out.push(Arc::<[u8]>::from(&scratch[..pkt_len]));
+    }
+}
+
+fn fragment_h265_fu_arc(
+    nal: &[u8],
+    max_payload: usize,
+    scratch: &mut [u8],
+    out: &mut Vec<Arc<[u8]>>,
+) {
+    if nal.len() < 3 {
+        return;
+    }
+    let header_0 = nal[0];
+    let header_1 = nal[1];
+    let payload_hdr_0 = (header_0 & 0x81) | (49 << 1);
+    let nal_type = (header_0 >> 1) & 0x3F;
+    let body = &nal[2..];
+    let chunk_size = max_payload - 3;
+    let total_chunks = body.len().div_ceil(chunk_size);
+    for (idx, chunk) in body.chunks(chunk_size).enumerate() {
+        let start = u8::from(idx == 0) << 7;
+        let end = u8::from(idx + 1 == total_chunks) << 6;
+        let pkt_len = 3 + chunk.len();
+        scratch[0] = payload_hdr_0;
+        scratch[1] = header_1;
+        scratch[2] = start | end | nal_type;
+        scratch[3..pkt_len].copy_from_slice(chunk);
+        out.push(Arc::<[u8]>::from(&scratch[..pkt_len]));
+    }
+}
+
+#[cfg(test)]
 fn fragment_h264_fua(nal: &[u8], max_payload: usize, out: &mut Vec<Vec<u8>>) {
     if nal.len() < 2 {
         return;
@@ -191,6 +289,7 @@ fn fragment_h264_fua(nal: &[u8], max_payload: usize, out: &mut Vec<Vec<u8>>) {
     }
 }
 
+#[cfg(test)]
 fn fragment_h265_fu(nal: &[u8], max_payload: usize, out: &mut Vec<Vec<u8>>) {
     if nal.len() < 3 {
         return;
@@ -346,5 +445,40 @@ mod tests {
             reassembled_idr.extend_from_slice(&frag[3..]);
         }
         assert_eq!(reassembled_idr, idr);
+    }
+
+    #[test]
+    fn packetize_avcc_matches_packetize_annexb_for_h264_and_h265() {
+        let mut h264_avcc = Vec::new();
+        let sps = [0x67, 0x42, 0x00, 0x1F];
+        let mut idr = vec![0x65];
+        idr.extend((0..40).map(|i| (i * 7) as u8));
+        for nalu in [&sps[..], &idr[..]] {
+            h264_avcc.extend_from_slice(&(nalu.len() as u32).to_be_bytes());
+            h264_avcc.extend_from_slice(nalu);
+        }
+        let h264_annexb = nal::avcc_to_annexb(&h264_avcc);
+        let expected_h264 = packetize_annexb(VideoCodec::H264, &h264_annexb, 12);
+        let actual_h264: Vec<Vec<u8>> = packetize_avcc(VideoCodec::H264, &h264_avcc, 12)
+            .into_iter()
+            .map(|pkt| pkt.to_vec())
+            .collect();
+        assert_eq!(actual_h264, expected_h264);
+
+        let mut h265_avcc = Vec::new();
+        let vps = [0x40, 0x01, 0x0C];
+        let mut hevc_idr = vec![0x26, 0x01];
+        hevc_idr.extend((0..36).map(|i| (i * 5) as u8));
+        for nalu in [&vps[..], &hevc_idr[..]] {
+            h265_avcc.extend_from_slice(&(nalu.len() as u32).to_be_bytes());
+            h265_avcc.extend_from_slice(nalu);
+        }
+        let h265_annexb = nal::avcc_to_annexb(&h265_avcc);
+        let expected_h265 = packetize_annexb(VideoCodec::H265, &h265_annexb, 12);
+        let actual_h265: Vec<Vec<u8>> = packetize_avcc(VideoCodec::H265, &h265_avcc, 12)
+            .into_iter()
+            .map(|pkt| pkt.to_vec())
+            .collect();
+        assert_eq!(actual_h265, expected_h265);
     }
 }

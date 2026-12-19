@@ -103,17 +103,37 @@ impl AudioQueue {
     }
 }
 
+const ALAW_DECODE_LUT: [i16; 256] = {
+    let mut lut = [0i16; 256];
+    let mut i = 0;
+    while i < 256 {
+        lut[i] = decode_alaw(i as u8);
+        i += 1;
+    }
+    lut
+};
+
+const ULAW_DECODE_LUT: [i16; 256] = {
+    let mut lut = [0i16; 256];
+    let mut i = 0;
+    while i < 256 {
+        lut[i] = decode_ulaw(i as u8);
+        i += 1;
+    }
+    lut
+};
+
 pub fn decode_g711(codec: AudioCodec, data: &[u8]) -> Option<Bytes> {
-    let decode = match codec {
-        AudioCodec::G711Alaw => decode_alaw,
-        AudioCodec::G711Ulaw => decode_ulaw,
+    let lut = match codec {
+        AudioCodec::G711Alaw => &ALAW_DECODE_LUT,
+        AudioCodec::G711Ulaw => &ULAW_DECODE_LUT,
         _ => return None,
     };
-    let mut pcm = Vec::with_capacity(data.len().saturating_mul(2));
+    let mut pcm = crate::buffer_pool::take(data.len().saturating_mul(2));
     for &sample in data {
-        pcm.extend_from_slice(&decode(sample).to_le_bytes());
+        pcm.extend_from_slice(&lut[usize::from(sample)].to_le_bytes());
     }
-    Some(Bytes::from(pcm))
+    Some(pcm.into_bytes())
 }
 
 pub fn encode_g711(codec: AudioCodec, pcm: &[u8]) -> Option<Bytes> {
@@ -122,16 +142,16 @@ pub fn encode_g711(codec: AudioCodec, pcm: &[u8]) -> Option<Bytes> {
         AudioCodec::G711Ulaw => encode_ulaw,
         _ => return None,
     };
-    let mut encoded = Vec::with_capacity(pcm.len() / 2);
+    let mut encoded = crate::buffer_pool::take(pcm.len() / 2);
     for &[low, high] in pcm.as_chunks::<2>().0 {
         encoded.push(encode(i16::from_le_bytes([low, high])));
     }
-    Some(Bytes::from(encoded))
+    Some(encoded.into_bytes())
 }
 
-fn decode_alaw(encoded: u8) -> i16 {
+const fn decode_alaw(encoded: u8) -> i16 {
     let value = encoded ^ 0x55;
-    let magnitude = i16::from(value & 0x0f) << 4;
+    let magnitude = ((value & 0x0f) as i16) << 4;
     let exponent = (value >> 4) & 0x07;
     let magnitude = if exponent == 0 {
         magnitude + 8
@@ -145,9 +165,9 @@ fn decode_alaw(encoded: u8) -> i16 {
     }
 }
 
-fn decode_ulaw(encoded: u8) -> i16 {
+const fn decode_ulaw(encoded: u8) -> i16 {
     let value = !encoded;
-    let magnitude = ((i16::from(value & 0x0f) << 3) + 0x84) << ((value >> 4) & 0x07);
+    let magnitude = ((((value & 0x0f) as i16) << 3) + 0x84) << ((value >> 4) & 0x07);
     if value & 0x80 == 0 {
         0x84 - magnitude
     } else {
