@@ -39,6 +39,7 @@
 		type KeyboardOverlayMode
 	} from '$lib/keyboard-shortcuts';
 	import { workspaceAccessChanged, type AccessConnectionState } from '$lib/access';
+	import { isBatterySleeping } from '$lib/peek-camera';
 	import type { ReportingAuditPayload, ReportingStatus, ServerHealthResponse } from '$lib/types';
 	import { setShellHealthPublisher } from '$lib/shell-health-context';
 	import {
@@ -190,6 +191,20 @@
 			];
 		}
 		const totals = shellHealth.totals;
+		const sleepingCameras = shellHealth.cameras.filter(
+			(camera) =>
+				isBatterySleeping(camera) &&
+				camera.state === 'stopped' &&
+				camera.dimensions?.transport_connected !== true
+		).length;
+		const readyCameras = Math.min(
+			totals.configured_cameras,
+			totals.connected_cameras + sleepingCameras
+		);
+		const camerasLabel =
+			sleepingCameras > 0
+				? `Cameras connected: ${totals.connected_cameras} of ${totals.configured_cameras} (${sleepingCameras} sleeping)`
+				: `Cameras connected: ${totals.connected_cameras} of ${totals.configured_cameras}`;
 		const activeSessions = shellHealth.webrtc.active_sessions;
 		const clientSessions = shellHealth.webrtc.browser_sessions;
 		return [
@@ -207,8 +222,8 @@
 			{
 				id: 'cameras',
 				value: `${totals.connected_cameras}/${totals.configured_cameras}`,
-				label: `Cameras connected: ${totals.connected_cameras} of ${totals.configured_cameras}`,
-				tone: ratioTone(totals.connected_cameras, totals.configured_cameras)
+				label: camerasLabel,
+				tone: ratioTone(readyCameras, totals.configured_cameras)
 			},
 			{
 				id: 'recording',
