@@ -51,12 +51,14 @@ describe('McpAccessControlClient', () => {
 		expect(loaded.configurationRevision).toBe('rev-1');
 
 		await client.setEnabled(true, true, 'rev-1');
+		await client.setDataAccess(true, false, true, 'rev-1');
 		await client.silenceLongEnabledWarning('rev-1');
 		await client.setEnabled(false, false, 'rev-1');
 
 		expect(seen).toEqual([
 			{ action: 'get' },
 			{ action: 'setEnabled', enabled: true, confirm: true },
+			{ action: 'setDataAccess' },
 			{ action: 'silenceLongEnabledWarning' },
 			{ action: 'setEnabled', enabled: false, confirm: false }
 		]);
@@ -73,6 +75,9 @@ describe('McpAccessControlClient', () => {
 			'Explicit confirmation is required'
 		);
 		await expect(client.setEnabled(false, false, '')).rejects.toThrow('Reload MCP settings');
+		await expect(client.setDataAccess(true, false, true, '')).rejects.toThrow(
+			'Reload MCP settings'
+		);
 		await expect(client.silenceLongEnabledWarning('   ')).rejects.toThrow('Reload MCP settings');
 		expect(calls).toBe(0);
 	});

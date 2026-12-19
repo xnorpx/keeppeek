@@ -63,9 +63,9 @@ Copy the exported skill folder into your assistant's skills directory, or point 
 
 All MCP server settings live in `config.toml` under `[mcp]`. Every flag that opens network access, writes config, writes camera hardware settings, captures snapshots, or captures raw traffic defaults to `false`.
 
-A **human Administrator** can enable or disable MCP live without restarting in **Settings → Integrations → MCP server**. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation to enable. Remote Bearer-key sessions cannot enable MCP or silence warnings.
+A **human Administrator** can enable or disable MCP and toggle `allow_data_management` or `allow_destructive_data_writes` live in **Settings → Integrations → MCP server**. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation when raising access. Remote Bearer-key sessions cannot enable MCP, raise data-access flags, or silence warnings.
 
-To change policy flags (`allow_writes`, `allow_snapshots`, `allow_camera_device_writes`, `allow_camera_debugging`, `debug_camera_ids`, or payload/rate caps), stop KeepPeek, edit `[mcp]` in `config.toml`, and restart:
+To change other policy flags (`allow_writes`, `allow_snapshots`, `allow_camera_device_writes`, `allow_camera_debugging`, `debug_camera_ids`, `data_camera_ids`, or payload/rate caps), stop KeepPeek, edit `[mcp]` in `config.toml`, and restart:
 
 ```toml
 [mcp]
@@ -74,45 +74,55 @@ allow_writes = false
 allow_snapshots = false
 allow_camera_device_writes = false
 allow_camera_debugging = false
+allow_data_management = false
+allow_destructive_data_writes = false
 debug_camera_ids = []
+data_camera_ids = []
 max_concurrent_requests = 4
 max_response_bytes = 65536
 request_timeout_seconds = 15
 max_snapshot_bytes = 262144
 max_snapshot_dimension = 1280
 snapshot_min_interval_seconds = 5
+max_timeline_sample_frames = 8
 max_debug_capture_bytes = 67108864
 max_debug_storage_bytes = 536870912
 ```
 
-| Field                                   | Type                   | Default     | Allowed range                     | Meaning                                                                                                                                                                           |
-| --------------------------------------- | ---------------------- | ----------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                               | `bool`                 | `false`     | `true`/`false`                    | Enables `POST /mcp` and loopback `/mcp/secret-entry`. Toggle live via Web UI or `disable_mcp_access`.                                                                             |
-| `enabled_at_unix_secs`                  | Optional `u64`         | Absent      | `1..=i64::MAX`                    | Server-managed Unix timestamp set when `enabled` becomes `true`. Drives the 7-day warning and clears when disabled.                                                               |
-| `long_enabled_warning_silenced`         | `bool`                 | `false`     | `true`/`false`                    | Human Administrator flag silencing the 7-day enabled MCP warning for the current stretch. Clears when disabled.                                                                   |
-| `camera_debugging_warning_silenced_ids` | Optional `Vec<String>` | Absent      | `0..=256` IDs (`1..=128` B ASCII) | Snapshot of `debug_camera_ids` acknowledged when silencing the camera-debugging warning (`[]` means all cameras). Resets if scope expands or `allow_camera_debugging` re-enables. |
-| `allow_writes`                          | `bool`                 | `false`     | `true`/`false`                    | Permits Administrator KeepPeek configuration write tools after explicit approval.                                                                                                 |
-| `allow_camera_device_writes`            | `bool`                 | `false`     | `true`/`false`                    | Permits live on-camera hardware writes via `update_camera_device_settings` (`dry_run: false`).                                                                                    |
-| `allow_snapshots`                       | `bool`                 | `false`     | `true`/`false`                    | Permits privacy-gated single-frame snapshots via `get_camera_snapshot` and `get_event_snapshot`.                                                                                  |
-| `allow_camera_debugging`                | `bool`                 | `false`     | `true`/`false`                    | Developer opt-in for raw packet/bitstream capture (`camera_debugging`). See [MCP debugging guide](https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md).            |
-| `max_concurrent_requests`               | `usize`                | `4`         | `1..=32`                          | Maximum simultaneous in-flight MCP requests.                                                                                                                                      |
-| `max_response_bytes`                    | `usize`                | `65536`     | `4096..=262144`                   | Maximum serialized JSON-RPC response size in bytes (`get_camera_snapshot` and `get_event_snapshot` use `max_snapshot_bytes`).                                                     |
-| `request_timeout_seconds`               | `u64`                  | `15`        | `1..=60`                          | Server-side deadline per MCP request, in seconds.                                                                                                                                 |
-| `max_snapshot_bytes`                    | `usize`                | `262144`    | `16384..=1048576`                 | Maximum encoded JPEG size for `get_camera_snapshot` and `get_event_snapshot`, in bytes (plus base64 and metadata overhead).                                                       |
-| `max_snapshot_dimension`                | `u32`                  | `1280`      | `160..=1920`                      | Maximum width or height of returned snapshot frames, in pixels.                                                                                                                   |
-| `snapshot_min_interval_seconds`         | `u64`                  | `5`         | `1..=300`                         | Minimum interval between snapshot captures per camera, in seconds.                                                                                                                |
-| `max_debug_capture_bytes`               | `usize`                | `67108864`  | `1048576..=268435456`             | Maximum byte budget for one camera debug capture session (`64 MiB` default, `1 MiB`–`256 MiB`).                                                                                   |
-| `max_debug_storage_bytes`               | `u64`                  | `536870912` | `16777216..=4294967296`           | Maximum retained disk storage budget for camera debug captures (`512 MiB` default, `16 MiB`–`4 GiB`).                                                                             |
-| `debug_camera_ids`                      | `Vec<String>`          | `[]`        | `0..=256` IDs (`1..=128` B ASCII) | Optional allowlist of camera IDs permitted for MCP camera debugging. Empty list permits all cameras.                                                                              |
+| Field                                          | Type                   | Default     | Allowed range                     | Meaning                                                                                                                                                                           |
+| ---------------------------------------------- | ---------------------- | ----------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                                      | `bool`                 | `false`     | `true`/`false`                    | Enables `POST /mcp` and loopback `/mcp/secret-entry`. Toggle live via Web UI or `disable_mcp_access`.                                                                             |
+| `enabled_at_unix_secs`                         | Optional `u64`         | Absent      | `1..=i64::MAX`                    | Server-managed Unix timestamp set when `enabled` becomes `true`. Drives the 7-day warning and clears when disabled.                                                               |
+| `long_enabled_warning_silenced`                | `bool`                 | `false`     | `true`/`false`                    | Human Administrator flag silencing the 7-day enabled MCP warning for the current stretch. Clears when disabled.                                                                   |
+| `camera_debugging_warning_silenced_ids`        | Optional `Vec<String>` | Absent      | `0..=256` IDs (`1..=128` B ASCII) | Snapshot of `debug_camera_ids` acknowledged when silencing the camera-debugging warning (`[]` means all cameras). Resets if scope expands or `allow_camera_debugging` re-enables. |
+| `data_management_warning_silenced_ids`         | Optional `Vec<String>` | Absent      | `0..=256` IDs (`1..=128` B ASCII) | Snapshot of `data_camera_ids` acknowledged when silencing the data-management warning (`[]` means all cameras). Resets if scope expands or `allow_data_management` re-enables.    |
+| `destructive_data_writes_warning_silenced_ids` | Optional `Vec<String>` | Absent      | `0..=256` IDs (`1..=128` B ASCII) | Snapshot of `data_camera_ids` acknowledged when silencing the destructive-writes warning (`[]` means all cameras). Resets if scope expands or flag re-enables.                    |
+| `allow_writes`                                 | `bool`                 | `false`     | `true`/`false`                    | Permits Administrator KeepPeek configuration write tools after explicit approval.                                                                                                 |
+| `allow_camera_device_writes`                   | `bool`                 | `false`     | `true`/`false`                    | Permits live on-camera hardware writes via `update_camera_device_settings` (`dry_run: false`).                                                                                    |
+| `allow_snapshots`                              | `bool`                 | `false`     | `true`/`false`                    | Permits privacy-gated single-frame snapshots and timeline frame sampling.                                                                                                         |
+| `allow_camera_debugging`                       | `bool`                 | `false`     | `true`/`false`                    | Developer opt-in for raw packet/bitstream capture (`camera_debugging`). See [MCP debugging guide](https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md).            |
+| `allow_data_management`                        | `bool`                 | `false`     | `true`/`false`                    | Administrator opt-in for non-destructive data tools such as `manage_saved_searches`, exports, triage, bookmarks, and retention pins.                                              |
+| `allow_destructive_data_writes`                | `bool`                 | `false`     | `true`/`false`                    | Administrator opt-in for irreversible plan-then-confirm recording and event history deletion.                                                                                     |
+| `max_concurrent_requests`                      | `usize`                | `4`         | `1..=32`                          | Maximum simultaneous in-flight MCP requests.                                                                                                                                      |
+| `max_response_bytes`                           | `usize`                | `65536`     | `4096..=262144`                   | Maximum serialized JSON-RPC response size in bytes (`get_camera_snapshot` and `get_event_snapshot` use `max_snapshot_bytes`).                                                     |
+| `request_timeout_seconds`                      | `u64`                  | `15`        | `1..=60`                          | Server-side deadline per MCP request, in seconds.                                                                                                                                 |
+| `max_snapshot_bytes`                           | `usize`                | `262144`    | `16384..=1048576`                 | Maximum encoded JPEG size for `get_camera_snapshot` and `get_event_snapshot`, in bytes (plus base64 and metadata overhead).                                                       |
+| `max_snapshot_dimension`                       | `u32`                  | `1280`      | `160..=1920`                      | Maximum width or height of returned snapshot frames, in pixels.                                                                                                                   |
+| `snapshot_min_interval_seconds`                | `u64`                  | `5`         | `1..=300`                         | Minimum interval between snapshot captures per camera, in seconds.                                                                                                                |
+| `max_timeline_sample_frames`                   | `u32`                  | `8`         | `1..=16`                          | Maximum frames returned per timeline frame-sampling call.                                                                                                                         |
+| `max_debug_capture_bytes`                      | `usize`                | `67108864`  | `1048576..=268435456`             | Maximum byte budget for one camera debug capture session (`64 MiB` default, `1 MiB`–`256 MiB`).                                                                                   |
+| `max_debug_storage_bytes`                      | `u64`                  | `536870912` | `16777216..=4294967296`           | Maximum retained disk storage budget for camera debug captures (`512 MiB` default, `16 MiB`–`4 GiB`).                                                                             |
+| `debug_camera_ids`                             | `Vec<String>`          | `[]`        | `0..=256` IDs (`1..=128` B ASCII) | Optional allowlist of camera IDs permitted for MCP camera debugging. Empty list permits all cameras.                                                                              |
+| `data_camera_ids`                              | `Vec<String>`          | `[]`        | `0..=256` IDs (`1..=128` B ASCII) | Optional allowlist of camera IDs permitted for MCP data management and destructive data writes. Empty list permits all cameras.                                                   |
 
 ### Human-only enable, agent self-disable, and 7-day warning
 
 MCP access serves as a temporary maintenance surface rather than a permanent open door:
 
 - **Agent self-disable (`disable_mcp_access`):** An Administrator agent can turn off MCP by calling `disable_mcp_access` with `{ "confirm": true }` and an optional `reason`. This works even when `[mcp].allow_writes = false`, unless `--read-only` or `X-KeepPeek-MCP-Read-Only: true` blocks it. KeepPeek persists `[mcp].enabled = false` (failing safe live if persistence fails), drops pending `/mcp/secret-entry` handoffs, and switches `/mcp` to `404` immediately.
-- **Human-only enable and warning silence:** No MCP tool can enable MCP or silence warnings. Enabling MCP or silencing warnings over WebRTC (`keeppeek.mcp-access.v1`) requires a **human Administrator** (trusted local network or interactive OIDC/identity-proxy browser session) and rejects Bearer keys with `403`.
-- **Bearer restore boundaries:** Bearer-authenticated `POST /config/apply` calls return `403` if they try to enable `[mcp]`, silence warnings, raise `[mcp]` write/snapshot flags, or change `[access]`, `[external_auth]`, or `[external_identities]` policy.
-- **7-day and camera-debugging warnings:** KeepPeek raises an Administrator warning (`scope: "mcp"`) in health and the Web UI when `[mcp].enabled` stays `true` for `>= 7` days unsilenced. It raises the same warning when `allow_camera_debugging = true` stays unsilenced for the current scope. Use **Disable MCP** or **Silence warning** directly in the banner. Disabling and re-enabling MCP resets the timer and clears silence records.
+- **Human-only enable and warning silence:** No MCP tool can enable MCP, raise data-access flags, or silence warnings. Enabling MCP, raising `allow_data_management` or `allow_destructive_data_writes`, or silencing warnings over WebRTC (`keeppeek.mcp-access.v1`) requires a **human Administrator** (trusted local network or interactive OIDC/identity-proxy browser session). KeepPeek rejects Bearer keys with `403`.
+- **Bearer restore boundaries:** Bearer-authenticated `POST /config/apply` calls return `403` if they try to enable `[mcp]`, silence warnings, reset `enabled_at_unix_secs`, raise `[mcp]` capability flags or `max_timeline_sample_frames`, expand `debug_camera_ids` or `data_camera_ids`, or change `[access]`, `[external_auth]`, or `[external_identities]` policy.
+- **7-day, debugging, and data-access warnings:** KeepPeek raises an Administrator warning (`scope: "mcp"`) in health and the Web UI when `[mcp].enabled` stays `true` for `>= 7` days unsilenced. It also raises this warning when `allow_camera_debugging`, `allow_data_management`, or `allow_destructive_data_writes` stays unsilenced for the active scope. Use **Disable MCP**, **Disable data access**, or **Silence warning** directly in the banner or panel. Disabling and re-enabling MCP resets the timer and clears silence records.
 
 See [Configuration reference](./configuration-reference.md#mcp-server) for complete `[mcp]` serialization and validation details.
 
@@ -227,41 +237,43 @@ http://127.0.0.1:<port>/mcp/secret-entry?token=<256-bit-single-use-token>
 - `/mcp/secret-entry` accepts loopback peers only. KeepPeek rejects non-loopback connections, proxy-forwarded requests, non-loopback `Host` headers, and cross-origin `POST` calls with `403`. When `[mcp].enabled = false`, it returns `404`.
 - Form responses enforce `Cache-Control: no-store`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`, and a strict Content Security Policy.
 
-## Available MCP tools (38 total) and resources
+## Available MCP tools (41 total) and resources
 
 KeepPeek also exposes three read-only MCP resources via `resources/list` and `resources/read`: `keeppeek://health`, `keeppeek://config/summary` (Administrator), and `keeppeek://logs/recent` (Administrator). All pass through `SecretRedactor`.
 
-### Read-only, dry-run, onboarding, and secret-handoff tools (25)
+### Read-only, dry-run, onboarding, and secret-handoff tools (27)
 
 These tools never change persisted KeepPeek configuration or on-camera hardware settings. `plan_configuration_change` always runs as a dry-run preview and stays available when `allow_writes = false`.
 
-| Tool                         | Minimum role  | Purpose                                                                                                               |
-| ---------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                          |
-| `search_events`              | User          | Search stored events across permitted cameras (bounded `limit`, default 25, max 100).                                 |
-| `get_recording_coverage`     | User          | Inspect recorded intervals and coverage gaps for permitted cameras over a bounded time window.                        |
-| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                        |
-| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                    |
-| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                         |
-| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                     |
-| `plan_configuration_change`  | Administrator | Test a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                       |
-| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                   |
-| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                        |
-| `get_homekit_status`         | Administrator | Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).    |
-| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                             |
-| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.    |
-| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5), returning refs only.    |
-| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.            |
-| `get_secret_entry_status`    | Administrator | Read whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).         |
-| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                   |
-| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                                  |
-| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                     |
-| `get_metrics_snapshot`       | Administrator | Read parsed server, camera, and storage Prometheus metrics as structured JSON (`generated_at_ms`).                    |
-| `inspect_camera_pipeline`    | Administrator | Read live camera ingest backend, stream, health, and profile summary without enabling `[mcp].allow_camera_debugging`. |
-| `get_access_audit`           | Administrator | Inspect redacted access, credential, and MCP audit log entries.                                                       |
-| `list_operational_events`    | Administrator | List bounded system and camera operational events without raw credentials.                                            |
-| `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                 |
-| `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                            |
+| Tool                         | Minimum role  | Purpose                                                                                                                              |
+| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                                         |
+| `search_events`              | User          | Search stored events with object-class, zone, confidence, origin, workflow, and HMAC-sealed pagination filters (max 100 per page).   |
+| `get_activity_summary`       | User          | Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons over permitted cameras. |
+| `list_saved_searches`        | User          | List owner-scoped saved event searches from `[saved_event_searches]`.                                                                |
+| `get_recording_coverage`     | User          | Inspect paginated recorded intervals and coverage gaps for permitted cameras over a bounded time window (`page_token` supported).    |
+| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                                       |
+| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                                   |
+| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                                        |
+| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                                    |
+| `plan_configuration_change`  | Administrator | Test a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                                      |
+| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                                  |
+| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                                       |
+| `get_homekit_status`         | Administrator | Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).                   |
+| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                                            |
+| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.                   |
+| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5), returning refs only.                   |
+| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.                           |
+| `get_secret_entry_status`    | Administrator | Read whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).                        |
+| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                                  |
+| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                                                 |
+| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                                    |
+| `get_metrics_snapshot`       | Administrator | Read parsed server, camera, and storage Prometheus metrics as structured JSON (`generated_at_ms`).                                   |
+| `inspect_camera_pipeline`    | Administrator | Read live camera ingest backend, stream, health, and profile summary without enabling `[mcp].allow_camera_debugging`.                |
+| `get_access_audit`           | Administrator | Inspect redacted access, credential, and MCP audit log entries.                                                                      |
+| `list_operational_events`    | Administrator | List bounded system and camera operational events without raw credentials.                                                           |
+| `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                                |
+| `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                                           |
 
 ### Opt-in KeepPeek configuration and device control write tools (8)
 
@@ -278,10 +290,11 @@ Configuration and live camera control write tools require `[mcp].allow_writes = 
 | `control_camera_ptz`           | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive movement (`move`, `stop`, `goto_preset`) with non-blocking stop timer.       |
 | `restart_camera_ingress`       | Administrator | Request an immediate restart of one camera's live ingest worker.                                                                                  |
 
-### Opt-in on-camera hardware write, snapshot, debug, and governance tools (5)
+### Opt-in data management, hardware write, snapshot, debug, and governance tools (6)
 
 | Tool                            | Minimum role  | Gate & purpose                                                                                                                                                                                                          |
 | ------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `manage_saved_searches`         | Administrator | Create, update, or remove owner-scoped saved searches when `[mcp].allow_data_management = true`, within `data_camera_ids` scope, and without `--read-only`.                                                             |
 | `update_camera_device_settings` | Administrator | Defaults to `dry_run: true` (redacted diff). Live writes (`dry_run: false`) need `[mcp].allow_camera_device_writes = true` and no `--read-only`. Always rejects firmware, reboot, network, and password writes (`403`). |
 | `get_camera_snapshot`           | User          | Capture one privacy-gated, downscaled JPEG frame for a permitted camera when `[mcp].allow_snapshots = true`.                                                                                                            |
 | `get_event_snapshot`            | User          | Return one privacy-gated, single-frame JPEG still for an authorized event when `[mcp].allow_snapshots = true`.                                                                                                          |

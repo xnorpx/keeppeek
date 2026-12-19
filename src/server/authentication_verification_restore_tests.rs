@@ -519,6 +519,38 @@ fn bearer_config_apply_cannot_enable_mcp_silence_warning_or_reset_timestamp() {
         403
     );
 
+    for escalated_section in [
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\nallow_data_management = true\n",
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\nallow_destructive_data_writes = true\n",
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\nmax_timeline_sample_frames = 16\n",
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\ndata_management_warning_silenced_ids = []\n",
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\ndestructive_data_writes_warning_silenced_ids = []\n",
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\ncamera_debugging_warning_silenced_ids = []\n",
+    ] {
+        let escalated_zip = bundle_with_mcp_section(&tmp_base, escalated_section);
+        assert_eq!(
+            apply_archive_as(&fixture, bearer_admin.clone(), &escalated_zip).status_code,
+            403,
+            "Bearer restore must reject: {escalated_section}"
+        );
+    }
+
+    // Human enables scoped data management; Bearer cannot widen data_camera_ids.
+    config::mcp::update(&path, None, |mcp| {
+        mcp.allow_data_management = true;
+        mcp.data_camera_ids = vec!["cam-1".to_owned()];
+        Ok(())
+    })
+    .unwrap();
+    let widened_data_zip = bundle_with_mcp_section(
+        &tmp_base,
+        "[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\nallow_data_management = true\ndata_camera_ids = []\n",
+    );
+    assert_eq!(
+        apply_archive_as(&fixture, bearer_admin.clone(), &widened_data_zip).status_code,
+        403
+    );
+
     let widen_local_zip = bundle_with_mcp_section(
         &tmp_base,
         "[access]\nlocal_networks = [\"0.0.0.0/0\"]\n\n[mcp]\nenabled = true\nenabled_at_unix_secs = 1700000000\n",

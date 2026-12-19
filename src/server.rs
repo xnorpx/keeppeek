@@ -124,6 +124,7 @@ mod mcp_camera_debug;
 mod mcp_catalog_probe;
 mod mcp_device_settings;
 mod mcp_diagnostics;
+mod mcp_events;
 mod mcp_homekit;
 mod mcp_schemas;
 mod mcp_secret_handoff;
@@ -13368,6 +13369,9 @@ fn collect_server_health(
     let mcp_config = state.mcp.config();
     append_server_health_issues(&system, &storage, &webrtc, &mcp_config, &mut issues);
     if let Some(issue) = crate::health::mcp_camera_debugging_health_issue(&mcp_config) {
+        issues.push(issue);
+    }
+    if let Some(issue) = crate::health::mcp_data_access_health_issue(&mcp_config) {
         issues.push(issue);
     }
     let status = server_health_status(&issues);

@@ -72,6 +72,29 @@ export class McpAccessControlClient {
 		return result.value;
 	}
 
+	async setDataAccess(
+		allowDataManagement: boolean,
+		allowDestructiveDataWrites: boolean,
+		confirm: boolean,
+		expectedConfigurationRevision: string
+	): Promise<McpAccessState> {
+		if (!expectedConfigurationRevision.trim()) {
+			throw new Error('Reload MCP settings before changing data access.');
+		}
+		const result = await this.request({
+			case: 'setDataAccess',
+			value: {
+				expectedConfigurationRevision,
+				allowDataManagement,
+				allowDestructiveDataWrites,
+				confirm
+			}
+		});
+		if (result.case !== 'state') throw new Error(invalidResponseMessage);
+		this.#notify(result.value);
+		return result.value;
+	}
+
 	async silenceLongEnabledWarning(expectedConfigurationRevision: string): Promise<McpAccessState> {
 		if (!expectedConfigurationRevision.trim()) {
 			throw new Error('Reload MCP settings before silencing the warning.');

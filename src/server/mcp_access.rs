@@ -22,6 +22,7 @@ pub(super) const CAPABILITY_ID: &str = "keeppeek.mcp-access.v1";
 pub(super) const fn audit_operation(command: &proto::McpAccessCommand) -> Option<&'static str> {
     match command.action {
         Some(mcp_access_command::Action::SetEnabled(_)) => Some("mcp_access_update"),
+        Some(mcp_access_command::Action::SetDataAccess(_)) => Some("mcp_data_access_update"),
         Some(mcp_access_command::Action::SilenceLongEnabledWarning(_)) => {
             Some("mcp_warning_silence")
         }
@@ -47,6 +48,9 @@ pub(super) fn dispatch(
         }
         Some(mcp_access_command::Action::SetEnabled(request)) => {
             mcp_access_result::Result::State(set_enabled(state, principal, &request)?)
+        }
+        Some(mcp_access_command::Action::SetDataAccess(request)) => {
+            mcp_access_result::Result::State(set_data_access(state, principal, &request)?)
         }
         Some(mcp_access_command::Action::SilenceLongEnabledWarning(request)) => {
             mcp_access_result::Result::State(silence_warning(state, principal, &request)?)
@@ -104,6 +108,11 @@ fn proto_state(
         human_control_allowed: human_control_allowed(principal),
         allow_camera_debugging: config.allow_camera_debugging,
         debug_camera_ids: config.debug_camera_ids.clone(),
+        allow_data_management: config.allow_data_management,
+        allow_destructive_data_writes: config.allow_destructive_data_writes,
+        data_camera_ids: config.data_camera_ids.clone(),
+        max_timeline_sample_frames: config.max_timeline_sample_frames,
+        data_access_warning_active: config.data_access_warning_active(),
     }
 }
 
@@ -211,6 +220,91 @@ fn set_enabled(
         &updated.mcp,
         principal,
         now_secs,
+    ))
+}
+
+fn require_data_access_consent(
+    principal: &ApiPrincipal,
+    current: &McpConfig,
+    request: &proto::SetMcpDataAccess,
+) -> Result<(), ControlCommandError> {
+    let raising_data = !current.allow_data_management && request.allow_data_management;
+    let raising_destructive =
+        !current.allow_destructive_data_writes && request.allow_destructive_data_writes;
+    if !(raising_data || raising_destructive) {
+        return Ok(());
+    }
+    if !human_control_allowed(principal) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            403,
+            "enabling MCP data management or destructive writes requires trusted local access or an interactive OIDC/identity-proxy browser session, not a Bearer credential",
+        ));
+    }
+    if !request.confirm {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "raising MCP data-access permissions requires explicit confirmation (confirm = true)",
+        ));
+    }
+    Ok(())
+}
+
+fn set_data_access(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    request: &proto::SetMcpDataAccess,
+) -> Result<proto::McpAccessState, ControlCommandError> {
+    let config_path = require_config_path(state)?;
+    let _lock = state
+        .config_update
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = config::load_config(config_path).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "unable to load MCP settings",
+        )
+    })?;
+    require_data_access_consent(principal, &current.mcp, request)?;
+    let current_revision = configuration_revision(&current);
+    if request.expected_configuration_revision.is_empty()
+        || current_revision != request.expected_configuration_revision
+    {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "configuration revision conflicts; reload settings and retry",
+        ));
+    }
+    let (updated, next_revision) = config::mcp::update(
+        config_path,
+        Some(&request.expected_configuration_revision),
+        |mcp| {
+            mcp.apply_data_access_transition(
+                request.allow_data_management,
+                request.allow_destructive_data_writes,
+                None,
+            );
+            Ok(())
+        },
+    )
+    .map_err(map_update_error)?;
+    state.mcp.apply_live_config(updated.mcp.clone());
+    state.bump_capabilities_revision();
+    tracing::info!(
+        allow_data_management = updated.mcp.allow_data_management,
+        allow_destructive_data_writes = updated.mcp.allow_destructive_data_writes,
+        principal_id = %principal.id(),
+        "updated MCP data-access flags live"
+    );
+    Ok(proto_state(
+        next_revision,
+        &updated.mcp,
+        principal,
+        now_unix_secs(),
     ))
 }
 
@@ -541,6 +635,117 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(silence_disabled._http_status, 409);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_data_access_enforces_human_consent_to_raise_and_allows_admin_disable() {
+        let (dir, config_path) =
+            write_test_config("host = \"127.0.0.1\"\nport = 8081\n\n[mcp]\nenabled = true\n");
+        let mut state = ServerState::empty();
+        state.camera_config_path = Some(config_path);
+        state.mcp.apply_live_config(McpConfig {
+            enabled: true,
+            ..McpConfig::default()
+        });
+
+        let human = browser_admin();
+        let bearer = bearer_admin();
+        let initial = extract_state(
+            dispatch(
+                &state,
+                &human,
+                proto::McpAccessCommand {
+                    action: Some(mcp_access_command::Action::Get(proto::GetMcpAccess {})),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(!initial.allow_data_management);
+        assert!(!initial.allow_destructive_data_writes);
+        assert!(!initial.data_access_warning_active);
+
+        // Bearer admin cannot raise data-access flags.
+        let bearer_raise = dispatch(
+            &state,
+            &bearer,
+            proto::McpAccessCommand {
+                action: Some(mcp_access_command::Action::SetDataAccess(
+                    proto::SetMcpDataAccess {
+                        expected_configuration_revision: initial.configuration_revision.clone(),
+                        allow_data_management: true,
+                        allow_destructive_data_writes: false,
+                        confirm: true,
+                    },
+                )),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bearer_raise._http_status, 403);
+
+        // Human admin requires confirm = true to raise either flag.
+        let unconfirmed = dispatch(
+            &state,
+            &human,
+            proto::McpAccessCommand {
+                action: Some(mcp_access_command::Action::SetDataAccess(
+                    proto::SetMcpDataAccess {
+                        expected_configuration_revision: initial.configuration_revision.clone(),
+                        allow_data_management: true,
+                        allow_destructive_data_writes: false,
+                        confirm: false,
+                    },
+                )),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unconfirmed._http_status, 400);
+
+        // Human admin enables data management live with confirm = true.
+        let raised = extract_state(
+            dispatch(
+                &state,
+                &human,
+                proto::McpAccessCommand {
+                    action: Some(mcp_access_command::Action::SetDataAccess(
+                        proto::SetMcpDataAccess {
+                            expected_configuration_revision: initial.configuration_revision,
+                            allow_data_management: true,
+                            allow_destructive_data_writes: false,
+                            confirm: true,
+                        },
+                    )),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(raised.allow_data_management);
+        assert!(!raised.allow_destructive_data_writes);
+        assert!(raised.data_access_warning_active);
+        assert!(state.mcp.config().allow_data_management);
+
+        // Even Bearer admin can disable data-access flags live without confirmation.
+        let lowered = extract_state(
+            dispatch(
+                &state,
+                &bearer,
+                proto::McpAccessCommand {
+                    action: Some(mcp_access_command::Action::SetDataAccess(
+                        proto::SetMcpDataAccess {
+                            expected_configuration_revision: raised.configuration_revision,
+                            allow_data_management: false,
+                            allow_destructive_data_writes: false,
+                            confirm: false,
+                        },
+                    )),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(!lowered.allow_data_management);
+        assert!(!lowered.data_access_warning_active);
+        assert!(!state.mcp.config().allow_data_management);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

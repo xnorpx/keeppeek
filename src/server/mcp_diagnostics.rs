@@ -4,24 +4,21 @@
 //! output bounds, and strips credentials or secret values from responses.
 
 use super::{
-    ApiPrincipal, ControlCommandError, DiscoveredCameraSettings, ServerState, camera_access,
-    camera_discovery, current_config, event_search_catalog, peek_layouts,
-    present_discovered_cameras, recording_coverage, runtime_configuration, server_health,
-    state_store, storage_archive, storage_volumes, unix_time_ms,
+    ApiPrincipal, ControlCommandError, DiscoveredCameraSettings, ServerState, camera_discovery,
+    current_config, peek_layouts, present_discovered_cameras, recording_coverage,
+    runtime_configuration, server_health, state_store, storage_archive, storage_volumes,
+    unix_time_ms,
 };
 use crate::{
-    access::{AccessRole, CameraAccess, MAX_CAMERA_ACCESS_IDS},
+    access::AccessRole,
     api::proto::{
         self, archive_command, archive_result, ok as control_ok, runtime_configuration_command,
         state_store_command, state_store_result, storage_volume_command, storage_volume_result,
     },
     runtime::{FacadeSender, RouterMessage},
-    storage::{
-        DEFAULT_PREVIEW_AFTER_MS, DEFAULT_PREVIEW_BEFORE_MS, EventImageFilter, EventMetadataQuery,
-        EventSearch, EventSearchHit,
-    },
     webrtc::SessionId,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     net::Ipv4Addr,
@@ -33,19 +30,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EVENT_SEARCH_LIMIT_DEFAULT: usize = 25;
-const EVENT_SEARCH_LIMIT_MAX: usize = 100;
-const EVENT_SEARCH_WINDOW_DEFAULT_MS: i64 = 86_400_000;
-const EVENT_SEARCH_WINDOW_MAX_MS: i64 = 31 * 86_400_000;
-const EVENT_SEARCH_QUERY_BYTES_MAX: usize = 256;
-const EVENT_SEARCH_PAGE_TOKEN_BYTES_MAX: usize = 4_096;
-const EVENT_SEARCH_TYPES_MAX: usize = 32;
 const COVERAGE_PAGE_SIZE_DEFAULT: usize = 25;
 const COVERAGE_PAGE_SIZE_MAX: usize = 50;
 const COVERAGE_SEGMENTS_PER_STREAM_DEFAULT: usize = 64;
 const COVERAGE_SEGMENTS_PER_STREAM_MAX: usize = 256;
 const COVERAGE_WINDOW_DEFAULT_MS: u64 = 86_400_000;
 const COVERAGE_WINDOW_MAX_MS: u64 = 31 * 86_400_000;
+const COVERAGE_PAGE_TOKEN_BYTES_MAX: usize = 4_096;
 const DISCOVERY_TIMEOUT_SECONDS_DEFAULT: u64 = 5;
 const DISCOVERY_TIMEOUT_SECONDS_MAX: u64 = 10;
 const DISCOVERY_RESULT_LIMIT_DEFAULT: usize = 50;
@@ -57,8 +48,6 @@ const ARCHIVE_JOBS_LIMIT: u32 = 16;
 const MAINTENANCE_JOBS_MAX: usize = 16;
 
 const _: () = {
-    assert!(EVENT_SEARCH_LIMIT_DEFAULT >= 1);
-    assert!(EVENT_SEARCH_LIMIT_DEFAULT <= EVENT_SEARCH_LIMIT_MAX);
     assert!(COVERAGE_PAGE_SIZE_DEFAULT >= 1);
     assert!(COVERAGE_PAGE_SIZE_DEFAULT <= COVERAGE_PAGE_SIZE_MAX);
     assert!(COVERAGE_SEGMENTS_PER_STREAM_DEFAULT <= COVERAGE_SEGMENTS_PER_STREAM_MAX);
@@ -66,101 +55,33 @@ const _: () = {
     assert!(DISCOVERY_RESULT_LIMIT_DEFAULT <= DISCOVERY_RESULT_LIMIT_MAX);
 };
 
-/// Searches timeline events within caller camera permissions and strict result bounds.
-pub(super) fn search_events(
-    state: &ServerState,
-    _router_tx: &FacadeSender<RouterMessage>,
-    principal: &ApiPrincipal,
-    args: &Value,
-) -> Result<Value, ControlCommandError> {
-    let map = args_object(args)?;
-    let access = camera_access::for_principal(state, principal)?;
-    let source_ids = resolve_event_search_sources(state, &access, map)?;
-    let (start_ms, end_ms) = parse_event_window(map)?;
-    let limit = bounded_usize(
-        optional_u64(map, "limit")?,
-        "limit",
-        EVENT_SEARCH_LIMIT_DEFAULT,
-        1,
-        EVENT_SEARCH_LIMIT_MAX,
-    )?;
-    let mut query = build_event_metadata_query(map, source_ids, start_ms, end_ms, limit)?;
-    if query.source_ids.is_empty() && !access.all_cameras {
-        return Ok(empty_event_search_response(start_ms, end_ms, limit));
-    }
-    if let Some(raw_text) = query.text.as_deref() {
-        let candidate_sources = if query.source_ids.is_empty() {
-            camera_access::query_cameras(state, &access, &[])?
-                .into_iter()
-                .map(|camera| camera.info.id)
-                .collect()
-        } else {
-            query.source_ids.clone()
-        };
-        let normalized = super::normalize_camera_query_text(raw_text);
-        let matched = super::matching_camera_source_ids(state, &candidate_sources, &normalized);
-        if !matched.is_empty() {
-            query.source_ids = matched;
-            query.text = None;
-        }
-    }
-    let catalog = event_search_catalog(state)?;
-    let page = EventSearch::new(catalog.clone())
-        .search_metadata(query)
-        .map_err(|error| {
-            ControlCommandError::new(
-                proto::ErrorCode::InvalidRequest,
-                400,
-                format!("event search failed: {error}"),
-            )
-        })?;
-    // Enforce camera authorization a second time on returned hits to prevent leaks.
-    let events = page
-        .hits
-        .into_iter()
-        .filter(|hit| access.allows(&hit.source_id))
-        .take(limit)
-        .map(event_hit_json)
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "start_ms": start_ms,
-        "end_ms": end_ms,
-        "limit": limit,
-        "count": events.len(),
-        "candidates_truncated": page.candidates_truncated,
-        "next_page_token": page.next_page_token,
-        "events": events,
-    }))
-}
-
-fn build_event_metadata_query(
-    map: &Map<String, Value>,
-    source_ids: Vec<String>,
-    start_ms: i64,
-    end_ms: i64,
-    limit: usize,
-) -> Result<EventMetadataQuery, ControlCommandError> {
-    Ok(EventMetadataQuery {
-        event_ids: Vec::new(),
-        source_ids,
-        event_types: optional_string_list(map, "event_types", EVENT_SEARCH_TYPES_MAX)?,
-        origins: Vec::new(),
-        zones: Vec::new(),
-        include_missing_zone: false,
-        minimum_confidence: None,
-        confidence_bands: Vec::new(),
-        image: EventImageFilter::Any,
-        text: parse_optional_text(map)?,
-        stream_id: parse_stream_id(map)?,
-        start_time_ms: start_ms,
-        end_time_ms: end_ms,
-        preview_before_ms: DEFAULT_PREVIEW_BEFORE_MS,
-        preview_after_ms: DEFAULT_PREVIEW_AFTER_MS,
-        page_size: u32::try_from(limit).unwrap_or(100),
-        page_token: parse_optional_page_token(map)?,
-        include_preview_keyframes: false,
-        workflow: None,
-    })
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordingCoverageArgs {
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    start_ms: Option<u64>,
+    #[serde(default)]
+    end_ms: Option<u64>,
+    #[serde(default)]
+    limit: Option<u64>,
+    #[serde(default)]
+    page_size: Option<u64>,
+    #[serde(default)]
+    max_segments: Option<u64>,
+    #[serde(default)]
+    minimum_gap_ms: Option<u64>,
+    #[serde(default)]
+    stream: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
+    page_token: Option<String>,
 }
 
 /// Returns bounded recording coverage and gap diagnostics for authorized cameras.
@@ -170,19 +91,104 @@ pub(super) fn get_recording_coverage(
     principal: &ApiPrincipal,
     args: &Value,
 ) -> Result<Value, ControlCommandError> {
-    let map = args_object(args)?;
-    let requested_camera = optional_nonempty_str(map, "camera_id")?;
+    let (params, requested_camera, max_segments) = parse_coverage_query_params(args)?;
+    let response = recording_coverage::query_for_principal(router_tx, state, principal, params)?;
+    let mut payload = serde_json::to_value(response).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "failed to encode recording coverage response",
+        )
+    })?;
+    if let Some(camera_id) = requested_camera.as_deref() {
+        filter_coverage_to_camera(&mut payload, camera_id);
+    }
+    cap_coverage_segments(&mut payload, max_segments);
+    Ok(payload)
+}
+
+fn parse_coverage_query_params(
+    args: &Value,
+) -> Result<
+    (
+        recording_coverage::CoverageQueryParams,
+        Option<String>,
+        usize,
+    ),
+    ControlCommandError,
+> {
+    let normalized = if args.is_null() {
+        json!({})
+    } else {
+        args.clone()
+    };
+    let parsed: RecordingCoverageArgs = serde_json::from_value(normalized).map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            format!("invalid get_recording_coverage arguments: {error}"),
+        )
+    })?;
+    let requested_camera = trim_optional(parsed.camera_id);
     let max_segments = bounded_usize(
-        optional_u64(map, "max_segments")?,
+        parsed.max_segments,
         "max_segments",
         COVERAGE_SEGMENTS_PER_STREAM_DEFAULT,
         1,
         COVERAGE_SEGMENTS_PER_STREAM_MAX,
     )?;
+    let page_token = trim_optional(parsed.page_token);
+    if page_token
+        .as_ref()
+        .is_some_and(|token| token.len() > COVERAGE_PAGE_TOKEN_BYTES_MAX)
+    {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "recording coverage page_token exceeds size limit",
+        ));
+    }
+    let (start_ms, end_ms) = resolve_coverage_window(parsed.start_ms, parsed.end_ms)?;
+    if parsed.limit.is_some() && parsed.page_size.is_some() {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "specify either limit or page_size, not both",
+        ));
+    }
+    let page_size = bounded_usize(
+        parsed.limit.or(parsed.page_size),
+        "page_size",
+        COVERAGE_PAGE_SIZE_DEFAULT,
+        1,
+        COVERAGE_PAGE_SIZE_MAX,
+    )?;
+    let params = recording_coverage::CoverageQueryParams {
+        start_ms: Some(start_ms),
+        end_ms: Some(end_ms),
+        minimum_gap_ms: parsed.minimum_gap_ms,
+        minimum_camera_gap_ms: None,
+        page_size: Some(page_size),
+        page_token,
+        search: trim_optional(parsed.search),
+        state: trim_optional(parsed.state),
+        stream: trim_optional(parsed.stream),
+        group: trim_optional(parsed.group),
+        camera_id: requested_camera.clone(),
+        max_segments: Some(max_segments),
+        include_buckets: Some(false),
+    };
+    Ok((params, requested_camera, max_segments))
+}
+
+fn resolve_coverage_window(
+    explicit_start_ms: Option<u64>,
+    explicit_end_ms: Option<u64>,
+) -> Result<(i64, i64), ControlCommandError> {
     let now_ms = unix_time_ms();
-    let end_ms = optional_u64(map, "end_ms")?.unwrap_or(now_ms);
-    let start_ms = optional_u64(map, "start_ms")?
-        .unwrap_or_else(|| end_ms.saturating_sub(COVERAGE_WINDOW_DEFAULT_MS));
+    let end_ms = explicit_end_ms.unwrap_or(now_ms);
+    let start_ms =
+        explicit_start_ms.unwrap_or_else(|| end_ms.saturating_sub(COVERAGE_WINDOW_DEFAULT_MS));
     if start_ms >= end_ms {
         return Err(ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
@@ -197,62 +203,28 @@ pub(super) fn get_recording_coverage(
             "recording coverage window cannot exceed 31 days",
         ));
     }
-    let limit_param = optional_u64(map, "limit")?;
-    let page_size_param = optional_u64(map, "page_size")?;
-    if limit_param.is_some() && page_size_param.is_some() {
-        return Err(ControlCommandError::new(
+    let start_i64 = i64::try_from(start_ms).map_err(|_| {
+        ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,
-            "specify either limit or page_size, not both",
-        ));
-    }
-    let page_size = bounded_usize(
-        limit_param.or(page_size_param),
-        "page_size",
-        COVERAGE_PAGE_SIZE_DEFAULT,
-        1,
-        COVERAGE_PAGE_SIZE_MAX,
-    )?;
-    let params = recording_coverage::CoverageQueryParams {
-        start_ms: Some(i64::try_from(start_ms).map_err(|_| {
-            ControlCommandError::new(
-                proto::ErrorCode::InvalidRequest,
-                400,
-                "recording coverage start_ms is too large",
-            )
-        })?),
-        end_ms: Some(i64::try_from(end_ms).map_err(|_| {
-            ControlCommandError::new(
-                proto::ErrorCode::InvalidRequest,
-                400,
-                "recording coverage end_ms is too large",
-            )
-        })?),
-        minimum_gap_ms: optional_u64(map, "minimum_gap_ms")?,
-        minimum_camera_gap_ms: None,
-        page_size: Some(page_size),
-        page_token: None,
-        search: optional_nonempty_str(map, "search")?.map(str::to_owned),
-        state: optional_nonempty_str(map, "state")?.map(str::to_owned),
-        stream: optional_nonempty_str(map, "stream")?.map(str::to_owned),
-        group: optional_nonempty_str(map, "group")?.map(str::to_owned),
-        camera_id: requested_camera.map(str::to_owned),
-        max_segments: Some(max_segments),
-        include_buckets: Some(false),
-    };
-    let response = recording_coverage::query_for_principal(router_tx, state, principal, params)?;
-    let mut payload = serde_json::to_value(response).map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Internal,
-            500,
-            "failed to encode recording coverage response",
+            "recording coverage start_ms is too large",
         )
     })?;
-    if let Some(camera_id) = requested_camera {
-        filter_coverage_to_camera(&mut payload, camera_id);
-    }
-    cap_coverage_segments(&mut payload, max_segments);
-    Ok(payload)
+    let end_i64 = i64::try_from(end_ms).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "recording coverage end_ms is too large",
+        )
+    })?;
+    Ok((start_i64, end_i64))
+}
+
+fn trim_optional(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
 }
 
 /// Returns Administrator storage configuration, pressure, named volumes, archive, and maintenance status.
@@ -427,22 +399,6 @@ fn optional_u64(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, Cont
     })
 }
 
-fn optional_i64(map: &Map<String, Value>, key: &str) -> Result<Option<i64>, ControlCommandError> {
-    let Some(value) = map.get(key) else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    value.as_i64().map(Some).ok_or_else(|| {
-        ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            format!("{key} must be an integer"),
-        )
-    })
-}
-
 fn optional_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, ControlCommandError> {
     let Some(value) = map.get(key) else {
         return Ok(None);
@@ -457,27 +413,6 @@ fn optional_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, Co
             format!("{key} must be a boolean"),
         )
     })
-}
-
-fn optional_nonempty_str<'a>(
-    map: &'a Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, ControlCommandError> {
-    let Some(value) = map.get(key) else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let text = value.as_str().ok_or_else(|| {
-        ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            format!("{key} must be a string"),
-        )
-    })?;
-    let trimmed = text.trim();
-    Ok((!trimmed.is_empty()).then_some(trimmed))
 }
 
 fn optional_string_list(
@@ -570,146 +505,6 @@ fn bounded_u64(
         ));
     }
     Ok(raw)
-}
-
-fn resolve_event_search_sources(
-    state: &ServerState,
-    access: &CameraAccess,
-    map: &Map<String, Value>,
-) -> Result<Vec<String>, ControlCommandError> {
-    let mut requested = optional_string_list(map, "camera_ids", MAX_CAMERA_ACCESS_IDS)?;
-    requested.extend(optional_string_list(
-        map,
-        "source_ids",
-        MAX_CAMERA_ACCESS_IDS,
-    )?);
-    if let Some(camera_id) = optional_nonempty_str(map, "camera_id")? {
-        requested.push(camera_id.to_owned());
-    }
-    if let Some(source_id) = optional_nonempty_str(map, "source_id")? {
-        requested.push(source_id.to_owned());
-    }
-    requested.sort_unstable();
-    requested.dedup();
-    if !requested.is_empty() {
-        camera_access::require_cameras(access, &requested)?;
-        return Ok(requested);
-    }
-    if access.all_cameras {
-        return Ok(Vec::new());
-    }
-    let mut allowed = access.camera_ids.clone();
-    allowed.extend(
-        camera_access::query_cameras(state, access, &[])?
-            .into_iter()
-            .map(|camera| camera.info.id),
-    );
-    allowed.sort_unstable();
-    allowed.dedup();
-    Ok(allowed)
-}
-
-fn parse_stream_id(map: &Map<String, Value>) -> Result<String, ControlCommandError> {
-    let stream = optional_nonempty_str(map, "stream_id")?.unwrap_or("main");
-    if matches!(stream, "main" | "sub") {
-        return Ok(stream.to_owned());
-    }
-    Err(ControlCommandError::new(
-        proto::ErrorCode::InvalidRequest,
-        400,
-        "stream_id must be main or sub",
-    ))
-}
-
-fn parse_event_window(map: &Map<String, Value>) -> Result<(i64, i64), ControlCommandError> {
-    let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
-    let end_ms = optional_i64(map, "end_ms")?.unwrap_or(now_ms);
-    let start_ms = optional_i64(map, "start_ms")?
-        .unwrap_or_else(|| end_ms.saturating_sub(EVENT_SEARCH_WINDOW_DEFAULT_MS));
-    if start_ms >= end_ms {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "start_ms must precede end_ms",
-        ));
-    }
-    if end_ms.saturating_sub(start_ms) > EVENT_SEARCH_WINDOW_MAX_MS {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "event search window cannot exceed 31 days",
-        ));
-    }
-    Ok((start_ms, end_ms))
-}
-
-fn parse_optional_text(map: &Map<String, Value>) -> Result<Option<String>, ControlCommandError> {
-    let text = optional_nonempty_str(map, "text")?;
-    let query = optional_nonempty_str(map, "query")?;
-    if text.is_some() && query.is_some() {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "specify either query or text, not both",
-        ));
-    }
-    if let Some(value) = query.or(text) {
-        if value.len() > EVENT_SEARCH_QUERY_BYTES_MAX {
-            return Err(ControlCommandError::new(
-                proto::ErrorCode::InvalidRequest,
-                400,
-                "event search text cannot exceed 256 UTF-8 bytes",
-            ));
-        }
-        return Ok(Some(value.to_owned()));
-    }
-    Ok(None)
-}
-
-fn parse_optional_page_token(
-    map: &Map<String, Value>,
-) -> Result<Option<String>, ControlCommandError> {
-    let Some(token) = optional_nonempty_str(map, "page_token")? else {
-        return Ok(None);
-    };
-    if token.len() > EVENT_SEARCH_PAGE_TOKEN_BYTES_MAX {
-        return Err(ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            "event search page_token exceeds size limit",
-        ));
-    }
-    Ok(Some(token.to_owned()))
-}
-
-fn empty_event_search_response(start_ms: i64, end_ms: i64, limit: usize) -> Value {
-    json!({
-        "start_ms": start_ms,
-        "end_ms": end_ms,
-        "limit": limit,
-        "count": 0,
-        "candidates_truncated": false,
-        "next_page_token": null,
-        "events": [],
-    })
-}
-
-fn event_hit_json(hit: EventSearchHit) -> Value {
-    json!({
-        "event_id": hit.event_id,
-        "revision": hit.revision,
-        "camera_id": hit.source_id,
-        "event_type": hit.event_type,
-        "origin": hit.origin,
-        "start_time_ms": hit.start_time_ms,
-        "end_time_ms": hit.end_time_ms,
-        "confidence": hit.confidence,
-        "zone": hit.zone,
-        "text": hit.text,
-        "has_image_attachment": hit.has_image_attachment,
-        "image_available": hit.image_available,
-        "score": hit.score,
-    })
 }
 
 fn filter_coverage_to_camera(payload: &mut Value, camera_id: &str) {
@@ -1303,6 +1098,7 @@ fn in_memory_runtime_profiles_json(state: &ServerState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::CameraAccess;
     use crate::{
         cameras::{CameraConfig, CameraRecordingMode},
         config::Config,
@@ -1468,7 +1264,7 @@ mod tests {
         insert_event(&catalog, "evt-office-1", &office_id, now_ms - 4_000);
 
         let viewer = scoped_user_principal(&state, vec![front_id.clone()]);
-        let denied = search_events(
+        let denied = super::super::mcp_events::search_events(
             &state,
             &router_tx,
             &viewer,
@@ -1477,25 +1273,43 @@ mod tests {
         .unwrap_err();
         assert_eq!(denied._http_status, 403);
 
-        let oversized =
-            search_events(&state, &router_tx, &viewer, &json!({ "limit": 999 })).unwrap_err();
+        let oversized = super::super::mcp_events::search_events(
+            &state,
+            &router_tx,
+            &viewer,
+            &json!({ "limit": 999 }),
+        )
+        .unwrap_err();
         assert_eq!(oversized._http_status, 400);
 
-        let zero_limit =
-            search_events(&state, &router_tx, &viewer, &json!({ "limit": 0 })).unwrap_err();
+        let zero_limit = super::super::mcp_events::search_events(
+            &state,
+            &router_tx,
+            &viewer,
+            &json!({ "limit": 0 }),
+        )
+        .unwrap_err();
         assert_eq!(zero_limit._http_status, 400);
 
-        let scoped = search_events(&state, &router_tx, &viewer, &json!({ "limit": 100 })).unwrap();
+        let scoped = super::super::mcp_events::search_events(
+            &state,
+            &router_tx,
+            &viewer,
+            &json!({ "limit": 100 }),
+        )
+        .unwrap();
         assert_eq!(scoped["limit"], 100);
         let events = scoped["events"].as_array().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["camera_id"], front_id);
 
-        let defaulted = search_events(&state, &router_tx, &viewer, &json!({})).unwrap();
-        assert_eq!(defaulted["limit"], EVENT_SEARCH_LIMIT_DEFAULT);
+        let defaulted =
+            super::super::mcp_events::search_events(&state, &router_tx, &viewer, &json!({}))
+                .unwrap();
+        assert_eq!(defaulted["limit"], 25);
 
         let admin = admin_principal();
-        let by_name = search_events(
+        let by_name = super::super::mcp_events::search_events(
             &state,
             &router_tx,
             &admin,
@@ -1506,11 +1320,16 @@ mod tests {
         assert_eq!(by_name_events.len(), 1);
         assert_eq!(by_name_events[0]["camera_id"], front_id);
 
-        let partial_ip =
-            search_events(&state, &router_tx, &admin, &json!({ "text": "192" })).unwrap();
+        let partial_ip = super::super::mcp_events::search_events(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({ "text": "192" }),
+        )
+        .unwrap();
         assert_eq!(partial_ip["events"].as_array().unwrap().len(), 0);
 
-        let cross_cam = search_events(
+        let cross_cam = super::super::mcp_events::search_events(
             &state,
             &router_tx,
             &viewer,
@@ -1605,6 +1424,43 @@ mod tests {
             assert!(stream["buckets"].as_array().unwrap().is_empty());
             assert!(stream["gaps"].as_array().unwrap().len() <= 4);
         }
+
+        let admin = admin_principal();
+        let unknown = get_recording_coverage(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({ "unexpected_flag": true }),
+        )
+        .unwrap_err();
+        assert_eq!(unknown._http_status, 400);
+
+        let page1 = get_recording_coverage(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({ "page_size": 1, "start_ms": now.saturating_sub(3_600_000), "end_ms": now }),
+        )
+        .unwrap();
+        assert_eq!(page1["cameras"].as_array().unwrap().len(), 1);
+        let next_token = page1["next_page_token"].as_str().unwrap().to_owned();
+        let page2 = get_recording_coverage(
+            &state,
+            &router_tx,
+            &admin,
+            &json!({
+                "page_size": 1,
+                "start_ms": now.saturating_sub(3_600_000),
+                "end_ms": now,
+                "page_token": next_token,
+            }),
+        )
+        .unwrap();
+        assert_eq!(page2["cameras"].as_array().unwrap().len(), 1);
+        assert_ne!(
+            page1["cameras"][0]["camera_id"],
+            page2["cameras"][0]["camera_id"]
+        );
 
         catalog.shutdown();
         let _ = std::fs::remove_dir_all(dir);

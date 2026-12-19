@@ -452,31 +452,33 @@ pub struct HealthIssue {
 
 const MAX_DISPLAYED_DEBUG_CAMERA_IDS: usize = 8;
 
+fn format_mcp_camera_scope_note(field_name: &str, ids: &[String]) -> String {
+    if ids.is_empty() {
+        return "all configured cameras".to_owned();
+    }
+    let preview = ids
+        .iter()
+        .take(MAX_DISPLAYED_DEBUG_CAMERA_IDS)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > MAX_DISPLAYED_DEBUG_CAMERA_IDS {
+        format!(
+            "scoped {field_name} ({preview}, ... +{} more)",
+            ids.len() - MAX_DISPLAYED_DEBUG_CAMERA_IDS
+        )
+    } else {
+        format!("scoped {field_name} ({preview})")
+    }
+}
+
 /// Returns the operator security warning when MCP raw camera debugging is active.
 #[must_use]
 pub fn mcp_camera_debugging_warning(mcp: &crate::config::mcp::McpConfig) -> Option<String> {
     if !(mcp.enabled && mcp.allow_camera_debugging) {
         return None;
     }
-    let scope_note = if mcp.debug_camera_ids.is_empty() {
-        "all configured cameras".to_owned()
-    } else {
-        let preview = mcp
-            .debug_camera_ids
-            .iter()
-            .take(MAX_DISPLAYED_DEBUG_CAMERA_IDS)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if mcp.debug_camera_ids.len() > MAX_DISPLAYED_DEBUG_CAMERA_IDS {
-            format!(
-                "scoped debug_camera_ids ({preview}, ... +{} more)",
-                mcp.debug_camera_ids.len() - MAX_DISPLAYED_DEBUG_CAMERA_IDS
-            )
-        } else {
-            format!("scoped debug_camera_ids ({preview})")
-        }
-    };
+    let scope_note = format_mcp_camera_scope_note("debug_camera_ids", &mcp.debug_camera_ids);
     Some(format!(
         "SECURITY WARNING: [mcp].allow_camera_debugging is enabled. Authenticated MCP clients/AI agents have full raw access to live video bitstreams, audio streams, decrypted network captures (PCAPNG), and camera credentials for {scope_note}."
     ))
@@ -491,6 +493,45 @@ pub fn mcp_camera_debugging_health_issue(
         return None;
     }
     mcp_camera_debugging_warning(mcp).map(|message| HealthIssue {
+        severity: "warning".to_owned(),
+        scope: "mcp".to_owned(),
+        message,
+        camera_id: None,
+        operational_event_id: None,
+        timeline_start_ms: None,
+        timeline_end_ms: None,
+    })
+}
+
+/// Returns the operator security warning when MCP data management or destructive writes are active.
+#[must_use]
+pub fn mcp_data_access_warning(mcp: &crate::config::mcp::McpConfig) -> Option<String> {
+    if !mcp.enabled || !(mcp.allow_data_management || mcp.allow_destructive_data_writes) {
+        return None;
+    }
+    let scope_note = format_mcp_camera_scope_note("data_camera_ids", &mcp.data_camera_ids);
+    let summary = match (mcp.allow_data_management, mcp.allow_destructive_data_writes) {
+        (true, true) => {
+            "[mcp].allow_data_management and [mcp].allow_destructive_data_writes are enabled. Administrator MCP clients can export clips and timelapses, triage events, manage pins, and permanently delete recordings or event history"
+        }
+        (false, true) => {
+            "[mcp].allow_destructive_data_writes is enabled. Administrator MCP clients can permanently delete recordings and event history"
+        }
+        (true, false) => {
+            "[mcp].allow_data_management is enabled. Administrator MCP clients can export clips and timelapses, manage retention pins, and modify event triage, bookmarks, and saved searches"
+        }
+        (false, false) => return None,
+    };
+    Some(format!("SECURITY WARNING: {summary} for {scope_note}."))
+}
+
+/// Returns a warning [`HealthIssue`] when MCP data-access flags are active and not silenced.
+#[must_use]
+pub fn mcp_data_access_health_issue(mcp: &crate::config::mcp::McpConfig) -> Option<HealthIssue> {
+    if !mcp.data_access_warning_active() {
+        return None;
+    }
+    mcp_data_access_warning(mcp).map(|message| HealthIssue {
         severity: "warning".to_owned(),
         scope: "mcp".to_owned(),
         message,

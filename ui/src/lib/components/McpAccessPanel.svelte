@@ -15,7 +15,7 @@
 	type Props = {
 		controller: Pick<
 			McpAccessControlClient,
-			'getState' | 'setEnabled' | 'silenceLongEnabledWarning'
+			'getState' | 'setEnabled' | 'setDataAccess' | 'silenceLongEnabledWarning'
 		> &
 			Partial<Pick<McpAccessControlClient, 'onStateChange'>>;
 		onstatechange?: (state: McpAccessState) => void;
@@ -26,9 +26,12 @@
 
 	let mcpState = $state.raw<McpAccessState | null>(null);
 	let loading = $state(true);
-	let busyAction = $state<'enable' | 'disable' | 'silence' | null>(null);
+	let busyAction = $state<'enable' | 'disable' | 'silence' | 'data-access' | null>(null);
 	let confirmingEnable = $state(false);
 	let enableConfirmed = $state(false);
+	let draftAllowDataManagement = $state(false);
+	let draftAllowDestructiveDataWrites = $state(false);
+	let dataAccessConfirmed = $state(false);
 	let mustReload = $state(false);
 	let error = $state<string | null>(null);
 	let statusMessage = $state<string | null>(null);
@@ -36,6 +39,23 @@
 	let unmounted = false;
 
 	let busy = $derived(loading || busyAction !== null);
+	let dataAccessDirty = $derived(
+		mcpState !== null &&
+			(draftAllowDataManagement !== mcpState.allowDataManagement ||
+				draftAllowDestructiveDataWrites !== mcpState.allowDestructiveDataWrites)
+	);
+	let raisingDataAccess = $derived(
+		mcpState !== null &&
+			((!mcpState.allowDataManagement && draftAllowDataManagement) ||
+				(!mcpState.allowDestructiveDataWrites && draftAllowDestructiveDataWrites))
+	);
+	let dataAccessCanSave = $derived(
+		mcpState !== null &&
+			dataAccessDirty &&
+			!busy &&
+			!mustReload &&
+			(!raisingDataAccess || (mcpState.humanControlAllowed && dataAccessConfirmed))
+	);
 	let enabledDurationLabel = $derived(
 		mcpState?.enabled ? formatMcpEnabledDuration(mcpState.enabledDurationSecs) : null
 	);
@@ -70,6 +90,9 @@
 		mcpState = next;
 		confirmingEnable = false;
 		enableConfirmed = false;
+		draftAllowDataManagement = next.allowDataManagement;
+		draftAllowDestructiveDataWrites = next.allowDestructiveDataWrites;
+		dataAccessConfirmed = false;
 		mustReload = false;
 	}
 
@@ -151,6 +174,68 @@
 		}
 	}
 
+	async function handleSaveDataAccess(): Promise<void> {
+		if (!mcpState || !dataAccessCanSave) return;
+		busyAction = 'data-access';
+		error = null;
+		statusMessage = null;
+		try {
+			const updated = await controller.setDataAccess(
+				draftAllowDataManagement,
+				draftAllowDestructiveDataWrites,
+				raisingDataAccess ? dataAccessConfirmed : false,
+				mcpState.configurationRevision
+			);
+			if (unmounted) return;
+			loadGeneration += 1;
+			applyState(updated);
+			statusMessage = 'MCP data-access policy updated live.';
+			onstatechange?.(updated);
+		} catch (cause) {
+			if (unmounted) return;
+			mustReload = true;
+			error =
+				cause instanceof Error
+					? cause.message
+					: 'Unable to update MCP data-access policy. Reload settings and try again.';
+		} finally {
+			if (!unmounted) {
+				busyAction = null;
+			}
+		}
+	}
+
+	async function handleDisableDataAccess(): Promise<void> {
+		if (!mcpState || busy || mustReload) return;
+		busyAction = 'data-access';
+		error = null;
+		statusMessage = null;
+		try {
+			const updated = await controller.setDataAccess(
+				false,
+				false,
+				false,
+				mcpState.configurationRevision
+			);
+			if (unmounted) return;
+			loadGeneration += 1;
+			applyState(updated);
+			statusMessage = 'MCP data management and destructive data writes disabled live.';
+			onstatechange?.(updated);
+		} catch (cause) {
+			if (unmounted) return;
+			mustReload = true;
+			error =
+				cause instanceof Error
+					? cause.message
+					: 'Unable to disable MCP data access. Reload settings and try again.';
+		} finally {
+			if (!unmounted) {
+				busyAction = null;
+			}
+		}
+	}
+
 	async function handleSilenceWarning(): Promise<void> {
 		if (!mcpState || busy || mustReload || !mcpState.humanControlAllowed) return;
 		busyAction = 'silence';
@@ -162,7 +247,7 @@
 			loadGeneration += 1;
 			applyState(updated);
 			statusMessage =
-				'7-day MCP warning silenced for this enabled session. Disabling and re-enabling resets the timer.';
+				'Active MCP warnings silenced for this enabled session and camera scope. Disabling MCP or expanding scope resets them.';
 			onstatechange?.(updated);
 		} catch (cause) {
 			if (unmounted) return;
@@ -341,16 +426,161 @@
 				</p>
 			{/if}
 
+			{#if mcpState.dataAccessWarningActive}
+				<div
+					class="space-y-2 rounded-sm border border-amber-500/50 bg-amber-500/10 p-3 text-xs"
+					role="region"
+					aria-label="MCP data access enabled warning"
+					data-testid="mcp-panel-data-access-warning"
+				>
+					<div class="flex items-center gap-2 font-medium text-foreground">
+						<ShieldAlertIcon class="size-4 shrink-0 text-activity" />
+						<span>
+							{#if mcpState.allowDestructiveDataWrites}
+								MCP destructive data writes are enabled ({mcpState.dataCameraIds.length > 0
+									? `${mcpState.dataCameraIds.length} scoped cameras`
+									: 'all cameras'}). Authorized Administrator clients can permanently delete
+								recordings and event history after confirmation.
+							{:else}
+								MCP data management is enabled ({mcpState.dataCameraIds.length > 0
+									? `${mcpState.dataCameraIds.length} scoped cameras`
+									: 'all cameras'}). Authorized Administrator clients can export clips/timelapses,
+								manage pins, and triage events.
+							{/if}
+						</span>
+					</div>
+					<div class="flex flex-wrap gap-2">
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							class="max-md:min-h-11"
+							disabled={busy || mustReload}
+							onclick={() => void handleDisableDataAccess()}
+						>
+							{busyAction === 'data-access' ? 'Updating…' : 'Disable data access'}
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="max-md:min-h-11"
+							disabled={busy || mustReload || !mcpState.humanControlAllowed}
+							onclick={() => void handleSilenceWarning()}
+						>
+							<BellOffIcon class="size-3.5" />
+							{busyAction === 'silence' ? 'Silencing…' : 'Silence warning'}
+						</Button>
+					</div>
+				</div>
+			{/if}
+
 			{#if !mcpState.humanControlAllowed}
 				<p
 					class="rounded-sm border border-hairline bg-raised/50 px-3 py-2 text-xs text-text-muted"
 					data-testid="mcp-human-control-required"
 				>
-					This session uses a Bearer access key. Enabling MCP or silencing the
-					{warningThresholdDays}-day warning requires trusted local network access or an interactive
+					This session uses a Bearer access key. Enabling MCP, raising data-access permissions, or
+					silencing warnings requires trusted local network access or an interactive
 					OIDC/identity-proxy Administrator browser session.
 				</p>
 			{/if}
+
+			<div
+				class="space-y-2.5 rounded-sm border border-hairline bg-raised/40 p-3 text-xs"
+				data-testid="mcp-data-access-controls"
+			>
+				<p class="font-mono text-2xs tracking-caps text-text-faint">DATA &amp; DESTRUCTIVE ACCESS</p
+				>
+				<label
+					for="{id}-allow-data-management"
+					class="flex cursor-pointer items-start gap-2 max-md:min-h-11 max-md:items-center"
+				>
+					<input
+						id="{id}-allow-data-management"
+						type="checkbox"
+						class="mt-0.5 size-4 max-md:mt-0"
+						checked={draftAllowDataManagement}
+						disabled={busy ||
+							mustReload ||
+							(!mcpState.allowDataManagement && !mcpState.humanControlAllowed)}
+						onchange={(event) => {
+							draftAllowDataManagement = event.currentTarget.checked;
+							dataAccessConfirmed = false;
+						}}
+					/>
+					<span>
+						<strong class="font-medium text-foreground">Allow data management</strong> — clip and timelapse
+						exports, chunked download, event triage, bookmarks, saved searches, and retention pins.
+					</span>
+				</label>
+				<label
+					for="{id}-allow-destructive-data-writes"
+					class="flex cursor-pointer items-start gap-2 max-md:min-h-11 max-md:items-center"
+				>
+					<input
+						id="{id}-allow-destructive-data-writes"
+						type="checkbox"
+						class="mt-0.5 size-4 max-md:mt-0"
+						checked={draftAllowDestructiveDataWrites}
+						disabled={busy ||
+							mustReload ||
+							(!mcpState.allowDestructiveDataWrites && !mcpState.humanControlAllowed)}
+						onchange={(event) => {
+							draftAllowDestructiveDataWrites = event.currentTarget.checked;
+							dataAccessConfirmed = false;
+						}}
+					/>
+					<span>
+						<strong class="font-medium text-foreground">Allow destructive data writes</strong> — plan-then-confirm
+						permanent deletion of recordings and event history.
+					</span>
+				</label>
+				{#if raisingDataAccess}
+					<label
+						for="{id}-confirm-data-access"
+						class="flex cursor-pointer items-start gap-2 rounded-sm border border-amber-500/40 bg-amber-500/10 p-2 max-md:min-h-11 max-md:items-center"
+					>
+						<input
+							id="{id}-confirm-data-access"
+							type="checkbox"
+							class="mt-0.5 size-4 max-md:mt-0"
+							checked={dataAccessConfirmed}
+							disabled={busy || mustReload || !mcpState.humanControlAllowed}
+							onchange={(event) => (dataAccessConfirmed = event.currentTarget.checked)}
+						/>
+						<span>I confirm I want to grant these MCP data-access permissions live.</span>
+					</label>
+				{/if}
+				{#if dataAccessDirty}
+					<div class="flex flex-wrap gap-2">
+						<Button
+							type="button"
+							size="sm"
+							class="max-md:min-h-11"
+							disabled={!dataAccessCanSave}
+							onclick={() => void handleSaveDataAccess()}
+						>
+							{busyAction === 'data-access' ? 'Saving…' : 'Save data access'}
+						</Button>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="max-md:min-h-11"
+							disabled={busy}
+							onclick={() => {
+								if (!mcpState) return;
+								draftAllowDataManagement = mcpState.allowDataManagement;
+								draftAllowDestructiveDataWrites = mcpState.allowDestructiveDataWrites;
+								dataAccessConfirmed = false;
+							}}
+						>
+							Cancel
+						</Button>
+					</div>
+				{/if}
+			</div>
 
 			{#if confirmingEnable && !mcpState.enabled}
 				<div
@@ -454,6 +684,34 @@
 							off
 						{/if}
 					</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-text-muted">Data management</dt>
+					<dd class="font-mono" data-testid="mcp-policy-data-management">
+						{#if mcpState.allowDataManagement}
+							{mcpState.dataCameraIds.length > 0
+								? `allowed (${mcpState.dataCameraIds.length} scoped)`
+								: 'allowed (all cameras)'}
+						{:else}
+							off
+						{/if}
+					</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-text-muted">Destructive writes</dt>
+					<dd class="font-mono" data-testid="mcp-policy-destructive-writes">
+						{#if mcpState.allowDestructiveDataWrites}
+							{mcpState.dataCameraIds.length > 0
+								? `allowed (${mcpState.dataCameraIds.length} scoped)`
+								: 'allowed (all cameras)'}
+						{:else}
+							off
+						{/if}
+					</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-text-muted">Timeline sample cap</dt>
+					<dd class="font-mono">{mcpState.maxTimelineSampleFrames || 8} frames</dd>
 				</div>
 			</dl>
 			<p class="mt-2 text-[11px] leading-4 text-text-faint">

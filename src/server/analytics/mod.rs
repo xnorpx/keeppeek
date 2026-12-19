@@ -429,7 +429,50 @@ fn build_domain_query(
     Ok(query)
 }
 
-fn authorized_inventory(
+/// Executes one bounded activity summary query synchronously for MCP callers.
+pub(super) fn query_summary_for_mcp(
+    state: &ServerState,
+    query: ActivitySummaryQuery,
+) -> Result<crate::storage::analytics::ActivitySummaryResult, ControlCommandError> {
+    if !state.analytics.enabled() {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            "activity analytics is disabled by server configuration",
+        ));
+    }
+    let catalog = event_search_catalog(state)?;
+    let started = Instant::now();
+    state
+        .analytics
+        .metrics
+        .queries_total
+        .fetch_add(1, Ordering::Relaxed);
+    let summary = catalog.query_activity_summary(query).map_err(|error| {
+        state
+            .analytics
+            .metrics
+            .query_errors_total
+            .fetch_add(1, Ordering::Relaxed);
+        map_query_error(error)
+    })?;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    state
+        .analytics
+        .metrics
+        .last_query_duration_ms
+        .store(elapsed_ms, Ordering::Relaxed);
+    if started.elapsed() > QUERY_DEADLINE {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Timeout,
+            504,
+            "activity analytics query exceeded 5 second deadline",
+        ));
+    }
+    Ok(summary)
+}
+
+pub(super) fn authorized_inventory(
     state: &ServerState,
     access: &CameraAccess,
 ) -> (

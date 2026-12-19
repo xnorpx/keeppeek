@@ -72,15 +72,19 @@ enabled = true
 allow_writes = false
 allow_snapshots = false
 allow_camera_device_writes = false
+allow_data_management = false
+allow_destructive_data_writes = false
+data_camera_ids = []
 max_concurrent_requests = 4
 max_response_bytes = 65536
 request_timeout_seconds = 15
 max_snapshot_bytes = 262144
 max_snapshot_dimension = 1280
 snapshot_min_interval_seconds = 5
+max_timeline_sample_frames = 8
 ```
 
-- Keep `allow_writes = false`, `allow_snapshots = false`, and `allow_camera_device_writes = false` until the operator explicitly requests those capabilities.
+- Keep `allow_writes = false`, `allow_snapshots = false`, `allow_camera_device_writes = false`, `allow_data_management = false`, and `allow_destructive_data_writes = false` until the operator explicitly requests those capabilities. Human Administrators can toggle `allow_data_management` and `allow_destructive_data_writes` live in **Settings > Integrations > MCP server**.
 - For remote access, keep `[access].require_secure_remote = true` and place KeepPeek behind a trusted HTTPS reverse proxy (`[access].trusted_proxies`) or a private VPN.
 - Authenticate HTTP requests with `Authorization: Bearer <key>`. Never place access keys in query parameters.
 - Browser `Origin` headers are rejected unless explicitly listed in `[direct_card].allowed_origins`, and any request carrying an `Origin` header requires `Authorization: Bearer <key>` even on local networks. Non-browser clients omit `Origin`, and unauthenticated local requests must use `localhost` or an IP literal `Host` header to block DNS rebinding.
@@ -331,8 +335,8 @@ Use read-only diagnostic tools in order from broad health to specific evidence:
    - `INFO`: `info,keeppeek=info` (or default `info,keeppeek=debug`)
    - `DEBUG`: `info,keeppeek=debug,retina=debug,reo_proto=debug,onvif=debug`
    - `TRACE`: `retina=trace,reo_proto=trace,onvif=trace,keeppeek::rtsp=trace,keeppeek::reolink=trace,keeppeek::isapi=trace,keeppeek::cameras=trace,keeppeek::camera_events=trace,keeppeek::media_time=trace,keeppeek::storage::medium_term=trace`
-3. Call `get_recording_coverage` to check recorded segments and gaps for authorized cameras over a bounded time window.
-4. Call `search_events` to query stored events with a bounded `limit` (default 25, max 100) across authorized cameras.
+3. Call `get_recording_coverage` to check recorded segments and gaps for authorized cameras over a bounded time window (pass `page_token` to paginate through additional cameras).
+4. Call `search_events` to query stored events with structured filters (`object_classes`, `event_types`, `zones`, `origins`, `min_confidence`, `confidence_bands`, `image_filter`, `workflow`, `search_field`, `include_payload`) and HMAC-sealed `page_token` pagination. The default `limit` is 25 (max 100). Call `get_activity_summary` for hourly, daily, or weekly counts, breakdowns, and period comparisons. Call `list_saved_searches` (and `manage_saved_searches` when `[mcp].allow_data_management = true`) to manage saved search expressions.
 5. Call `get_storage_status` (Administrator) to inspect storage paths, disk usage, named volumes, archive destinations, and recording maintenance status.
 6. Call `get_notification_status`, `get_homekit_status`, and `manage_notification_rule` (`action: "list"`) (Administrator) to inspect notification rules, cloud push status, MQTT delivery health, and Apple HomeKit Bonjour/accessory status without exposing secrets.
 7. Call `get_camera_device_settings` (Administrator) to verify on-camera encoder, imaging, lighting, motion, OSD, time, or PTZ configuration when stream quality or alerts look wrong.
@@ -344,7 +348,7 @@ Use read-only diagnostic tools in order from broad health to specific evidence:
 
 ## 7. Strict Safety Rules
 
-- **Never bypass security gates:** Do not try to work around `[mcp].allow_writes = false`, `[mcp].allow_camera_device_writes = false`, `--read-only`, `[mcp].allow_snapshots = false`, RBAC roles, camera grants, or fail-closed privacy checks.
+- **Never bypass security gates:** Never try to bypass `[mcp]` opt-in flags (`allow_writes`, `allow_camera_device_writes`, `allow_data_management`, `allow_destructive_data_writes`, `allow_snapshots`), `data_camera_ids`, `--read-only`, RBAC roles, camera grants, or fail-closed privacy checks.
 - **Turn off MCP when finished if requested (`disable_mcp_access`):** When an Administrator task is complete (or the operator asks to lock down MCP), call `disable_mcp_access` with `{ "confirm": true, "reason": "..." }`. This works even when `[mcp].allow_writes = false` (blocked only under `--read-only`), persists `[mcp].enabled = false`, and immediately rejects new `/mcp` and `/mcp/secret-entry` requests with `404` live (already in-flight `/mcp` calls complete within `request_timeout_seconds`). Never assume you can re-enable MCP or silence the 7-day enabled warning yourself — both strictly require a human Administrator.
 - **Never ask for or pass raw credentials:** Never ask the operator for raw passwords in chat, never pass raw secrets to MCP tools or `keeppeek secret set` CLI arguments, never echo secrets or access keys in responses or logs, and never write resolved secrets into `config.toml` or camera templates.
 - **Never attempt excluded device operations:** Never ask `update_camera_device_settings` to upload firmware, factory-reset, reboot, change passwords/users, or reassign camera IP/network/ports.

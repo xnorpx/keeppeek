@@ -568,9 +568,11 @@ paths:
         even when [mcp].allow_writes is false; no MCP tool can enable MCP or
         silence the 7-day long-enabled warning. Bearer-authenticated
         configuration restores (POST /config/apply) are likewise rejected with
-        403 if they attempt to enable [mcp], silence the 7-day warning, reset
-        enabled_at_unix_secs, escalate [mcp] write/snapshot flags, or modify
-        [access], [external_auth], or [external_identities] trust policy.
+        403 if they attempt to enable [mcp], silence MCP warnings, reset
+        enabled_at_unix_secs, escalate [mcp] write, snapshot, debugging,
+        data-management, destructive-data-write, camera-scope, or
+        timeline-sampling limits, or modify [access], [external_auth], or
+        [external_identities] trust policy.
       parameters:
         - name: X-KeepPeek-MCP-Read-Only
           in: header

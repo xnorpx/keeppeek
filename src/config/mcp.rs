@@ -83,6 +83,18 @@ pub const MAX_DEBUG_CAMERA_IDS: usize = 256;
 /// Maximum byte length of one entry in `[mcp].debug_camera_ids`.
 pub const MAX_DEBUG_CAMERA_ID_BYTES: usize = 128;
 
+/// Maximum number of camera IDs permitted in `[mcp].data_camera_ids`.
+pub const MAX_DATA_CAMERA_IDS: usize = 256;
+/// Maximum byte length of one entry in `[mcp].data_camera_ids`.
+pub const MAX_DATA_CAMERA_ID_BYTES: usize = 128;
+
+/// Default maximum frames sampled by one MCP timeline frame-sampling request.
+pub const DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES: u32 = 8;
+/// Minimum allowed frames sampled by one MCP timeline frame-sampling request.
+pub const MIN_MAX_TIMELINE_SAMPLE_FRAMES: u32 = 1;
+/// Maximum allowed frames sampled by one MCP timeline frame-sampling request.
+pub const MAX_MAX_TIMELINE_SAMPLE_FRAMES: u32 = 16;
+
 const _: () = {
     assert!(MIN_MAX_DEBUG_CAPTURE_BYTES <= DEFAULT_MAX_DEBUG_CAPTURE_BYTES);
     assert!(DEFAULT_MAX_DEBUG_CAPTURE_BYTES <= MAX_MAX_DEBUG_CAPTURE_BYTES);
@@ -90,6 +102,10 @@ const _: () = {
     assert!(DEFAULT_MAX_DEBUG_STORAGE_BYTES <= MAX_MAX_DEBUG_STORAGE_BYTES);
     assert!(MAX_DEBUG_CAMERA_IDS > 0);
     assert!(MAX_DEBUG_CAMERA_ID_BYTES > 0);
+    assert!(MAX_DATA_CAMERA_IDS > 0);
+    assert!(MAX_DATA_CAMERA_ID_BYTES > 0);
+    assert!(MIN_MAX_TIMELINE_SAMPLE_FRAMES <= DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES);
+    assert!(DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES <= MAX_MAX_TIMELINE_SAMPLE_FRAMES);
 };
 
 /// Embedded MCP server settings stored under `[mcp]` in `config.toml`.
@@ -113,6 +129,12 @@ pub struct McpConfig {
     /// re-arms the warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_debugging_warning_silenced_ids: Option<Vec<String>>,
+    /// Snapshot of `data_camera_ids` acknowledged when silencing the data-management warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_management_warning_silenced_ids: Option<Vec<String>>,
+    /// Snapshot of `data_camera_ids` acknowledged when silencing the destructive-writes warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destructive_data_writes_warning_silenced_ids: Option<Vec<String>>,
     /// Allows Administrator write tools through MCP when set to `true`.
     #[serde(default)]
     pub allow_writes: bool,
@@ -125,6 +147,12 @@ pub struct McpConfig {
     /// Allows raw Administrator camera debugging captures, transcripts, and credentials when `true`.
     #[serde(default)]
     pub allow_camera_debugging: bool,
+    /// Allows Administrator non-destructive data management tools through MCP when set to `true`.
+    #[serde(default)]
+    pub allow_data_management: bool,
+    /// Allows Administrator irreversible recording and event deletion tools through MCP when `true`.
+    #[serde(default)]
+    pub allow_destructive_data_writes: bool,
     /// Maximum number of MCP requests that can execute at the same time.
     #[serde(default = "default_max_concurrent_requests")]
     pub max_concurrent_requests: usize,
@@ -143,6 +171,9 @@ pub struct McpConfig {
     /// Minimum interval in seconds between consecutive snapshots for one camera.
     #[serde(default = "default_snapshot_min_interval_seconds")]
     pub snapshot_min_interval_seconds: u64,
+    /// Maximum frames sampled by one `sample_timeline_frames` call.
+    #[serde(default = "default_max_timeline_sample_frames")]
+    pub max_timeline_sample_frames: u32,
     /// Maximum byte budget for one camera debug capture session.
     #[serde(default = "default_max_debug_capture_bytes")]
     pub max_debug_capture_bytes: usize,
@@ -152,6 +183,9 @@ pub struct McpConfig {
     /// Optional allowlist of camera IDs permitted for MCP camera debugging (empty allows all).
     #[serde(default)]
     pub debug_camera_ids: Vec<String>,
+    /// Optional allowlist of camera IDs permitted for MCP data management and deletions (empty allows all).
+    #[serde(default)]
+    pub data_camera_ids: Vec<String>,
 }
 
 impl Default for McpConfig {
@@ -161,19 +195,25 @@ impl Default for McpConfig {
             enabled_at_unix_secs: None,
             long_enabled_warning_silenced: false,
             camera_debugging_warning_silenced_ids: None,
+            data_management_warning_silenced_ids: None,
+            destructive_data_writes_warning_silenced_ids: None,
             allow_writes: false,
             allow_camera_device_writes: false,
             allow_snapshots: false,
             allow_camera_debugging: false,
+            allow_data_management: false,
+            allow_destructive_data_writes: false,
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             request_timeout_seconds: DEFAULT_REQUEST_TIMEOUT_SECONDS,
             max_snapshot_bytes: DEFAULT_MAX_SNAPSHOT_BYTES,
             max_snapshot_dimension: DEFAULT_MAX_SNAPSHOT_DIMENSION,
             snapshot_min_interval_seconds: DEFAULT_SNAPSHOT_MIN_INTERVAL_SECONDS,
+            max_timeline_sample_frames: DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES,
             max_debug_capture_bytes: DEFAULT_MAX_DEBUG_CAPTURE_BYTES,
             max_debug_storage_bytes: DEFAULT_MAX_DEBUG_STORAGE_BYTES,
             debug_camera_ids: Vec::new(),
+            data_camera_ids: Vec::new(),
         }
     }
 }
@@ -186,19 +226,25 @@ impl McpConfig {
             && self.enabled_at_unix_secs.is_none()
             && !self.long_enabled_warning_silenced
             && self.camera_debugging_warning_silenced_ids.is_none()
+            && self.data_management_warning_silenced_ids.is_none()
+            && self.destructive_data_writes_warning_silenced_ids.is_none()
             && !self.allow_writes
             && !self.allow_camera_device_writes
             && !self.allow_snapshots
             && !self.allow_camera_debugging
+            && !self.allow_data_management
+            && !self.allow_destructive_data_writes
             && self.max_concurrent_requests == DEFAULT_MAX_CONCURRENT_REQUESTS
             && self.max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES
             && self.request_timeout_seconds == DEFAULT_REQUEST_TIMEOUT_SECONDS
             && self.max_snapshot_bytes == DEFAULT_MAX_SNAPSHOT_BYTES
             && self.max_snapshot_dimension == DEFAULT_MAX_SNAPSHOT_DIMENSION
             && self.snapshot_min_interval_seconds == DEFAULT_SNAPSHOT_MIN_INTERVAL_SECONDS
+            && self.max_timeline_sample_frames == DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES
             && self.max_debug_capture_bytes == DEFAULT_MAX_DEBUG_CAPTURE_BYTES
             && self.max_debug_storage_bytes == DEFAULT_MAX_DEBUG_STORAGE_BYTES
             && self.debug_camera_ids.is_empty()
+            && self.data_camera_ids.is_empty()
     }
 
     /// Returns `true` when `debug_camera_ids` permits `camera_id`.
@@ -207,6 +253,16 @@ impl McpConfig {
         self.debug_camera_ids.is_empty()
             || self
                 .debug_camera_ids
+                .iter()
+                .any(|allowed| allowed == camera_id)
+    }
+
+    /// Returns `true` when `data_camera_ids` permits `camera_id`.
+    #[must_use]
+    pub fn allows_data_camera(&self, camera_id: &str) -> bool {
+        self.data_camera_ids.is_empty()
+            || self
+                .data_camera_ids
                 .iter()
                 .any(|allowed| allowed == camera_id)
     }
@@ -240,8 +296,51 @@ impl McpConfig {
                 .camera_debugging_warning_silenced_ids
                 .as_ref()
                 .is_some_and(|silenced| {
-                    !debug_camera_scope_expanded(silenced, &self.debug_camera_ids)
+                    !Self::camera_scope_expanded(silenced, &self.debug_camera_ids)
                 })
+    }
+
+    /// Returns `true` when the current data-management scope silences its warning.
+    #[must_use]
+    pub fn data_management_warning_silenced(&self) -> bool {
+        self.enabled
+            && self.allow_data_management
+            && self
+                .data_management_warning_silenced_ids
+                .as_ref()
+                .is_some_and(|silenced| {
+                    !Self::camera_scope_expanded(silenced, &self.data_camera_ids)
+                })
+    }
+
+    /// Returns `true` when the current destructive-data-writes scope silences its warning.
+    #[must_use]
+    pub fn destructive_data_writes_warning_silenced(&self) -> bool {
+        self.enabled
+            && self.allow_destructive_data_writes
+            && self
+                .destructive_data_writes_warning_silenced_ids
+                .as_ref()
+                .is_some_and(|silenced| {
+                    !Self::camera_scope_expanded(silenced, &self.data_camera_ids)
+                })
+    }
+
+    /// Returns `true` when enabled data-management or destructive flags have an unsilenced warning.
+    #[must_use]
+    pub fn data_access_warning_active(&self) -> bool {
+        let data_unsilenced =
+            self.enabled && self.allow_data_management && !self.data_management_warning_silenced();
+        let destructive_unsilenced = self.enabled
+            && self.allow_destructive_data_writes
+            && !self.destructive_data_writes_warning_silenced();
+        data_unsilenced || destructive_unsilenced
+    }
+
+    /// Returns `true` when `next` grants access to at least one camera not covered by `previous`.
+    #[must_use]
+    pub fn camera_scope_expanded(previous: &[String], next: &[String]) -> bool {
+        debug_camera_scope_expanded(previous, next)
     }
 
     /// Transitions MCP access on or off while maintaining timestamp and warning-silence invariants.
@@ -253,20 +352,24 @@ impl McpConfig {
             if !self.enabled || self.enabled_at_unix_secs.is_none() {
                 self.enabled_at_unix_secs =
                     Some(if now_unix_secs == 0 { 1 } else { now_unix_secs });
-                self.long_enabled_warning_silenced = false;
-                self.camera_debugging_warning_silenced_ids = None;
+                self.clear_warning_silences();
             }
             self.enabled = true;
         } else {
             self.enabled = false;
             self.enabled_at_unix_secs = None;
-            self.long_enabled_warning_silenced = false;
-            self.camera_debugging_warning_silenced_ids = None;
+            self.clear_warning_silences();
         }
     }
 
-    /// Silences active MCP health/UI warnings (7-day enabled and current camera-debugging scope)
-    /// when MCP is currently enabled.
+    fn clear_warning_silences(&mut self) {
+        self.long_enabled_warning_silenced = false;
+        self.camera_debugging_warning_silenced_ids = None;
+        self.data_management_warning_silenced_ids = None;
+        self.destructive_data_writes_warning_silenced_ids = None;
+    }
+
+    /// Silences active MCP health/UI warnings for the current enabled session and camera scopes.
     ///
     /// Returns `false` when MCP is disabled so callers cannot pre-silence a future enable.
     pub fn silence_long_enabled_warning(&mut self) -> bool {
@@ -277,19 +380,43 @@ impl McpConfig {
         if self.allow_camera_debugging {
             self.camera_debugging_warning_silenced_ids = Some(self.debug_camera_ids.clone());
         }
+        if self.allow_data_management {
+            self.data_management_warning_silenced_ids = Some(self.data_camera_ids.clone());
+        }
+        if self.allow_destructive_data_writes {
+            self.destructive_data_writes_warning_silenced_ids = Some(self.data_camera_ids.clone());
+        }
         true
     }
 
-    /// Resets warning silence when `allow_camera_debugging` transitions `false -> true` or
-    /// `debug_camera_ids` expands relative to `previous`.
+    /// Resets warning silences when debugging or data-access capabilities expand relative to `previous`.
     pub fn reset_warning_silence_on_debugging_expansion(&mut self, previous: &Self) {
         let debugging_enabled_now = !previous.allow_camera_debugging && self.allow_camera_debugging;
-        let scope_expanded =
-            debug_camera_scope_expanded(&previous.debug_camera_ids, &self.debug_camera_ids);
-        if !self.allow_camera_debugging || debugging_enabled_now || scope_expanded {
+        let debug_scope_expanded =
+            Self::camera_scope_expanded(&previous.debug_camera_ids, &self.debug_camera_ids);
+        if !self.allow_camera_debugging || debugging_enabled_now || debug_scope_expanded {
             self.camera_debugging_warning_silenced_ids = None;
         }
-        if debugging_enabled_now || scope_expanded {
+
+        let data_enabled_now = !previous.allow_data_management && self.allow_data_management;
+        let destructive_enabled_now =
+            !previous.allow_destructive_data_writes && self.allow_destructive_data_writes;
+        let data_scope_expanded =
+            Self::camera_scope_expanded(&previous.data_camera_ids, &self.data_camera_ids);
+        if !self.allow_data_management || data_enabled_now || data_scope_expanded {
+            self.data_management_warning_silenced_ids = None;
+        }
+        if !self.allow_destructive_data_writes || destructive_enabled_now || data_scope_expanded {
+            self.destructive_data_writes_warning_silenced_ids = None;
+        }
+
+        if debugging_enabled_now
+            || debug_scope_expanded
+            || data_enabled_now
+            || destructive_enabled_now
+            || ((self.allow_data_management || self.allow_destructive_data_writes)
+                && data_scope_expanded)
+        {
             self.long_enabled_warning_silenced = false;
         }
     }
@@ -303,6 +430,22 @@ impl McpConfig {
         let previous = self.clone();
         self.allow_camera_debugging = allow_camera_debugging;
         self.debug_camera_ids = debug_camera_ids;
+        self.reset_warning_silence_on_debugging_expansion(&previous);
+    }
+
+    /// Applies updated data-management and destructive-write settings, re-arming warnings on expansion.
+    pub fn apply_data_access_transition(
+        &mut self,
+        allow_data_management: bool,
+        allow_destructive_data_writes: bool,
+        data_camera_ids: Option<Vec<String>>,
+    ) {
+        let previous = self.clone();
+        self.allow_data_management = allow_data_management;
+        self.allow_destructive_data_writes = allow_destructive_data_writes;
+        if let Some(ids) = data_camera_ids {
+            self.data_camera_ids = ids;
+        }
         self.reset_warning_silence_on_debugging_expansion(&previous);
     }
 
@@ -355,6 +498,16 @@ impl McpConfig {
             MIN_SNAPSHOT_MIN_INTERVAL_SECONDS,
             MAX_SNAPSHOT_MIN_INTERVAL_SECONDS,
         )?;
+        self.validate_data_and_debug_limits()
+    }
+
+    fn validate_data_and_debug_limits(&self) -> anyhow::Result<()> {
+        validate_u32_range(
+            "mcp.max_timeline_sample_frames",
+            self.max_timeline_sample_frames,
+            MIN_MAX_TIMELINE_SAMPLE_FRAMES,
+            MAX_MAX_TIMELINE_SAMPLE_FRAMES,
+        )?;
         validate_usize_range(
             "mcp.max_debug_capture_bytes",
             self.max_debug_capture_bytes,
@@ -367,9 +520,41 @@ impl McpConfig {
             MIN_MAX_DEBUG_STORAGE_BYTES,
             MAX_MAX_DEBUG_STORAGE_BYTES,
         )?;
-        validate_debug_camera_ids(&self.debug_camera_ids)?;
+        validate_camera_id_list(
+            "mcp.debug_camera_ids",
+            &self.debug_camera_ids,
+            MAX_DEBUG_CAMERA_IDS,
+            MAX_DEBUG_CAMERA_ID_BYTES,
+        )?;
+        validate_camera_id_list(
+            "mcp.data_camera_ids",
+            &self.data_camera_ids,
+            MAX_DATA_CAMERA_IDS,
+            MAX_DATA_CAMERA_ID_BYTES,
+        )?;
         if let Some(silenced_ids) = &self.camera_debugging_warning_silenced_ids {
-            validate_debug_camera_ids(silenced_ids)?;
+            validate_camera_id_list(
+                "mcp.camera_debugging_warning_silenced_ids",
+                silenced_ids,
+                MAX_DEBUG_CAMERA_IDS,
+                MAX_DEBUG_CAMERA_ID_BYTES,
+            )?;
+        }
+        if let Some(silenced_ids) = &self.data_management_warning_silenced_ids {
+            validate_camera_id_list(
+                "mcp.data_management_warning_silenced_ids",
+                silenced_ids,
+                MAX_DATA_CAMERA_IDS,
+                MAX_DATA_CAMERA_ID_BYTES,
+            )?;
+        }
+        if let Some(silenced_ids) = &self.destructive_data_writes_warning_silenced_ids {
+            validate_camera_id_list(
+                "mcp.destructive_data_writes_warning_silenced_ids",
+                silenced_ids,
+                MAX_DATA_CAMERA_IDS,
+                MAX_DATA_CAMERA_ID_BYTES,
+            )?;
         }
         Ok(())
     }
@@ -386,21 +571,26 @@ fn debug_camera_scope_expanded(previous: &[String], next: &[String]) -> bool {
         .any(|id| !previous.iter().any(|existing| existing == id))
 }
 
-fn validate_debug_camera_ids(ids: &[String]) -> anyhow::Result<()> {
+fn validate_camera_id_list(
+    field_name: &str,
+    ids: &[String],
+    max_entries: usize,
+    max_bytes: usize,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        ids.len() <= MAX_DEBUG_CAMERA_IDS,
-        "mcp.debug_camera_ids must contain at most {MAX_DEBUG_CAMERA_IDS} entries (got {})",
+        ids.len() <= max_entries,
+        "{field_name} must contain at most {max_entries} entries (got {})",
         ids.len()
     );
     for (index, id) in ids.iter().enumerate() {
         anyhow::ensure!(
             !id.is_empty()
-                && id.len() <= MAX_DEBUG_CAMERA_ID_BYTES
+                && id.len() <= max_bytes
                 && id.trim() == id
                 && id
                     .bytes()
                     .all(|byte| byte.is_ascii() && !byte.is_ascii_control()),
-            "mcp.debug_camera_ids[{index}] must be a non-empty trimmed ASCII ID within {MAX_DEBUG_CAMERA_ID_BYTES} bytes"
+            "{field_name}[{index}] must be a non-empty trimmed ASCII ID within {max_bytes} bytes"
         );
     }
     Ok(())
@@ -452,6 +642,10 @@ const fn default_max_snapshot_dimension() -> u32 {
 
 const fn default_snapshot_min_interval_seconds() -> u64 {
     DEFAULT_SNAPSHOT_MIN_INTERVAL_SECONDS
+}
+
+const fn default_max_timeline_sample_frames() -> u32 {
+    DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES
 }
 
 const fn default_max_debug_capture_bytes() -> usize {
@@ -541,6 +735,12 @@ mod tests {
         assert!(!config.allow_camera_device_writes);
         assert!(!config.allow_snapshots);
         assert!(!config.allow_camera_debugging);
+        assert!(!config.allow_data_management);
+        assert!(!config.allow_destructive_data_writes);
+        assert_eq!(
+            config.max_timeline_sample_frames,
+            DEFAULT_MAX_TIMELINE_SAMPLE_FRAMES
+        );
         assert_eq!(
             config.max_debug_capture_bytes,
             DEFAULT_MAX_DEBUG_CAPTURE_BYTES
@@ -550,6 +750,7 @@ mod tests {
             DEFAULT_MAX_DEBUG_STORAGE_BYTES
         );
         assert!(config.debug_camera_ids.is_empty());
+        assert!(config.data_camera_ids.is_empty());
         assert!(config.is_default());
         assert!(config.validate().is_ok());
     }
@@ -561,19 +762,25 @@ mod tests {
             enabled_at_unix_secs: Some(1),
             long_enabled_warning_silenced: false,
             camera_debugging_warning_silenced_ids: None,
+            data_management_warning_silenced_ids: None,
+            destructive_data_writes_warning_silenced_ids: None,
             allow_writes: true,
             allow_camera_device_writes: true,
             allow_snapshots: true,
             allow_camera_debugging: true,
+            allow_data_management: true,
+            allow_destructive_data_writes: true,
             max_concurrent_requests: MIN_MAX_CONCURRENT_REQUESTS,
             max_response_bytes: MIN_MAX_RESPONSE_BYTES,
             request_timeout_seconds: MIN_REQUEST_TIMEOUT_SECONDS,
             max_snapshot_bytes: MIN_MAX_SNAPSHOT_BYTES,
             max_snapshot_dimension: MIN_MAX_SNAPSHOT_DIMENSION,
             snapshot_min_interval_seconds: MIN_SNAPSHOT_MIN_INTERVAL_SECONDS,
+            max_timeline_sample_frames: MIN_MAX_TIMELINE_SAMPLE_FRAMES,
             max_debug_capture_bytes: MIN_MAX_DEBUG_CAPTURE_BYTES,
             max_debug_storage_bytes: MIN_MAX_DEBUG_STORAGE_BYTES,
             debug_camera_ids: vec!["192.0.2.10".to_owned()],
+            data_camera_ids: vec!["192.0.2.10".to_owned()],
         };
         assert!(valid_min.validate().is_ok());
         assert!(!valid_min.is_default());
@@ -583,19 +790,27 @@ mod tests {
             enabled_at_unix_secs: Some(1_750_000_000),
             long_enabled_warning_silenced: true,
             camera_debugging_warning_silenced_ids: None,
+            data_management_warning_silenced_ids: None,
+            destructive_data_writes_warning_silenced_ids: None,
             allow_writes: false,
             allow_camera_device_writes: false,
             allow_snapshots: false,
             allow_camera_debugging: false,
+            allow_data_management: false,
+            allow_destructive_data_writes: false,
             max_concurrent_requests: MAX_MAX_CONCURRENT_REQUESTS,
             max_response_bytes: MAX_MAX_RESPONSE_BYTES,
             request_timeout_seconds: MAX_REQUEST_TIMEOUT_SECONDS,
             max_snapshot_bytes: MAX_MAX_SNAPSHOT_BYTES,
             max_snapshot_dimension: MAX_MAX_SNAPSHOT_DIMENSION,
             snapshot_min_interval_seconds: MAX_SNAPSHOT_MIN_INTERVAL_SECONDS,
+            max_timeline_sample_frames: MAX_MAX_TIMELINE_SAMPLE_FRAMES,
             max_debug_capture_bytes: MAX_MAX_DEBUG_CAPTURE_BYTES,
             max_debug_storage_bytes: MAX_MAX_DEBUG_STORAGE_BYTES,
             debug_camera_ids: (0..MAX_DEBUG_CAMERA_IDS)
+                .map(|index| format!("cam-{index}"))
+                .collect(),
+            data_camera_ids: (0..MAX_DATA_CAMERA_IDS)
                 .map(|index| format!("cam-{index}"))
                 .collect(),
         };
@@ -918,5 +1133,65 @@ unknown_flag = true
         );
         let expanded_all = crate::config::config_from_table_for_test(&table).unwrap();
         assert!(!expanded_all.mcp.camera_debugging_warning_silenced());
+    }
+
+    #[test]
+    fn data_access_flags_scope_bounds_and_warning_rearming() {
+        let mut cfg = McpConfig {
+            enabled: true,
+            enabled_at_unix_secs: Some(1_750_000_000),
+            allow_data_management: true,
+            allow_destructive_data_writes: false,
+            data_camera_ids: vec!["192.0.2.10".to_owned()],
+            max_timeline_sample_frames: 12,
+            ..McpConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+        assert!(cfg.allows_data_camera("192.0.2.10"));
+        assert!(!cfg.allows_data_camera("192.0.2.11"));
+        assert!(cfg.data_access_warning_active());
+
+        // Silencing acknowledges current data-management scope only.
+        assert!(cfg.silence_long_enabled_warning());
+        assert!(cfg.data_management_warning_silenced());
+        assert!(!cfg.data_access_warning_active());
+
+        // Raising allow_destructive_data_writes re-arms the warning even with same cameras.
+        cfg.apply_data_access_transition(true, true, None);
+        assert!(cfg.data_access_warning_active());
+        assert!(!cfg.long_enabled_warning_silenced);
+
+        assert!(cfg.silence_long_enabled_warning());
+        assert!(cfg.destructive_data_writes_warning_silenced());
+        assert!(!cfg.data_access_warning_active());
+
+        // Expanding data_camera_ids (including clearing to all cameras) re-arms warnings.
+        cfg.apply_data_access_transition(true, true, Some(Vec::new()));
+        assert!(cfg.data_access_warning_active());
+        assert!(!cfg.data_management_warning_silenced());
+        assert!(!cfg.destructive_data_writes_warning_silenced());
+
+        // Disabling MCP clears all silence records.
+        assert!(cfg.silence_long_enabled_warning());
+        cfg.apply_enabled_transition(false, 1_750_000_100);
+        assert!(cfg.data_management_warning_silenced_ids.is_none());
+        assert!(cfg.destructive_data_writes_warning_silenced_ids.is_none());
+
+        for invalid in [
+            McpConfig {
+                max_timeline_sample_frames: 0,
+                ..McpConfig::default()
+            },
+            McpConfig {
+                max_timeline_sample_frames: MAX_MAX_TIMELINE_SAMPLE_FRAMES + 1,
+                ..McpConfig::default()
+            },
+            McpConfig {
+                data_camera_ids: vec![" bad".to_owned()],
+                ..McpConfig::default()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
     }
 }
