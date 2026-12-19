@@ -5,6 +5,8 @@
 A small Python 3.12 reference service showing how an external process authenticates to KeepPeek, subscribes to encoded H.264 or H.265 video over WebRTC, decodes selected keyframes with `ffmpeg`, runs Ultralytics inference, and publishes bounded `person` or `vehicle` events through KeepPeek's protobuf API.
 
 > **Scope:** This example is for demonstration and CI only. It is **not production-ready**, is **not a supported detector product**, and intentionally **will not evolve into a mature object-detection service**. KeepPeek owns and hardens the public integration API; detector products and model hosting remain independent of this repository.
+>
+> **CodeProject.AI and Blue Onyx adapter:** To keep an existing CodeProject.AI Server or Blue Onyx instance running without installing Ultralytics, run `cpai_blue_onyx_adapter.py` (using `requirements-conformance.txt`). See [CodeProject.AI and Blue Onyx adapter](../../book/src/cpai-blue-onyx-adapter.md).
 
 ## Run in 5 minutes
 
