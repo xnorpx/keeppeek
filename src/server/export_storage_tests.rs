@@ -1549,6 +1549,7 @@ fn save_runtime_settings_blocks_disabling_archive_while_deletion_recovery_is_pen
         expected_configuration_revision: String::new(),
         storage: super::RuntimeStorageSettingsUpdate {
             archive,
+            retention: None,
             named_volumes: None,
             medium_term_path: medium_term_path.to_string_lossy().into_owned(),
             long_term_path: long_term_path.to_string_lossy().into_owned(),

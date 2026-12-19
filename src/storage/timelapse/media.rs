@@ -336,10 +336,9 @@ pub(crate) fn probe_init_video_format(
     if init_len == 0 || init_len > MAX_INIT_BYTES {
         return None;
     }
-    let mut file = File::open(path).ok()?;
-    file.seek(SeekFrom::Start(init_offset)).ok()?;
+    let file = File::open(path).ok()?;
     let mut init_bytes = vec![0u8; usize::try_from(init_len).ok()?];
-    file.read_exact(&mut init_bytes).ok()?;
+    read_exact_at(&file, init_offset, &mut init_bytes).ok()?;
     let reader = mp4::Mp4Reader::read_header(std::io::Cursor::new(&init_bytes), init_len).ok()?;
     let (_, track) = reader
         .tracks()

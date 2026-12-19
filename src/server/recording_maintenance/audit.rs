@@ -1,10 +1,27 @@
 use super::{ApiPrincipal, ServerControlHandler, jobs};
+use crate::access::ClientClassificationReason;
 use crate::storage::catalog::maintenance::jobs::execution::{Report, Status};
 use crate::webrtc::SessionId;
 
 pub(super) fn record(
     controller: &ServerControlHandler,
     session_id: SessionId,
+    principal: &ApiPrincipal,
+    job: &jobs::Job,
+    result: &anyhow::Result<Report>,
+) {
+    record_with_classification(
+        controller,
+        controller.session_classification(session_id),
+        principal,
+        job,
+        result,
+    );
+}
+
+pub(super) fn record_with_classification(
+    controller: &ServerControlHandler,
+    classification: ClientClassificationReason,
     principal: &ApiPrincipal,
     job: &jobs::Job,
     result: &anyhow::Result<Report>,
@@ -18,7 +35,7 @@ pub(super) fn record(
         "recording_delete",
         Some(&job.id),
         outcome(result),
-        controller.session_classification(session_id),
+        classification,
     );
 }
 
