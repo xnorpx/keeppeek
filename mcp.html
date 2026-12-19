@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-d8aa92ff.js";
+            window.path_to_searchindex_js = "searchindex-c74791df.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -236,21 +236,25 @@ keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
 <p>Both canonical skills live in <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills"><code>.agents/skills/</code></a> under the MIT License (<code>LICENSE</code> in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use <a href="https://github.com/xnorpx/keeppeek-agent-plugin"><code>xnorpx/keeppeek-agent-plugin</code></a>. That repository syncs both skills from <code>xnorpx/keeppeek</code> daily.</p>
 <h2 id="enable-and-configure-mcp"><a class="header" href="#enable-and-configure-mcp">Enable and configure <code>[mcp]</code></a></h2>
 <p>All MCP server settings live in <code>config.toml</code> under <code>[mcp]</code>. Every flag that opens network access, writes config, writes camera hardware settings, captures snapshots, or captures raw traffic defaults to <code>false</code>.</p>
-<p>A <strong>human Administrator</strong> can enable or disable MCP live without restarting in <strong>Settings → Integrations → MCP server</strong>. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation to enable. Remote Bearer-key sessions cannot enable MCP or silence warnings.</p>
-<p>To change policy flags (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>, <code>allow_camera_debugging</code>, <code>debug_camera_ids</code>, or payload/rate caps), stop KeepPeek, edit <code>[mcp]</code> in <code>config.toml</code>, and restart:</p>
+<p>A <strong>human Administrator</strong> can enable or disable MCP and toggle <code>allow_data_management</code> or <code>allow_destructive_data_writes</code> live in <strong>Settings → Integrations → MCP server</strong>. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation when raising access. Remote Bearer-key sessions cannot enable MCP, raise data-access flags, or silence warnings.</p>
+<p>To change other policy flags (<code>allow_writes</code>, <code>allow_snapshots</code>, <code>allow_camera_device_writes</code>, <code>allow_camera_debugging</code>, <code>debug_camera_ids</code>, <code>data_camera_ids</code>, or payload/rate caps), stop KeepPeek, edit <code>[mcp]</code> in <code>config.toml</code>, and restart:</p>
 <pre><code class="language-toml">[mcp]
 enabled = true
 allow_writes = false
 allow_snapshots = false
 allow_camera_device_writes = false
 allow_camera_debugging = false
+allow_data_management = false
+allow_destructive_data_writes = false
 debug_camera_ids = []
+data_camera_ids = []
 max_concurrent_requests = 4
 max_response_bytes = 65536
 request_timeout_seconds = 15
 max_snapshot_bytes = 262144
 max_snapshot_dimension = 1280
 snapshot_min_interval_seconds = 5
+max_timeline_sample_frames = 8
 max_debug_capture_bytes = 67108864
 max_debug_storage_bytes = 536870912
 </code></pre>
@@ -264,19 +268,25 @@ max_debug_storage_bytes = 536870912
 <tr><td><code>enabled_at_unix_secs</code></td><td>Optional <code>u64</code></td><td>Absent</td><td><code>1..=i64::MAX</code></td><td>Server-managed Unix timestamp set when <code>enabled</code> becomes <code>true</code>. Drives the 7-day warning and clears when disabled.</td></tr>
 <tr><td><code>long_enabled_warning_silenced</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Human Administrator flag silencing the 7-day enabled MCP warning for the current stretch. Clears when disabled.</td></tr>
 <tr><td><code>camera_debugging_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td><code>0..=256</code> IDs (<code>1..=128</code> B ASCII)</td><td>Snapshot of <code>debug_camera_ids</code> acknowledged when silencing the camera-debugging warning (<code>[]</code> means all cameras). Resets if scope expands or <code>allow_camera_debugging</code> re-enables.</td></tr>
+<tr><td><code>data_management_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td><code>0..=256</code> IDs (<code>1..=128</code> B ASCII)</td><td>Snapshot of <code>data_camera_ids</code> acknowledged when silencing the data-management warning (<code>[]</code> means all cameras). Resets if scope expands or <code>allow_data_management</code> re-enables.</td></tr>
+<tr><td><code>destructive_data_writes_warning_silenced_ids</code></td><td>Optional <code>Vec&lt;String&gt;</code></td><td>Absent</td><td><code>0..=256</code> IDs (<code>1..=128</code> B ASCII)</td><td>Snapshot of <code>data_camera_ids</code> acknowledged when silencing the destructive-writes warning (<code>[]</code> means all cameras). Resets if scope expands or flag re-enables.</td></tr>
 <tr><td><code>allow_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permits Administrator KeepPeek configuration write tools after explicit approval.</td></tr>
 <tr><td><code>allow_camera_device_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permits live on-camera hardware writes via <code>update_camera_device_settings</code> (<code>dry_run: false</code>).</td></tr>
-<tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permits privacy-gated single-frame snapshots via <code>get_camera_snapshot</code> and <code>get_event_snapshot</code>.</td></tr>
+<tr><td><code>allow_snapshots</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Permits privacy-gated single-frame snapshots and timeline frame sampling.</td></tr>
 <tr><td><code>allow_camera_debugging</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Developer opt-in for raw packet/bitstream capture (<code>camera_debugging</code>). See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md">MCP debugging guide</a>.</td></tr>
+<tr><td><code>allow_data_management</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Administrator opt-in for non-destructive data tools such as <code>manage_saved_searches</code>, exports, triage, bookmarks, and retention pins.</td></tr>
+<tr><td><code>allow_destructive_data_writes</code></td><td><code>bool</code></td><td><code>false</code></td><td><code>true</code>/<code>false</code></td><td>Administrator opt-in for irreversible plan-then-confirm recording and event history deletion.</td></tr>
 <tr><td><code>max_concurrent_requests</code></td><td><code>usize</code></td><td><code>4</code></td><td><code>1..=32</code></td><td>Maximum simultaneous in-flight MCP requests.</td></tr>
 <tr><td><code>max_response_bytes</code></td><td><code>usize</code></td><td><code>65536</code></td><td><code>4096..=262144</code></td><td>Maximum serialized JSON-RPC response size in bytes (<code>get_camera_snapshot</code> and <code>get_event_snapshot</code> use <code>max_snapshot_bytes</code>).</td></tr>
 <tr><td><code>request_timeout_seconds</code></td><td><code>u64</code></td><td><code>15</code></td><td><code>1..=60</code></td><td>Server-side deadline per MCP request, in seconds.</td></tr>
 <tr><td><code>max_snapshot_bytes</code></td><td><code>usize</code></td><td><code>262144</code></td><td><code>16384..=1048576</code></td><td>Maximum encoded JPEG size for <code>get_camera_snapshot</code> and <code>get_event_snapshot</code>, in bytes (plus base64 and metadata overhead).</td></tr>
 <tr><td><code>max_snapshot_dimension</code></td><td><code>u32</code></td><td><code>1280</code></td><td><code>160..=1920</code></td><td>Maximum width or height of returned snapshot frames, in pixels.</td></tr>
 <tr><td><code>snapshot_min_interval_seconds</code></td><td><code>u64</code></td><td><code>5</code></td><td><code>1..=300</code></td><td>Minimum interval between snapshot captures per camera, in seconds.</td></tr>
+<tr><td><code>max_timeline_sample_frames</code></td><td><code>u32</code></td><td><code>8</code></td><td><code>1..=16</code></td><td>Maximum frames returned per timeline frame-sampling call.</td></tr>
 <tr><td><code>max_debug_capture_bytes</code></td><td><code>usize</code></td><td><code>67108864</code></td><td><code>1048576..=268435456</code></td><td>Maximum byte budget for one camera debug capture session (<code>64 MiB</code> default, <code>1 MiB</code>–<code>256 MiB</code>).</td></tr>
 <tr><td><code>max_debug_storage_bytes</code></td><td><code>u64</code></td><td><code>536870912</code></td><td><code>16777216..=4294967296</code></td><td>Maximum retained disk storage budget for camera debug captures (<code>512 MiB</code> default, <code>16 MiB</code>–<code>4 GiB</code>).</td></tr>
 <tr><td><code>debug_camera_ids</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td><code>0..=256</code> IDs (<code>1..=128</code> B ASCII)</td><td>Optional allowlist of camera IDs permitted for MCP camera debugging. Empty list permits all cameras.</td></tr>
+<tr><td><code>data_camera_ids</code></td><td><code>Vec&lt;String&gt;</code></td><td><code>[]</code></td><td><code>0..=256</code> IDs (<code>1..=128</code> B ASCII)</td><td>Optional allowlist of camera IDs permitted for MCP data management and destructive data writes. Empty list permits all cameras.</td></tr>
 </tbody>
 </table>
 </div>
@@ -284,9 +294,9 @@ max_debug_storage_bytes = 536870912
 <p>MCP access serves as a temporary maintenance surface rather than a permanent open door:</p>
 <ul>
 <li><strong>Agent self-disable (<code>disable_mcp_access</code>):</strong> An Administrator agent can turn off MCP by calling <code>disable_mcp_access</code> with <code>{ "confirm": true }</code> and an optional <code>reason</code>. This works even when <code>[mcp].allow_writes = false</code>, unless <code>--read-only</code> or <code>X-KeepPeek-MCP-Read-Only: true</code> blocks it. KeepPeek persists <code>[mcp].enabled = false</code> (failing safe live if persistence fails), drops pending <code>/mcp/secret-entry</code> handoffs, and switches <code>/mcp</code> to <code>404</code> immediately.</li>
-<li><strong>Human-only enable and warning silence:</strong> No MCP tool can enable MCP or silence warnings. Enabling MCP or silencing warnings over WebRTC (<code>keeppeek.mcp-access.v1</code>) requires a <strong>human Administrator</strong> (trusted local network or interactive OIDC/identity-proxy browser session) and rejects Bearer keys with <code>403</code>.</li>
-<li><strong>Bearer restore boundaries:</strong> Bearer-authenticated <code>POST /config/apply</code> calls return <code>403</code> if they try to enable <code>[mcp]</code>, silence warnings, raise <code>[mcp]</code> write/snapshot flags, or change <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> policy.</li>
-<li><strong>7-day and camera-debugging warnings:</strong> KeepPeek raises an Administrator warning (<code>scope: "mcp"</code>) in health and the Web UI when <code>[mcp].enabled</code> stays <code>true</code> for <code>&gt;= 7</code> days unsilenced. It raises the same warning when <code>allow_camera_debugging = true</code> stays unsilenced for the current scope. Use <strong>Disable MCP</strong> or <strong>Silence warning</strong> directly in the banner. Disabling and re-enabling MCP resets the timer and clears silence records.</li>
+<li><strong>Human-only enable and warning silence:</strong> No MCP tool can enable MCP, raise data-access flags, or silence warnings. Enabling MCP, raising <code>allow_data_management</code> or <code>allow_destructive_data_writes</code>, or silencing warnings over WebRTC (<code>keeppeek.mcp-access.v1</code>) requires a <strong>human Administrator</strong> (trusted local network or interactive OIDC/identity-proxy browser session). KeepPeek rejects Bearer keys with <code>403</code>.</li>
+<li><strong>Bearer restore boundaries:</strong> Bearer-authenticated <code>POST /config/apply</code> calls return <code>403</code> if they try to enable <code>[mcp]</code>, silence warnings, reset <code>enabled_at_unix_secs</code>, raise <code>[mcp]</code> capability flags or <code>max_timeline_sample_frames</code>, expand <code>debug_camera_ids</code> or <code>data_camera_ids</code>, or change <code>[access]</code>, <code>[external_auth]</code>, or <code>[external_identities]</code> policy.</li>
+<li><strong>7-day, debugging, and data-access warnings:</strong> KeepPeek raises an Administrator warning (<code>scope: "mcp"</code>) in health and the Web UI when <code>[mcp].enabled</code> stays <code>true</code> for <code>&gt;= 7</code> days unsilenced. It also raises this warning when <code>allow_camera_debugging</code>, <code>allow_data_management</code>, or <code>allow_destructive_data_writes</code> stays unsilenced for the active scope. Use <strong>Disable MCP</strong>, <strong>Disable data access</strong>, or <strong>Silence warning</strong> directly in the banner or panel. Disabling and re-enabling MCP resets the timer and clears silence records.</li>
 </ul>
 <p>See <a href="./configuration-reference.html#mcp-server">Configuration reference</a> for complete <code>[mcp]</code> serialization and validation details.</p>
 <h2 id="connect-an-mcp-client"><a class="header" href="#connect-an-mcp-client">Connect an MCP client</a></h2>
@@ -399,9 +409,9 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <li><code>/mcp/secret-entry</code> accepts loopback peers only. KeepPeek rejects non-loopback connections, proxy-forwarded requests, non-loopback <code>Host</code> headers, and cross-origin <code>POST</code> calls with <code>403</code>. When <code>[mcp].enabled = false</code>, it returns <code>404</code>.</li>
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>, <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-38-total-and-resources"><a class="header" href="#available-mcp-tools-38-total-and-resources">Available MCP tools (38 total) and resources</a></h2>
+<h2 id="available-mcp-tools-41-total-and-resources"><a class="header" href="#available-mcp-tools-41-total-and-resources">Available MCP tools (41 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code>: <code>keeppeek://health</code>, <code>keeppeek://config/summary</code> (Administrator), and <code>keeppeek://logs/recent</code> (Administrator). All pass through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-25"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-25">Read-only, dry-run, onboarding, and secret-handoff tools (25)</a></h3>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-27"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-27">Read-only, dry-run, onboarding, and secret-handoff tools (27)</a></h3>
 <p>These tools never change persisted KeepPeek configuration or on-camera hardware settings. <code>plan_configuration_change</code> always runs as a dry-run preview and stays available when <code>allow_writes = false</code>.</p>
 <div class="table-wrapper">
 <table>
@@ -410,8 +420,10 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </thead>
 <tbody>
 <tr><td><code>get_server_health</code></td><td>User</td><td>Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).</td></tr>
-<tr><td><code>search_events</code></td><td>User</td><td>Search stored events across permitted cameras (bounded <code>limit</code>, default 25, max 100).</td></tr>
-<tr><td><code>get_recording_coverage</code></td><td>User</td><td>Inspect recorded intervals and coverage gaps for permitted cameras over a bounded time window.</td></tr>
+<tr><td><code>search_events</code></td><td>User</td><td>Search stored events with object-class, zone, confidence, origin, workflow, and HMAC-sealed pagination filters (max 100 per page).</td></tr>
+<tr><td><code>get_activity_summary</code></td><td>User</td><td>Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons over permitted cameras.</td></tr>
+<tr><td><code>list_saved_searches</code></td><td>User</td><td>List owner-scoped saved event searches from <code>[saved_event_searches]</code>.</td></tr>
+<tr><td><code>get_recording_coverage</code></td><td>User</td><td>Inspect paginated recorded intervals and coverage gaps for permitted cameras over a bounded time window (<code>page_token</code> supported).</td></tr>
 <tr><td><code>search_logs</code></td><td>Administrator</td><td>Query redacted server logs filtered by level, target, camera, time, and limit.</td></tr>
 <tr><td><code>get_logging_settings</code></td><td>Administrator</td><td>Inspect active logging destination and diagnostic filter settings.</td></tr>
 <tr><td><code>get_configuration</code></td><td>Administrator</td><td>Read current configuration with <code>{secret:KEY}</code> references preserved and raw secrets redacted.</td></tr>
@@ -456,13 +468,14 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-on-camera-hardware-write-snapshot-debug-and-governance-tools-5"><a class="header" href="#opt-in-on-camera-hardware-write-snapshot-debug-and-governance-tools-5">Opt-in on-camera hardware write, snapshot, debug, and governance tools (5)</a></h3>
+<h3 id="opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-6"><a class="header" href="#opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-6">Opt-in data management, hardware write, snapshot, debug, and governance tools (6)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Tool</th><th>Minimum role</th><th>Gate &amp; purpose</th></tr>
 </thead>
 <tbody>
+<tr><td><code>manage_saved_searches</code></td><td>Administrator</td><td>Create, update, or remove owner-scoped saved searches when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>update_camera_device_settings</code></td><td>Administrator</td><td>Defaults to <code>dry_run: true</code> (redacted diff). Live writes (<code>dry_run: false</code>) need <code>[mcp].allow_camera_device_writes = true</code> and no <code>--read-only</code>. Always rejects firmware, reboot, network, and password writes (<code>403</code>).</td></tr>
 <tr><td><code>get_camera_snapshot</code></td><td>User</td><td>Capture one privacy-gated, downscaled JPEG frame for a permitted camera when <code>[mcp].allow_snapshots = true</code>.</td></tr>
 <tr><td><code>get_event_snapshot</code></td><td>User</td><td>Return one privacy-gated, single-frame JPEG still for an authorized event when <code>[mcp].allow_snapshots = true</code>.</td></tr>
