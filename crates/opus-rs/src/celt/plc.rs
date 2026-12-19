@@ -13,7 +13,7 @@ use super::{
     COMBFILTER_MINPERIOD, CeltDecoder, DECODE_BUFFER_SIZE, PcmLayout, comb_filter,
     comb_filter_inplace,
 };
-use crate::bands::{celt_lcg_rand, denormalise_bands, log2amp, renormalise_vector};
+use crate::bands::{celt_lcg_rand, log2amp, renormalise_vector};
 use crate::celt_lpc::{autocorr, lpc as celt_lpc};
 use crate::pitch::{pitch_downsample, pitch_search, xcorr_kernel};
 
@@ -137,7 +137,16 @@ impl CeltDecoder {
         log2amp(mode, nb, band_amp, &self.old_band_e, cc);
         let freq = &mut self.w_freq[..n * cc];
         freq.fill(0.0);
-        denormalise_bands(mode, x, freq, band_amp, start, eff_end, cc, 1 << lm);
+        crate::simd_dec::denormalise_bands_simd(
+            mode,
+            x,
+            freq,
+            band_amp,
+            start,
+            eff_end,
+            cc,
+            1 << lm,
+        );
         if self.downsample > 1 {
             let bound = n / self.downsample;
             for c in 0..cc {
@@ -277,29 +286,28 @@ impl CeltDecoder {
             // The excitation: sig whitened (libopus celt_fir with history:
             // xcorr_kernel on groups of four outputs, the rest in order).
             let rnum: [f32; LPC_ORDER] = core::array::from_fn(|j| lpc[LPC_ORDER - 1 - j]);
-            let groups = exc.len() & !3;
-            for (i, out) in exc[..groups].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let i = 4 * i;
-                let sum = core::array::from_fn(|k| sig[LPC_ORDER + i + k]);
-                let sum = match self.arch {
-                    crate::Arch::Scalar => xcorr_kernel::<4, false>(&rnum, &sig[i..], sum),
-                    _ => xcorr_kernel::<4, true>(&rnum, &sig[i..], sum),
-                };
-                out.copy_from_slice(&sum);
-            }
-            for (i, out) in exc.iter_mut().enumerate().skip(groups) {
-                let mut sum = sig[LPC_ORDER + i];
-                for (j, &r) in rnum.iter().enumerate() {
-                    sum = f32::mul_add(r, sig[i + j], sum);
+            if !crate::simd_dec::celt_fir_24_simd(&rnum, sig, exc, self.arch) {
+                let groups = exc.len() & !3;
+                for (i, out) in exc[..groups].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let i = 4 * i;
+                    let sum = core::array::from_fn(|k| sig[LPC_ORDER + i + k]);
+                    let sum = match self.arch {
+                        crate::Arch::Scalar => xcorr_kernel::<4, false>(&rnum, &sig[i..], sum),
+                        _ => xcorr_kernel::<4, true>(&rnum, &sig[i..], sum),
+                    };
+                    out.copy_from_slice(&sum);
                 }
-                *out = sum;
+                for (i, out) in exc.iter_mut().enumerate().skip(groups) {
+                    let mut sum = sig[LPC_ORDER + i];
+                    for (j, &r) in rnum.iter().enumerate() {
+                        sum = f32::mul_add(r, sig[i + j], sum);
+                    }
+                    *out = sum;
+                }
             }
             // 1 plus the energy of the pitch period of exc at `from`.
-            let energy = |from: usize| {
-                exc[from..from + pitch_index]
-                    .iter()
-                    .fold(1.0f32, |e, &x| f32::mul_add(x, x, e))
-            };
+            let energy =
+                |from: usize| crate::simd_dec::plc_energy_seq(&exc[from..from + pitch_index]);
 
             // How fast the waveform decays, so concealment adds no energy,
             // measured on the first lost frame and kept for the next ones.
@@ -335,21 +343,14 @@ impl CeltDecoder {
             // Extrapolate one period at a time, each one decayed further.
             let extrapolation_offset = exc_length - pitch_index;
             let extrapolation_len = n + overlap;
-            let mut attenuation = fade * decay;
-            let mut s1 = 0.0f32;
-            let mut j = 0usize;
-            for i in 0..extrapolation_len {
-                if j >= pitch_index {
-                    j -= pitch_index;
-                    attenuation *= decay;
-                }
-                buf[DECODE_BUFFER_SIZE - n + i] = attenuation * exc[extrapolation_offset + j];
-                // Expected energy of the attenuated signal whose excitation
-                // is copied.
-                let tmp = attenuation * sig[LPC_ORDER + extrapolation_offset + j];
-                s1 = f32::mul_add(tmp, tmp, s1);
-                j += 1;
-            }
+            let s1 = crate::simd_dec::plc_extrapolate_energy_simd(
+                &mut buf[DECODE_BUFFER_SIZE - n..DECODE_BUFFER_SIZE - n + extrapolation_len],
+                &exc[extrapolation_offset..],
+                &sig[LPC_ORDER + extrapolation_offset..],
+                pitch_index,
+                fade * decay,
+                decay,
+            );
 
             // Back to the signal domain, continuing from the last decoded samples.
             let mut lpc_mem = [0.0f32; LPC_ORDER];
@@ -366,14 +367,7 @@ impl CeltDecoder {
                 out.fill(0.0);
             } else if s1 < s2 {
                 let ratio = ((s1 + 1.0) / (s2 + 1.0)).sqrt();
-                for (i, v) in out.iter_mut().enumerate() {
-                    let g = if i < overlap {
-                        window[i].mul_add(-(1.0 - ratio), 1.0)
-                    } else {
-                        ratio
-                    };
-                    *v *= g;
-                }
+                crate::simd_dec::plc_attenuate_simd(out, window, overlap, ratio);
             }
 
             if unfold {
@@ -397,13 +391,13 @@ impl CeltDecoder {
                     0,
                     self.arch,
                 );
-                for i in 0..overlap / 2 {
-                    let (w1, w2) = (window[i], window[overlap - 1 - i]);
-                    let x2 = old_overlap[i];
-                    let x1 = f32::mul_add(w1, -etmp[i], w2 * etmp[overlap - 1 - i]);
-                    buf[x0 + i] = f32::mul_add(w1, -x1, w2 * x2);
-                    buf[x0 + overlap - 1 - i] = f32::mul_add(w2, x1, w1 * x2);
-                }
+                crate::simd_dec::plc_unfold_tdac_simd(
+                    &mut buf[x0..x0 + overlap],
+                    window,
+                    &old_overlap,
+                    &etmp,
+                    overlap,
+                );
                 comb_filter_inplace(
                     buf,
                     x0,
@@ -548,9 +542,7 @@ pub(super) fn prefilter_and_fold(
         0,
         arch,
     );
-    for i in 0..overlap / 2 {
-        mem[x0 + i] = window[overlap - i - 1].mul_add(etmp[i], window[i] * etmp[overlap - 1 - i]);
-    }
+    crate::simd_dec::plc_fold_overlap_simd(&mut mem[x0..x0 + overlap / 2], window, &etmp, overlap);
 }
 
 /// libopus `celt_iir` (celt/celt_lpc.c:221-276) at `arch`, in place: `x`
@@ -560,6 +552,9 @@ pub(super) fn prefilter_and_fold(
 /// starts, oldest sample first, then the group's own earlier outputs are
 /// added, newest first.
 fn celt_iir(x: &mut [f32], den: &[f32], mem: &[f32; LPC_ORDER], arch: crate::Arch) {
+    if crate::simd_dec::celt_iir_24_simd(x, den, mem, arch) {
+        return;
+    }
     const ORD: usize = LPC_ORDER;
     let n = x.len();
     let rden: [f32; ORD] = core::array::from_fn(|i| den[ORD - i - 1]);

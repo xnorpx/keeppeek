@@ -56,6 +56,7 @@ pub mod range_coder;
 pub mod rate;
 pub mod repacketizer;
 pub mod silk;
+mod simd_dec;
 pub(crate) mod simd_enc;
 
 pub use silk::{SilkResampler, SilkResamplerDown1_3, SilkResamplerDown1_6};
@@ -4469,7 +4470,12 @@ impl OpusDecoder {
         }
         self.last_packet_duration = nb_samples;
         if soft_clip {
-            packet::soft_clip_impl(&mut pcm[..nb_samples * ch], ch, &mut self.softclip_mem);
+            let pcm_out = &mut pcm[..nb_samples * ch];
+            if !(self.softclip_mem[..ch].iter().all(|&m| m == 0.0)
+                && simd_dec::limit2_check_within_1(pcm_out))
+            {
+                packet::soft_clip_impl(pcm_out, ch, &mut self.softclip_mem);
+            }
         } else {
             self.softclip_mem = [0.0; 2];
         }
@@ -4771,7 +4777,8 @@ impl OpusDecoder {
                     .celt_dec
                     .decode_with_ec(Some(&silence), None, pcm, f2_5, celt_accum);
             }
-            self.range_final = dec.rng;
+            // Upstream 51bd2e6: do not read uninitialised range coder on SILK PLC.
+            self.range_final = if data.is_some() { dec.rng } else { 0 };
         }
 
         let window = modes::default_mode().window;
@@ -4844,9 +4851,7 @@ impl OpusDecoder {
 
         if self.decode_gain != 0 {
             let gain = mathops::celt_exp2(6.488_141e-4 * self.decode_gain as f32);
-            for x in &mut pcm[..audiosize * ch] {
-                *x *= gain;
-            }
+            simd_dec::scale_slice_simd(&mut pcm[..audiosize * ch], gain);
         }
 
         if len <= 1 {
@@ -4997,7 +5002,7 @@ fn smooth_fade_into_in1(
     window: &[f32],
     fs: i32,
 ) {
-    let inc = (48000 / fs) as usize;
+    let inc = (48000 / fs).max(1) as usize;
     for c in 0..channels {
         for i in 0..overlap {
             let w = window[i * inc] * window[i * inc];
@@ -5020,7 +5025,7 @@ fn smooth_fade_into_in2(
     window: &[f32],
     fs: i32,
 ) {
-    let inc = (48000 / fs) as usize;
+    let inc = (48000 / fs).max(1) as usize;
     for c in 0..channels {
         for i in 0..overlap {
             let w = window[i * inc] * window[i * inc];

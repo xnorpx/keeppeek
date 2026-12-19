@@ -1,6 +1,6 @@
 use crate::bands::{
-    SPREAD_AGGRESSIVE, SPREAD_NONE, SPREAD_NORMAL, compute_band_energies, denormalise_bands, haar1,
-    log2amp, normalise_bands, quant_all_bands, spreading_decision,
+    SPREAD_AGGRESSIVE, SPREAD_NONE, SPREAD_NORMAL, compute_band_energies, haar1, log2amp,
+    normalise_bands, quant_all_bands, spreading_decision,
 };
 use crate::mathops::{celt_exp2, celt_log2};
 use crate::modes::{CeltMode, SPREAD_ICDF, TAPSET_ICDF, TF_SELECT_TABLE, TRIM_ICDF};
@@ -950,6 +950,20 @@ fn comb_filter_inplace(
     } else {
         overlap.min(n)
     };
+    if crate::simd_dec::comb_filter_inplace_simd(
+        buf,
+        y_idx,
+        t0,
+        t1,
+        n,
+        [g00, g01, g02],
+        [g10, g11, g12],
+        window,
+        overlap,
+        arch,
+    ) {
+        return;
+    }
     for (i, &w) in window.iter().enumerate().take(overlap) {
         let idx = y_idx + i;
         let f = w * w;
@@ -3801,6 +3815,48 @@ impl CeltDecoder {
         let nd = n / ds;
         let coef0 = self.mode.preemph[0];
         let mem_len = DECODE_BUFFER_SIZE + self.mode.overlap;
+        if ds == 1 {
+            match (cc, layout) {
+                (2, PcmLayout::Interleaved { accum }) => {
+                    let x0 = &self.decode_mem[DECODE_BUFFER_SIZE - n..][..n];
+                    let x1 = &self.decode_mem[mem_len + DECODE_BUFFER_SIZE - n..][..n];
+                    crate::simd_dec::deemphasis_stereo_interleaved(
+                        x0,
+                        x1,
+                        &mut pcm[..2 * n],
+                        coef0,
+                        &mut self.preemph_mem[..2],
+                        accum,
+                    );
+                    return;
+                }
+                (1, PcmLayout::Interleaved { accum }) => {
+                    let x = &self.decode_mem[DECODE_BUFFER_SIZE - n..][..n];
+                    crate::simd_dec::deemphasis_contiguous(
+                        x,
+                        &mut pcm[..n],
+                        coef0,
+                        &mut self.preemph_mem[0],
+                        accum,
+                    );
+                    return;
+                }
+                (_, PcmLayout::Planar) => {
+                    for c in 0..cc {
+                        let x = &self.decode_mem[c * mem_len + DECODE_BUFFER_SIZE - n..][..n];
+                        crate::simd_dec::deemphasis_contiguous(
+                            x,
+                            &mut pcm[c * n..(c + 1) * n],
+                            coef0,
+                            &mut self.preemph_mem[c],
+                            false,
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         for c in 0..cc {
             let x = &self.decode_mem[c * mem_len + DECODE_BUFFER_SIZE - n..][..n];
             let mut m = self.preemph_mem[c];
@@ -3809,9 +3865,9 @@ impl CeltDecoder {
                 PcmLayout::Interleaved { accum } => (c, cc, accum),
             };
             if ds == 1 && accum {
-                // libopus adds VERY_SMALL last on this path.
+                // Upstream 02ba31e: add VERY_SMALL off the accumulator dependency chain.
                 for (j, &xj) in x.iter().enumerate() {
-                    let tmp = xj + m + VERY_SMALL;
+                    let tmp = xj + VERY_SMALL + m;
                     m = coef0 * tmp;
                     pcm[base + j * stride] =
                         f32::mul_add(1.0 / 32768.0, tmp, pcm[base + j * stride]);
@@ -4214,7 +4270,7 @@ impl CeltDecoder {
             // Recompute band_amp after unquant_energy_finalise, which adjusts old_band_e.
             // (Mirrors the encoder's resynth path: log2amp is called after quant_energy_finalise.)
             log2amp(mode, nb_ebands, band_amp, &self.old_band_e, channels);
-            denormalise_bands(
+            crate::simd_dec::denormalise_bands_simd(
                 mode,
                 x,
                 freq,
@@ -4244,9 +4300,7 @@ impl CeltDecoder {
             freq.copy_within(..frame_size, frame_size);
         } else if channels == 2 && out_channels == 1 {
             let (left, right) = freq.split_at_mut(frame_size);
-            for (l, &r) in left.iter_mut().zip(&right[..frame_size]) {
-                *l = 0.5f32.mul_add(r, 0.5 * *l);
-            }
+            crate::simd_dec::stereo_downmix_simd(left, &right[..frame_size]);
         }
 
         let (shift, b) = if short_blocks {

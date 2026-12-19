@@ -48,6 +48,7 @@ pub mod resampler;
 pub mod shell_coder;
 pub mod sigm;
 pub mod sigproc_fix;
+pub(crate) mod simd_dec;
 pub(crate) mod simd_enc;
 pub mod sort;
 pub mod stereo_lr_to_ms;

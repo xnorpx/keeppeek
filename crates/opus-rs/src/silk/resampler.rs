@@ -54,21 +54,7 @@ pub fn silk_resampler_down_1_3(
         let n_out = n / 3;
         for j in 0..n_out {
             let bp = j * 3;
-            let mut res_q6 = 0i32;
-
-            let mut i = 0;
-            while i < 18 {
-                let coef0 = fir_coefs[i] as i32;
-                let sym0 = buf[bp + i].wrapping_add(buf[bp + 35 - i]);
-                res_q6 = res_q6.wrapping_add(silk_smulwb(sym0, coef0));
-
-                if i + 1 < 18 {
-                    let coef1 = fir_coefs[i + 1] as i32;
-                    let sym1 = buf[bp + i + 1].wrapping_add(buf[bp + 35 - i - 1]);
-                    res_q6 = res_q6.wrapping_add(silk_smulwb(sym1, coef1));
-                }
-                i += 2;
-            }
+            let res_q6 = crate::silk::simd_dec::down_fir_sym36_simd(&buf, fir_coefs, bp);
 
             if out_pos < output.len() {
                 output[out_pos] = silk_sat16(silk_rshift_round(res_q6, 6)) as i16;
@@ -128,24 +114,6 @@ pub const SILK_RESAMPLER_DOWN2_0: i32 = 9872;
 pub const SILK_RESAMPLER_DOWN2_1: i32 = 39809 - 65536;
 
 pub const SILK_RESAMPLER_2_3_COEFS_LQ: [i16; 6] = [-2797, -6507, 4697, 10739, 1567, 8276];
-
-const SILK_RESAMPLER_UP2_HQ_0: [i16; 3] = [1746, 14986, (39083 - 65536) as i16];
-const SILK_RESAMPLER_UP2_HQ_1: [i16; 3] = [6854, 25769, (55542 - 65536) as i16];
-
-const SILK_RESAMPLER_FRAC_FIR_12: [[i16; 4]; 12] = [
-    [189, -600, 617, 30567],
-    [117, -159, -1070, 29704],
-    [52, 221, -2392, 28276],
-    [-4, 529, -3350, 26341],
-    [-48, 758, -3956, 23973],
-    [-80, 905, -4235, 21254],
-    [-99, 972, -4222, 18278],
-    [-107, 967, -3957, 15143],
-    [-103, 896, -3487, 11950],
-    [-91, 773, -2865, 8798],
-    [-71, 611, -2143, 5784],
-    [-46, 425, -1375, 2996],
-];
 
 const RESAMPLER_MAX_BATCH_SIZE_MS: i32 = 10;
 const RESAMPLER_ORDER_FIR_12: usize = 8;
@@ -446,9 +414,10 @@ impl SilkResampler {
                 self.iir_fir_resample(&mut out[n..], &input[n_samples as usize..][..rest]);
             }
             ResamplerMode::DownFir => {
+                let delay_buf = self.delay_buf;
                 self.down_fir_resample(
                     out,
-                    &self.delay_buf.clone(),
+                    &delay_buf,
                     self.fs_in_khz,
                     &input[n_samples as usize..],
                     in_len - self.fs_in_khz,
@@ -541,17 +510,7 @@ impl SilkResampler {
                             }
                             r
                         }
-                        _ => {
-                            let mut r = 0i32;
-                            for k in 0..18 {
-                                r = silk_smlawb(
-                                    r,
-                                    buf[p + k].wrapping_add(buf[p + 35 - k]),
-                                    fir_coefs[k] as i32,
-                                );
-                            }
-                            r
-                        }
+                        _ => crate::silk::simd_dec::down_fir_sym36_simd(&buf, fir_coefs, p),
                     };
 
                     if out_idx < out.len() {
@@ -591,29 +550,12 @@ impl SilkResampler {
                 n as i32,
             );
             let max_index_q16 = (n as i32) << 17;
-            let mut index_q16 = 0i32;
-            while index_q16 < max_index_q16 {
-                let t = silk_smulwb(index_q16 & 0xFFFF, 12) as usize;
-                let (c0, c1) = (
-                    &SILK_RESAMPLER_FRAC_FIR_12[t],
-                    &SILK_RESAMPLER_FRAC_FIR_12[11 - t],
-                );
-                let taps = [c0[0], c0[1], c0[2], c0[3], c1[3], c1[2], c1[1], c1[0]];
-                // index_q16 >> 16 stays below 2 * n, so the window is in the
-                // buffer; the min lets the compiler see that.
-                let at = ((index_q16 >> 16) as usize).min(MAX_BUF - 8);
-                let x: &[i16; 8] = buf[at..][..8].try_into().unwrap();
-                let mut res_q15 = silk_smulbb(x[0] as i32, taps[0] as i32);
-                for k in 1..8 {
-                    res_q15 = silk_smlabb(res_q15, x[k] as i32, taps[k] as i32);
-                }
-                if let Some(o) = out.get_mut(n_out) {
-                    *o = silk_rshift_round(res_q15, 15).clamp(i16::MIN as i32, i16::MAX as i32)
-                        as i16;
-                    n_out += 1;
-                }
-                index_q16 += self.inv_ratio_q16;
-            }
+            n_out += crate::silk::simd_dec::iir_fir_interp_simd(
+                &buf,
+                &mut out[n_out..],
+                max_index_q16,
+                self.inv_ratio_q16,
+            );
             // The filter history for the next batch.
             buf.copy_within(2 * n..2 * n + RESAMPLER_ORDER_FIR_12, 0);
         }
@@ -623,43 +565,7 @@ impl SilkResampler {
 }
 
 pub fn silk_resampler_private_up2_hq(s: &mut [i32], out: &mut [i16], input: &[i16], len: i32) {
-    for k in 0..len as usize {
-        let in32 = (input[k] as i32) << 10;
-
-        let y = in32 - s[0];
-        let x = silk_smulwb(y, SILK_RESAMPLER_UP2_HQ_0[0] as i32);
-        let out32_1 = s[0] + x;
-        s[0] = in32 + x;
-
-        let y = out32_1 - s[1];
-        let x = silk_smulwb(y, SILK_RESAMPLER_UP2_HQ_0[1] as i32);
-        let out32_2 = s[1] + x;
-        s[1] = out32_1 + x;
-
-        let y = out32_2 - s[2];
-        let x = silk_smlawb(y, y, SILK_RESAMPLER_UP2_HQ_0[2] as i32);
-        let out32_1 = s[2] + x;
-        s[2] = out32_2 + x;
-
-        out[2 * k] = silk_sat16(silk_rshift_round(out32_1, 10)) as i16;
-
-        let y = in32 - s[3];
-        let x = silk_smulwb(y, SILK_RESAMPLER_UP2_HQ_1[0] as i32);
-        let out32_1 = s[3] + x;
-        s[3] = in32 + x;
-
-        let y = out32_1 - s[4];
-        let x = silk_smulwb(y, SILK_RESAMPLER_UP2_HQ_1[1] as i32);
-        let out32_2 = s[4] + x;
-        s[4] = out32_1 + x;
-
-        let y = out32_2 - s[5];
-        let x = silk_smlawb(y, y, SILK_RESAMPLER_UP2_HQ_1[2] as i32);
-        let out32_1 = s[5] + x;
-        s[5] = out32_2 + x;
-
-        out[2 * k + 1] = silk_sat16(silk_rshift_round(out32_1, 10)) as i16;
-    }
+    crate::silk::simd_dec::up2_hq_fast(s, out, input, len as usize);
 }
 
 pub fn silk_resampler_down2(s: &mut [i32], out: &mut [i16], input: &[i16], in_len: i32) {

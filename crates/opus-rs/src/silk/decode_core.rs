@@ -59,6 +59,8 @@ pub fn silk_decode_core(
     let mut s_ltp_buf = [0i16; MAX_S_LTP];
     let s_ltp = &mut s_ltp_buf[..s_ltp_len];
 
+    let mut res_q14_buf: [i32; MAX_SUB_FRAME_LENGTH] = [0; MAX_SUB_FRAME_LENGTH];
+
     for k in 0..ps_dec.nb_subfr as usize {
         let a_q12 = &ps_dec_ctrl.pred_coef_q12[k >> 1];
         let mut b_q14 = [0i16; LTP_ORDER];
@@ -140,58 +142,76 @@ pub fn silk_decode_core(
                     inv_gain_q31 =
                         silk_lshift(silk_smulwb(inv_gain_q31, ps_dec_ctrl.ltp_scale_q14), 2);
                 }
-                for i in 0..(lag + LTP_ORDER as i32 / 2) as usize {
-                    s_ltp_q15[s_ltp_buf_idx as usize - i - 1] = silk_smulwb(
-                        inv_gain_q31,
-                        s_ltp[ps_dec.ltp_mem_length as usize - i - 1] as i32,
-                    );
-                }
+                let count = (lag + LTP_ORDER as i32 / 2) as usize;
+                let dst_start = s_ltp_buf_idx as usize - count;
+                let src_start = ps_dec.ltp_mem_length as usize - count;
+                crate::silk::simd_dec::scale_ltp_i16_simd(
+                    &mut s_ltp_q15[dst_start..dst_start + count],
+                    &s_ltp[src_start..src_start + count],
+                    inv_gain_q31,
+                );
             } else if gain_adj_q16 != (1 << 16) {
-                for i in 0..(lag + LTP_ORDER as i32 / 2) as usize {
-                    s_ltp_q15[s_ltp_buf_idx as usize - i - 1] =
-                        silk_smulww(gain_adj_q16, s_ltp_q15[s_ltp_buf_idx as usize - i - 1]);
-                }
+                let count = (lag + LTP_ORDER as i32 / 2) as usize;
+                let dst_start = s_ltp_buf_idx as usize - count;
+                crate::silk::simd_dec::scale_ltp_i32_simd(
+                    &mut s_ltp_q15[dst_start..dst_start + count],
+                    gain_adj_q16,
+                );
             }
         }
 
-        let mut res_q14: [i32; MAX_SUB_FRAME_LENGTH] = [0; MAX_SUB_FRAME_LENGTH];
-
-        if eff_signal_type == TYPE_VOICED {
+        let subfr_len = ps_dec.subfr_length as usize;
+        let res_q14: &[i32] = if eff_signal_type == TYPE_VOICED {
             let pred_lag_ptr_start = (s_ltp_buf_idx - lag + LTP_ORDER as i32 / 2) as usize;
-            let subfr_len = ps_dec.subfr_length as usize;
-            for (i, res) in res_q14[..subfr_len].iter_mut().enumerate() {
+            let (b0, b1, b2, b3, b4) = (
+                b_q14[0] as i32,
+                b_q14[1] as i32,
+                b_q14[2] as i32,
+                b_q14[3] as i32,
+                b_q14[4] as i32,
+            );
+            for (i, res) in res_q14_buf[..subfr_len].iter_mut().enumerate() {
                 let p = pred_lag_ptr_start + i;
-                let hist: &[i32; LTP_ORDER] = s_ltp_q15[p + 1 - LTP_ORDER..=p].try_into().unwrap();
-                let mut ltp_pred_q13: i32 = 2;
-                for (j, &b) in b_q14.iter().enumerate() {
-                    ltp_pred_q13 = silk_smlawb(ltp_pred_q13, hist[LTP_ORDER - 1 - j], b as i32);
-                }
+                let mut ltp_pred_q13 = silk_smlawb(2, s_ltp_q15[p], b0);
+                ltp_pred_q13 = silk_smlawb(ltp_pred_q13, s_ltp_q15[p - 1], b1);
+                ltp_pred_q13 = silk_smlawb(ltp_pred_q13, s_ltp_q15[p - 2], b2);
+                ltp_pred_q13 = silk_smlawb(ltp_pred_q13, s_ltp_q15[p - 3], b3);
+                ltp_pred_q13 = silk_smlawb(ltp_pred_q13, s_ltp_q15[p - 4], b4);
 
                 *res = silk_add_lshift32(ps_dec.exc_q14[pexc_q14_idx + i], ltp_pred_q13, 1);
 
                 s_ltp_q15[s_ltp_buf_idx as usize] = *res << 1;
                 s_ltp_buf_idx += 1;
             }
+            &res_q14_buf[..subfr_len]
         } else {
-            res_q14[..(ps_dec.subfr_length as usize)].copy_from_slice(
-                &ps_dec.exc_q14[pexc_q14_idx..(ps_dec.subfr_length as usize + pexc_q14_idx)],
-            );
-        }
+            &ps_dec.exc_q14[pexc_q14_idx..pexc_q14_idx + subfr_len]
+        };
 
-        for i in 0..ps_dec.subfr_length as usize {
-            // Short-term prediction from the last `lpc_order` outputs.
-            let hist: &[i32; MAX_LPC_ORDER] = s_lpc_q14[i..i + MAX_LPC_ORDER].try_into().unwrap();
-            let mut lpc_pred_q10: i32 = ps_dec.lpc_order >> 1;
-            for (j, &a) in a_q12[..ps_dec.lpc_order as usize].iter().enumerate() {
-                lpc_pred_q10 = silk_smlawb(lpc_pred_q10, hist[MAX_LPC_ORDER - 1 - j], a as i32);
+        let gain_q10 = ps_dec_ctrl.gains_q16[k] >> 6;
+        if !crate::silk::simd_dec::lpc_synth_subfr_simd(
+            &mut s_lpc_q14,
+            res_q14,
+            a_q12,
+            ps_dec.lpc_order as usize,
+            gain_q10,
+            &mut xq[pxq_idx..pxq_idx + subfr_len],
+            subfr_len,
+        ) {
+            for (i, &res) in res_q14.iter().enumerate() {
+                let hist: &[i32; MAX_LPC_ORDER] =
+                    s_lpc_q14[i..i + MAX_LPC_ORDER].try_into().unwrap();
+                let mut lpc_pred_q10: i32 = ps_dec.lpc_order >> 1;
+                for (j, &a) in a_q12[..ps_dec.lpc_order as usize].iter().enumerate() {
+                    lpc_pred_q10 = silk_smlawb(lpc_pred_q10, hist[MAX_LPC_ORDER - 1 - j], a as i32);
+                }
+
+                s_lpc_q14[MAX_LPC_ORDER + i] =
+                    silk_add_sat32(res, silk_lshift_sat32(lpc_pred_q10, 4));
+
+                let product = silk_smulww(s_lpc_q14[MAX_LPC_ORDER + i], gain_q10);
+                xq[pxq_idx + i] = silk_sat16(silk_rshift_round(product, 8)) as i16;
             }
-
-            s_lpc_q14[MAX_LPC_ORDER + i] =
-                silk_add_sat32(res_q14[i], silk_lshift_sat32(lpc_pred_q10, 4));
-
-            let gain_q10 = ps_dec_ctrl.gains_q16[k] >> 6;
-            let product = silk_smulww(s_lpc_q14[MAX_LPC_ORDER + i], gain_q10);
-            xq[pxq_idx + i] = silk_sat16(silk_rshift_round(product, 8)) as i16;
         }
 
         for i in 0..MAX_LPC_ORDER {
@@ -215,6 +235,15 @@ fn silk_lpc_analysis_filter_offset(
     len: usize,
     d: usize,
 ) {
+    if crate::silk::simd_dec::lpc_analysis_filter_simd(
+        &mut out[out_offset..],
+        &input[input_offset..],
+        b,
+        len,
+        d,
+    ) {
+        return;
+    }
     for ix in 0..d {
         out[out_offset + ix] = 0;
     }

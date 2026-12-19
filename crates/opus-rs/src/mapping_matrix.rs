@@ -97,6 +97,17 @@ impl MappingMatrix<'_> {
         output_rows: usize,
         frame_size: usize,
     ) {
+        let col = &self.data[self.rows * input_row..self.rows * input_row + output_rows];
+        if crate::simd_dec::mapping_out_float_simd(
+            col,
+            input,
+            input_rows,
+            output,
+            output_rows,
+            frame_size,
+        ) {
+            return;
+        }
         for i in 0..frame_size {
             let x = input[input_rows * i];
             for row in 0..output_rows {
@@ -118,6 +129,17 @@ impl MappingMatrix<'_> {
         output_rows: usize,
         frame_size: usize,
     ) {
+        let col = &self.data[self.rows * input_row..self.rows * input_row + output_rows];
+        if crate::simd_dec::mapping_out_short_simd(
+            col,
+            input,
+            input_rows,
+            output,
+            output_rows,
+            frame_size,
+        ) {
+            return;
+        }
         for i in 0..frame_size {
             let x = crate::float2int16(input[input_rows * i]) as i32;
             for row in 0..output_rows {

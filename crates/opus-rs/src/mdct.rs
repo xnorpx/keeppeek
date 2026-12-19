@@ -235,6 +235,21 @@ impl MdctLookup {
         let (trig, _) = self.get_trig(shift);
         let (t0, t1) = trig.split_at(n4);
 
+        if crate::simd_dec::mdct_backward_simd(
+            st,
+            &input[..stride * (n2 - 1) + 1],
+            output,
+            window,
+            overlap,
+            n2,
+            n4,
+            stride,
+            t0,
+            t1,
+        ) {
+            return;
+        }
+
         with_scratch(n4, |f2: &mut [KissCpx]| {
             // x1 = input[2 * i * stride], x2 = input[stride * (n2 - 1 - 2 * i)].
             let input = &input[..stride * (n2 - 1) + 1];
