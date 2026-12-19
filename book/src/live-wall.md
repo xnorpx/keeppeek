@@ -105,6 +105,8 @@ All wall tiles and warm background streams share one browser admission scheduler
 
 **Stream admission and manual limit:** KeepPeek applies no automatic browser decoder cap. By default, every visible dashboard tile streams up to the `64`-tile layout maximum. **Wall display settings** displays requested streams, the active limit, active streams, and any over-limit count before you enable **Continuous**. Set a manual **Stream limit** (`1`–`64`) if a viewing device cannot decode every tile smoothly. Leave the field blank to return to Unlimited. KeepPeek never requests a codec that the browser cannot decode.
 
+- **Upgraded dashboards:** Dashboards saved before Unlimited became the default keep their saved `stream_limit` (for example `12`). Clear **Stream limit** to blank (`Unlimited`) in **Wall display settings** and save the dashboard.
+
 - **Admission pacing:** Admits up to `3` cameras per batch with a `40 ms` delay while additional cameras wait in the queue. Releases replaced subscriptions before requesting replacements.
 - **Server authorization and eviction errors:** The server authorizes every subscription under its negotiated transport and resource limits. The capability snapshot does not expose a numeric server quota. A server-refused tile displays **Server did not admit this stream** while other admitted streams continue. If subscription eviction fails, KeepPeek stops the local live session and reports an unavailable state instead of keeping unconfirmed media work. Lower **Stream limit**, inspect diagnostics, and retry.
 

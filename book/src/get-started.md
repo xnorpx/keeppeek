@@ -87,7 +87,9 @@ sc.exe query KeepPeekService
 sc.exe qc KeepPeekService
 ```
 
-`KeepPeekService` reads configuration from its service account profile, which may differ from your interactive `%APPDATA%`. Verify the service identity and active data paths before migrating between standalone and service runs. See [Upgrades and migrations](./upgrades-and-migrations.md#windows) and the [Windows service guide](https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md) for lifecycle and logging details.
+`KeepPeekService` runs under `LocalSystem` by default and reads configuration from `C:\Windows\System32\config\systemprofile\AppData\Roaming\keeppeek\`. That path differs from your interactive `%APPDATA%\keeppeek\`. Verify the service identity and active data paths before migrating between standalone and service runs.
+
+To open KeepPeek from another LAN device, browse to `http://<LAN-IP>:8081` or `http://<hostname>.local:8081` (when your LAN resolves OS mDNS). Other custom hostnames require `[direct_card].allowed_origins`. First configure [Windows Defender Firewall](./battery-cameras-and-push-ingest.md#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans). Set the LAN interface to the `Private` profile with `NotifyOnListen False`. Add `Program: Any` inbound TCP `8081` and UDP rules for LAN WebRTC media and supervised upgrades. See [Upgrades and migrations](./upgrades-and-migrations.md#windows) and the [Windows service guide](https://github.com/xnorpx/keeppeek/blob/main/docs/windows-service.md) for lifecycle and logging details.
 
 ## Foreground terminal dashboard (TUI)
 
