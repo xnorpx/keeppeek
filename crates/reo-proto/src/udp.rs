@@ -323,7 +323,12 @@ impl BcUdpTransport {
             BcUdpPacket::Ack(_) => {}
             BcUdpPacket::Data(data) if data.connection_id == self.client_id => {
                 let distance = data.packet_id.wrapping_sub(self.next_receive_packet);
-                if distance < MAX_RECEIVE_WINDOW {
+                if distance == 0 && self.received.is_empty() {
+                    self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
+                    if !data.payload.is_empty() {
+                        self.outputs.push_back(BcUdpOutput::Payload(data.payload));
+                    }
+                } else if distance < MAX_RECEIVE_WINDOW {
                     self.received.entry(data.packet_id).or_insert(data.payload);
                     self.flush_received();
                 } else if distance < (1 << 31) {
@@ -365,7 +370,11 @@ impl BcUdpTransport {
     }
 
     fn flush_received(&mut self) {
-        let mut payload = Vec::new();
+        let Some(first) = self.received.remove(&self.next_receive_packet) else {
+            return;
+        };
+        self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
+        let mut payload = first;
         while let Some(chunk) = self.received.remove(&self.next_receive_packet) {
             payload.extend_from_slice(&chunk);
             self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
