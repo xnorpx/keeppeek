@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-1c9bcaad.js";
+            window.path_to_searchindex_js = "searchindex-4baaeed4.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-76de8363.js"></script>
+        <script src="toc-1d0f53d9.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -259,6 +259,7 @@
 <tr><td></td><td><a href="#backup-and-restore">Backup and restore</a></td><td>Understand backup lifecycles, restart durability, crash-safe staged activation, rollback, and private-file rules.</td></tr>
 <tr><td></td><td><a href="#export-and-import-configuration">Export and import configuration</a></td><td>Export and apply two-file format-3 configuration ZIP bundles through Settings, <code>keeppeek config</code> CLI, or HTTP.</td></tr>
 <tr><td></td><td><a href="#upgrades-and-migrations">Upgrades and migrations</a></td><td>Run manual or <code>keeppeek-supervisor</code> upgrades, rollbacks, startup migrations, and deliberate storage relocation.</td></tr>
+<tr><td></td><td><a href="#automatic-updates-and-security">Automatic updates and security</a></td><td>Configure supervised update policies (<code>manual</code>, <code>notify</code>, <code>auto</code>), Ed25519 Manifest v2 verification, and security trade-offs.</td></tr>
 <tr><td></td><td><a href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a></td><td>Compare buffering profiles, GOP batching, RAM vs. disk-write tradeoffs, and global memory caps.</td></tr>
 <tr><td></td><td><a href="#recording-maintenance">Recording maintenance</a></td><td>Inspect integrity (<code>/recordings</code>), run scoped deletions and reconciliation, and manage local archive retention.</td></tr>
 <tr><td></td><td><a href="#recording-archive-recovery">Recording archive recovery</a></td><td>Recover offline or incomplete recording archives, catalogs, state stores, HomeKit pairings, and guest share grants.</td></tr>
@@ -3719,7 +3720,7 @@ site_timezone = "America/Los_Angeles"
 </div>
 <h3 id="supervisor-update-policy"><a class="header" href="#supervisor-update-policy">Supervisor update policy</a></h3>
 <p><strong>Type:</strong> <code>UpdatesConfig</code> (<code>deny_unknown_fields</code>) | <strong>Section:</strong> <code>[updates]</code> | <strong>Ownership:</strong> Operator (Administrator UI/API or file) | <strong>Apply:</strong> Live (UI/API) / Supervisor poll | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a></p>
-<p>Administrators can edit <code>[updates]</code> live from <strong>Settings → System &amp; updates</strong>. KeepPeek saves the change to <code>config.toml</code> and reloads supervisor policy live. Ordinary server settings saves and <code>POST /config/apply</code> restores preserve <code>[updates]</code>.</p>
+<p>Administrators can edit <code>[updates]</code> live from <strong>Settings → System &amp; updates</strong>. KeepPeek saves the change to <code>config.toml</code> and reloads supervisor policy live. Ordinary server settings saves and <code>POST /config/apply</code> restores preserve <code>[updates]</code>. See <a href="#automatic-updates-and-security">Automatic updates and security</a> for verification controls and trade-offs.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -5048,7 +5049,7 @@ curl --fail -H 'Content-Type: application/zip' \
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="upgrades-and-migrations"><a class="header" href="#upgrades-and-migrations">Upgrades and migrations</a></h1>
 <p>Upgrade KeepPeek across manual platform packages and <code>keeppeek-supervisor</code>, handle startup migrations, relocate storage deliberately, and roll back safely.</p>
-<p>Upgrades require host-operator privileges and <strong>Administrator</strong> access. Automatic installs stay off by default (<code>[updates].mode = "notify"</code>). Standalone installs replace binaries or container images manually. Supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support background checks, manual <strong>Update now</strong>, and live A/B slot auto-updates across signed channels.</p>
+<p>Upgrades require host-operator privileges and <strong>Administrator</strong> access. Automatic installs stay off by default (<code>[updates].mode = "notify"</code>). Standalone installs replace binaries or container images manually. Supervised installs (<code>keeppeek-supervisor</code> or <code>keeppeek-service.exe</code>) support background checks, manual <strong>Update now</strong>, and live A/B slot auto-updates across signed channels. See <a href="#automatic-updates-and-security">Automatic updates and security</a> for update policies, signature verification, and threat trade-offs.</p>
 <p>Always run application upgrades separately from storage moves or configuration imports. Rehearse on an isolated host while KeepPeek is pre-<code>1.0.0</code>.</p>
 <h2 id="pre-upgrade-checklist"><a class="header" href="#pre-upgrade-checklist">Pre-upgrade checklist</a></h2>
 <p><strong>Settings → System &amp; updates</strong> opens the <strong>About</strong> panel and <strong>Update policy</strong> controls alongside host status and <strong>Restart</strong>. The <strong>About</strong> panel shows the running version, build channel, commit SHA, build number, and active supervisor slot. It also shows the live update status: <strong>Up to date</strong>, <strong>Update available</strong>, or <strong>Installer required</strong>.</p>
@@ -5224,6 +5225,77 @@ keeppeek-supervisor rollback --root &lt;dir&gt; --component core --apply --wait
 </ol>
 <p><strong>Rollback boundary:</strong> Configuration ZIP automatic rollback covers only <code>config.toml</code> and <code>secrets.toml</code>. It never rolls back application binaries, catalog schema upgrades, or storage moves.</p>
 <p>If an upgrade fails, stop KeepPeek and preserve the failed directory state. Restore a complete pre-upgrade copy (binary, config, catalog, and media) in isolation and check it before replacing the failed host. <strong>Never run an older binary against the sole copy of a potentially migrated catalog.</strong> Record results and gaps in the <a href="#promotion-record">qualification record</a>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="automatic-updates-and-security"><a class="header" href="#automatic-updates-and-security">Automatic updates and security</a></h1>
+<p>Supervised KeepPeek installations (<code>keeppeek-service.exe</code> on Windows and <code>keeppeek-supervisor</code> on Linux and macOS) check, stage, and apply signed updates automatically. Updates use immutable A/B executable slots. Automatic installation stays off by default (<code>[updates].mode = "notify"</code>).</p>
+<blockquote>
+<p><strong>Security guidance:</strong> Automatic updates trade manual review for convenience. <strong>If you want to avoid supply-chain attacks, compromised build systems, or unattended code execution on your host, set updates to Manual (<code>mode = "manual"</code>). Check and install every release yourself.</strong></p>
+</blockquote>
+<h2 id="update-policies"><a class="header" href="#update-policies">Update policies</a></h2>
+<p>Administrators configure updates in <strong>Settings → System &amp; updates</strong> or under <code>[updates]</code> in <code>config.toml</code>. Policy changes save to <code>config.toml</code> and reload live without restarting recordings.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Policy</th><th><code>[updates]</code> configuration</th><th>Behavior</th><th>Best for</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Manual</strong></td><td><code>mode = "manual"</code></td><td>Disables all background update checks and downloads. Zero update network traffic.</td><td>High-security hosts and operators who want full manual review before running new binaries.</td></tr>
+<tr><td><strong>Notify (default)</strong></td><td><code>mode = "notify"</code></td><td>Checks periodically and reports available updates in <strong>About</strong>. Never installs automatically.</td><td>Operators who want visibility into new builds while keeping manual control over timing.</td></tr>
+<tr><td><strong>Releases</strong></td><td><code>channel = "release"</code>, <code>mode = "auto"</code></td><td>Automatically downloads, checks, and applies signed SemVer releases on the current major line.</td><td>Production hosts that want unattended security and bug-fix updates with lower churn.</td></tr>
+<tr><td><strong>Master builds</strong></td><td><code>channel = "main"</code>, <code>mode = "auto"</code></td><td>Automatically downloads, checks, and applies rolling signed <code>master</code> CI builds.</td><td>Testing environments and early adopters who accept higher risk and churn for quick fixes.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="how-automatic-updates-work"><a class="header" href="#how-automatic-updates-work">How automatic updates work</a></h2>
+<p>When supervised and enabled (<code>mode = "auto"</code>):</p>
+<ol>
+<li><strong>Scheduled polling:</strong> The supervisor waits <code>30 s</code> after startup, then checks GitHub Releases every <code>1 hour</code> using conditional <code>ETag</code> requests.</li>
+<li><strong>Immutable A/B staging:</strong> Compatible binaries download into a new content-addressed slot under <code>&lt;config_dir&gt;/supervisor/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> without overwriting the running executable.</li>
+<li><strong>Readiness, probation, and rollback:</strong> On swap, the supervisor enforces a <code>30 s</code> readiness probe and a <code>5 s</code> probation window. If a new slot fails to start or crashes 3 times, the supervisor quarantines it and rolls back to the previous slot.</li>
+<li><strong>Fresh-installer gate:</strong> KeepPeek refuses unattended in-place swaps when <code>runner_protocol_version</code> increases or <code>min_supervisor_version</code> exceeds the installed supervisor. It also blocks swaps for an irreversible storage schema change or a major version boundary (<code>&gt;= 1.0.0</code>). <strong>About</strong> shows <strong>Installer required</strong> with the official download link.</li>
+</ol>
+<h3 id="checking-the-running-version-and-update-status"><a class="header" href="#checking-the-running-version-and-update-status">Checking the running version and update status</a></h3>
+<ul>
+<li><strong>Web UI:</strong> Open <strong>Settings → System &amp; updates → About</strong> to view the running version, build channel, commit SHA, and build sequence. It also shows the active supervisor slot, last check timestamp, and update state.</li>
+<li><strong>CLI:</strong> Run <code>keeppeek-supervisor status --root &lt;config_dir&gt;/supervisor</code>.</li>
+<li><strong>MCP:</strong> Call <code>get_server_health</code> and inspect <code>system.supervisor</code>.</li>
+</ul>
+<h2 id="built-in-security-controls"><a class="header" href="#built-in-security-controls">Built-in security controls</a></h2>
+<p>The supervisor enforces defense-in-depth checks before staging or executing any update:</p>
+<ul>
+<li><strong>Pinned Ed25519 Manifest v2 signature:</strong> Every update requires a domain-separated Ed25519 signature (<code>keeppeek.release-manifest.v2</code>, checked with <code>aws-lc-rs</code>). The manifest binds channel, component, version, <code>build_seq</code>, commit SHA, platform, binary name, exact byte size, SHA-256 digest, schema compatibility, and validity window (<code>&lt;= 365</code> days). KeepPeek rechecks both the manifest signature and binary SHA-256 before every start, not only at download time.</li>
+<li><strong>Channel key isolation:</strong> Release builds (<code>keeppeek-release-2026</code>) and <code>master</code> CI builds (<code>keeppeek-main-2026</code>) use separate compiled-in public keys. A <code>main</code> signing key cannot sign a <code>release</code> update.</li>
+<li><strong>Unsigned execution disabled by default:</strong> <code>keeppeek-service.exe</code> runs with <code>allow_local = false</code> and <code>allow_unsigned_main = false</code>. Unsigned developer flags never persist in <code>config.toml</code>.</li>
+<li><strong>Strict HTTPS download transport:</strong> Downloads require HTTPS on port <code>443</code> using the host OS TLS verifier (<code>NativeTls</code> / <code>PlatformVerifier</code>). Automatic redirects stay disabled. Up to <code>3</code> redirect hops pass manual checks against a fixed GitHub host allowlist (<code>api.github.com</code>, <code>github.com</code>, <code>objects.githubusercontent.com</code>, <code>release-assets.githubusercontent.com</code>) with strict byte-size and <code>Content-Length</code> enforcement.</li>
+<li><strong>Anti-downgrade protection:</strong> The supervisor persists a monotonic floor (<code>release_floor</code> / <code>main_floor</code>). An attacker cannot replay an older signed build with known vulnerabilities.</li>
+<li><strong>Fail-closed filesystem ACL checks:</strong> Before starting binaries, the supervisor rejects symbolic links and Windows reparse points. It checks that unprivileged local users cannot write to <code>&lt;config_dir&gt;/supervisor</code> (<code>0700</code> owner-only on Unix, and owner/<code>SYSTEM</code>/Administrators-only DACL on Windows).</li>
+</ul>
+<h2 id="security-risks-and-trade-offs"><a class="header" href="#security-risks-and-trade-offs">Security risks and trade-offs</a></h2>
+<p>Even with cryptographic signatures and transport hardening, automatic updates expand your trust boundary. Review these risks before enabling <code>mode = "auto"</code>:</p>
+<ul>
+<li><strong>Upstream or CI compromise (highest risk on <code>Master builds</code>):</strong>
+<ul>
+<li>Automatic updates trust whoever controls the signing key for your selected channel.</li>
+<li>CI builds and signs <code>Master builds</code> (<code>channel = "main"</code>) continuously, so the <code>main</code> signing key must exist online in GitHub Actions. If an attacker compromises the GitHub repository, <code>master</code> branch, or CI signing secret, a signed <code>main</code> binary installs within an hour without human review.</li>
+<li><code>Releases</code> (<code>channel = "release"</code>) reduces this exposure with an isolated release signing key and deliberate release cuts. It still runs new releases unattended once signed.</li>
+</ul>
+</li>
+<li><strong>Unattended regressions:</strong> On <code>Master builds</code>, a bug that survives the <code>30 s</code> readiness check and <code>5 s</code> probation window stays active until a later fix or manual rollback.</li>
+<li><strong>Elevated host privilege:</strong> On Windows, <code>KeepPeekService</code> runs under <code>LocalSystem</code>. Any binary accepted by the updater runs with full machine privileges.</li>
+<li><strong>Path-based host firewalls:</strong> Each applied slot runs from a new versioned path (<code>&lt;config_dir&gt;/supervisor/versions/&lt;slot_id&gt;/keeppeek.exe</code>). On Windows, configure the upgrade-safe <code>Private</code> profile rules (<code>NotifyOnListen False</code> and <code>Program: Any</code> TCP/UDP rules) in <a href="#windows-defender-firewall-including-supervised-upgrades-and-routed-vlans">Windows Defender Firewall</a>. This prevents Windows from auto-blocking inbound camera ingest or WebRTC traffic after an update.</li>
+</ul>
+<h2 id="when-to-update-manually-instead"><a class="header" href="#when-to-update-manually-instead">When to update manually instead</a></h2>
+<p>Choose <strong>Manual</strong> (<code>mode = "manual"</code>) whenever:</p>
+<ul>
+<li>Your host runs on a sensitive network or under high privileges (such as Windows <code>LocalSystem</code>) and you want zero unattended binary downloads.</li>
+<li>You want to inspect release notes, commit history, and community feedback before upgrading.</li>
+<li>You require explicit change windows so recordings never restart unexpectedly.</li>
+</ul>
+<p>To disable automatic updates in <code>config.toml</code>:</p>
+<pre><code class="language-toml">[updates]
+mode = "manual"
+</code></pre>
+<p>When updating manually, download the release from <a href="https://github.com/xnorpx/keeppeek/releases">GitHub Releases</a>. Check its <code>.sha256</code> checksum (and Authenticode or notarized signature where published), and follow <a href="#upgrades-and-migrations">Upgrades and migrations</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="storage-buffering-and-disk-tradeoffs"><a class="header" href="#storage-buffering-and-disk-tradeoffs">Storage, buffering, and disk tradeoffs</a></h1>
 <p>KeepPeek moves recorded video from RAM to disk in <strong>1 GOP</strong> minimum write units. You can choose a built-in storage profile (<code>low-memory</code>, <code>balanced</code>, <code>low-disk-writes</code>, <code>high-durability</code>, or <code>custom</code>) to balance RAM usage, disk wear, and crash-loss exposure.</p>
