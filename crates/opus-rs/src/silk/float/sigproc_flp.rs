@@ -373,6 +373,8 @@ pub fn silk_insertion_sort_decreasing_flp(a: &mut [f32], idx: &mut [usize]) {
 /// libopus `silk_apply_sine_window_FLP`: `px_win` is `px[..length]` times a
 /// sine window from 0 to pi/2 (`win_type` 1) or from pi/2 to pi (2);
 /// `length` is a multiple of 4.
+// Matches libopus non-fused IEEE-754 mul+add without libm fmaf calls.
+#[allow(clippy::suboptimal_flops)]
 pub fn silk_apply_sine_window_flp(px_win: &mut [f32], px: &[f32], win_type: i32, length: usize) {
     let freq = PI / (length + 1) as f32;
     // Approximation of 2 * cos(f).

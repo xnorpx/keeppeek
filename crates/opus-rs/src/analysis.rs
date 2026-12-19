@@ -211,6 +211,8 @@ fn sqrtd(x: f64) -> f32 {
 /// The analysis of libopus's float build (`silk_resampler_down2_hp`): halve
 /// the rate with an all-pass pair and return the energy of the upper half
 /// band, which the 24 kHz spectrum lacks.
+// Matches libopus non-fused IEEE-754 mul+add without libm fmaf calls.
+#[allow(clippy::suboptimal_flops)]
 fn resampler_down2_hp(s: &mut [f32; 3], out: &mut [f32], input: &[f32]) -> f32 {
     let len2 = input.len() / 2;
     let mut hp_ener = 0.0f32;
