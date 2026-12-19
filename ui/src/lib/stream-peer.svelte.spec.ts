@@ -2914,6 +2914,13 @@ describe('LivePeer', () => {
 			expect(channel.unsubscribed).toHaveLength(1);
 			expect(peer.sessionId).toBe('s1');
 
+			// Recent frame activity suppresses stall recovery from duplicate or hidden video sinks.
+			peer.noteTrackActivity('front-door');
+			await vi.advanceTimersByTimeAsync(2_000);
+			await peer.recoverStalledTrack('front-door');
+			expect(channel.unsubscribed).toHaveLength(1);
+			expect(peer.sessionId).toBe('s1');
+
 			// Receiving frames resets consecutive stall count so next stall >=15s later stays soft.
 			peer.noteTrackActivity('front-door');
 			await vi.advanceTimersByTimeAsync(11_000);

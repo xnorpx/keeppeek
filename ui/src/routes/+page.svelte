@@ -650,7 +650,14 @@
 			subscriptionSlots: initialCapacity
 		});
 		const onVisibility = () => {
-			screenActive = document.visibilityState === 'visible';
+			const nextActive = document.visibilityState === 'visible';
+			const visibilityChanged = nextActive !== screenActive;
+			screenActive = nextActive;
+			if (!nextActive) {
+				if (focusedCameraId !== null) stopBackgroundCadence();
+			} else if (visibilityChanged && focusedCameraId !== null) {
+				startBackgroundWarmWindow();
+			}
 			reconcileLivePlans();
 		};
 		const onCaptureKeydown = (event: KeyboardEvent) => {
@@ -850,6 +857,16 @@
 		});
 	}
 
+	function isLiveCameraAvailable(camera: CameraListItem): boolean {
+		return (
+			camera.profiles.length > 0 &&
+			previewStreams.get(camera.id) !== null &&
+			!isBatterySleepingOnWall(camera.id) &&
+			cameraHealthById.get(camera.id)?.privacy?.active !== true &&
+			presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
+		);
+	}
+
 	function armWallReveal(): void {
 		wallFrameCameraIds = new Set();
 		wallRevealState = 'staging';
@@ -862,14 +879,7 @@
 		wallTargetCameraIds = awaitingInitialHealth
 			? []
 			: targetCameras
-					.filter(
-						(camera) =>
-							camera.profiles.length > 0 &&
-							previewStreams.get(camera.id) !== null &&
-							!isBatterySleepingOnWall(camera.id) &&
-							cameraHealthById.get(camera.id)?.privacy?.active !== true &&
-							presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
-					)
+					.filter(isLiveCameraAvailable)
 					.slice(0, wallCapacity)
 					.map((camera) => camera.id);
 		if (wallRevealTimer) clearTimeout(wallRevealTimer);
@@ -1089,7 +1099,10 @@
 			!screenActive ||
 			focusedCameraId === null ||
 			backgroundStreamRate !== '1fps' ||
-			backgroundPulseCameraIds.size > 0
+			backgroundPulseCameraIds.size > 0 ||
+			livePeer.connectionState === 'disconnected' ||
+			livePeer.connectionState === 'failed' ||
+			livePeer.connectionState === 'closed'
 		) {
 			return;
 		}
@@ -1097,12 +1110,7 @@
 			awaitingInitialHealth
 				? []
 				: cameras
-						.filter(
-							(camera) =>
-								camera.id !== focusedCameraId &&
-								camera.profiles.length > 0 &&
-								!isBatterySleepingOnWall(camera.id)
-						)
+						.filter((camera) => camera.id !== focusedCameraId && isLiveCameraAvailable(camera))
 						.map((camera) => camera.id)
 		);
 		if (backgroundPulseCameraIds.size === 0) return;
@@ -1197,16 +1205,7 @@
 			clearTimeout(schedulerTimer);
 			schedulerTimer = null;
 		}
-		const availableCameras = awaitingInitialHealth
-			? []
-			: cameras.filter(
-					(camera) =>
-						camera.profiles.length > 0 &&
-						previewStreams.get(camera.id) !== null &&
-						!isBatterySleepingOnWall(camera.id) &&
-						cameraHealthById.get(camera.id)?.privacy?.active !== true &&
-						presentPeekCamera(camera, cameraHealthById.get(camera.id) ?? null).state !== 'offline'
-				);
+		const availableCameras = awaitingInitialHealth ? [] : cameras.filter(isLiveCameraAvailable);
 		const demands = availableCameras.map(liveDemand);
 		const nowMs = performance.now();
 		const previouslyActive = new Set(
@@ -1341,7 +1340,7 @@
 		focusFallbackAttempted = false;
 		focusPreviewPresented = false;
 		focusRuntimeNotice = null;
-		if (enteringFocus) startBackgroundWarmWindow();
+		if (enteringFocus && screenActive) startBackgroundWarmWindow();
 		scheduleLivePlanReconcile();
 	}
 

@@ -9,7 +9,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import { observeGridVisibility, type GridTileVisibility } from '$lib/grid-visibility';
 	import { useLivePeer } from '$lib/stream-peer-context';
 	import type { LiveQuality } from '$lib/types';
@@ -192,12 +192,19 @@
 	let frameAgeSeconds = $state<number | null>(null);
 	let frameActivityActive = $state(false);
 	let frozenFrameUrl = $state<string | null>(null);
+	let detachingForFrozenFrame = $state(false);
+	let streamTransitionId = 0;
+	let capturedCameraId = '';
 	let reportedVideoSize = '';
 	let mounted = false;
 	let audioPlaySequence = 0;
 	// The compositor discards every frame while the tab is hidden. Those are not render drops.
 	let renderDropsNeedRebaseline = false;
 	let status = $derived(track?.status ?? 'connecting');
+	let videoHoldingFrozenFrame = $derived(detachingForFrozenFrame && presentedFrameReady);
+	let coverVisible = $derived(
+		!videoHoldingFrozenFrame && (!presentedFrameReady || status !== 'live')
+	);
 	let freshnessVisible = $derived(
 		showFreshness && (suspensionReason !== null || status !== 'live' || !frameActivityActive)
 	);
@@ -350,9 +357,10 @@
 		const detach = livePeer.attach(cameraId);
 		return () => {
 			mounted = false;
+			streamTransitionId += 1;
 			compactMedia.removeEventListener('change', updateCompactPopover);
 			detach();
-			if (frozenFrameUrl) URL.revokeObjectURL(frozenFrameUrl);
+			clearFrozenFrameUrl();
 		};
 	});
 
@@ -362,22 +370,58 @@
 	});
 
 	$effect(() => {
-		if (!video) return;
+		const element = video;
+		if (!element) return;
+		const activeCameraId = cameraId;
 		const stream = track?.subscribed === false ? null : (track?.stream ?? null);
-		if (video.srcObject !== stream) {
-			presentedFrameReady = false;
-			stallBaselineAt = stream && suspensionReason === null ? performance.now() : null;
-			lastPlayNudgeAt = 0;
-			if (video.srcObject && !stream) void captureFrozenFrame(video);
-			video.srcObject = stream;
-			video.load();
-		}
-		if (stream) {
-			video.autoplay = true;
-			video.muted = true;
-			video.playsInline = true;
-			void video.play().catch(() => {});
-		}
+		untrack(() => {
+			if (capturedCameraId !== activeCameraId) {
+				capturedCameraId = activeCameraId;
+				streamTransitionId += 1;
+				detachingForFrozenFrame = false;
+				clearFrozenFrameUrl();
+			}
+			if (stream) {
+				streamTransitionId += 1;
+				detachingForFrozenFrame = false;
+				if (element.srcObject !== stream) {
+					presentedFrameReady = false;
+					stallBaselineAt = suspensionReason === null ? performance.now() : null;
+					lastPlayNudgeAt = 0;
+					element.srcObject = stream;
+					element.load();
+				} else if (stallBaselineAt === null && suspensionReason === null) {
+					stallBaselineAt = performance.now();
+					lastPlayNudgeAt = 0;
+				}
+				element.autoplay = true;
+				element.muted = true;
+				element.playsInline = true;
+				void element.play().catch(() => {});
+				return;
+			}
+			if (element.srcObject !== null) {
+				stallBaselineAt = null;
+				lastPlayNudgeAt = 0;
+				const canCapture =
+					element.videoWidth > 0 &&
+					element.videoHeight > 0 &&
+					element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+				if (canCapture) {
+					if (!detachingForFrozenFrame) {
+						const transitionId = ++streamTransitionId;
+						detachingForFrozenFrame = true;
+						void detachToFrozenFrame(element, activeCameraId, transitionId);
+					}
+					return;
+				}
+				streamTransitionId += 1;
+				detachingForFrozenFrame = false;
+				presentedFrameReady = false;
+				element.srcObject = null;
+				element.load();
+			}
+		});
 	});
 
 	function attemptAudioPlay(element: HTMLAudioElement): void {
@@ -473,7 +517,10 @@
 			if (showFreshness && lastPresentedFrameAt > 0) {
 				frameAgeSeconds = Math.max(0, Math.floor((now - lastPresentedFrameAt) / 1_000));
 			}
-			if (
+			const hiddenContainer = container?.closest('[aria-hidden="true"], [inert]') !== null;
+			if (hiddenContainer) {
+				if (stallBaselineAt !== null) stallBaselineAt = now;
+			} else if (
 				(typeof document === 'undefined' || document.visibilityState !== 'hidden') &&
 				suspensionReason === null &&
 				status === 'live' &&
@@ -529,10 +576,6 @@
 		livePeer.markPlaying(cameraId);
 		reportPresentedFrame(typeof video?.requestVideoFrameCallback !== 'function');
 		refreshVideoAspectRatio();
-		if (frozenFrameUrl) {
-			URL.revokeObjectURL(frozenFrameUrl);
-			frozenFrameUrl = null;
-		}
 		void refreshReceiverStats(false);
 	}
 
@@ -568,23 +611,71 @@
 		void refreshReceiverStats(false);
 	}
 
-	async function captureFrozenFrame(element: HTMLVideoElement): Promise<void> {
-		if (element.videoWidth <= 0 || element.videoHeight <= 0) return;
+	function clearFrozenFrameUrl(): void {
+		if (!frozenFrameUrl) return;
+		URL.revokeObjectURL(frozenFrameUrl);
+		frozenFrameUrl = null;
+	}
+
+	async function decodeImageUrl(url: string): Promise<void> {
+		if (typeof Image === 'undefined') return;
+		const image = new Image();
+		image.src = url;
+		if (image.complete && image.naturalWidth > 0) return;
+		await image.decode().catch(() => undefined);
+	}
+
+	async function detachToFrozenFrame(
+		element: HTMLVideoElement,
+		activeCameraId: string,
+		transitionId: number
+	): Promise<void> {
+		const finishDetach = () => {
+			if (!mounted || transitionId !== streamTransitionId || element !== video) return;
+			detachingForFrozenFrame = false;
+			presentedFrameReady = false;
+			element.srcObject = null;
+			element.load();
+		};
+		if (element.videoWidth <= 0 || element.videoHeight <= 0) {
+			finishDetach();
+			return;
+		}
 		const scale = Math.min(1, 640 / Math.max(element.videoWidth, element.videoHeight));
 		const canvas = document.createElement('canvas');
 		canvas.width = Math.max(1, Math.round(element.videoWidth * scale));
 		canvas.height = Math.max(1, Math.round(element.videoHeight * scale));
 		const context = canvas.getContext('2d');
-		if (!context) return;
+		if (!context) {
+			finishDetach();
+			return;
+		}
 		context.drawImage(element, 0, 0, canvas.width, canvas.height);
 		const blob = await new Promise<Blob | null>((resolve) =>
 			canvas.toBlob(resolve, 'image/jpeg', 0.78)
 		);
-		if (!blob || !mounted || element.srcObject) return;
+		if (!blob || !mounted || transitionId !== streamTransitionId || element !== video) {
+			finishDetach();
+			return;
+		}
 		const url = URL.createObjectURL(blob);
-		if (frozenFrameUrl) URL.revokeObjectURL(frozenFrameUrl);
+		await decodeImageUrl(url);
+		if (
+			!mounted ||
+			transitionId !== streamTransitionId ||
+			element !== video ||
+			activeCameraId !== cameraId
+		) {
+			URL.revokeObjectURL(url);
+			return;
+		}
+		clearFrozenFrameUrl();
 		frozenFrameUrl = url;
-		emitTimelinePerformanceEvent('GridTileFrozen', { sourceId: cameraId });
+		detachingForFrozenFrame = false;
+		presentedFrameReady = false;
+		element.srcObject = null;
+		element.load();
+		emitTimelinePerformanceEvent('GridTileFrozen', { sourceId: activeCameraId });
 	}
 
 	function markFrameActivity(): void {
@@ -868,7 +959,7 @@
 					class="pointer-events-none absolute inset-0 z-10 bg-video"
 				></div>
 			{/if}
-			{#if fallbackFrameUrl && (!presentedFrameReady || status !== 'live')}
+			{#if fallbackFrameUrl && coverVisible}
 				<img
 					data-peek-cached-frame
 					src={fallbackFrameUrl}
@@ -877,7 +968,7 @@
 					style:object-fit={mediaFit}
 				/>
 			{/if}
-			{#if frozenFrameUrl && status !== 'live'}
+			{#if frozenFrameUrl && coverVisible}
 				<img
 					src={frozenFrameUrl}
 					alt=""
