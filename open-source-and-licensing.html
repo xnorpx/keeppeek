@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4baaeed4.js";
+            window.path_to_searchindex_js = "searchindex-234195ca.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="open-source-and-licensing"><a class="header" href="#open-source-and-licensing">Open source and licensing</a></h1>
-<p>KeepPeek splits its license between an <code>AGPL-3.0-only</code> server core and an <code>MIT</code> public API. This page also credits KeepPeek’s open-source libraries, datasets, and media fixtures, and compares scope with peer open-source NVRs.</p>
+<p>KeepPeek splits its license between an <code>AGPL-3.0-only</code> server core and <code>MIT</code>-licensed public API and bundled agent skills. This page also credits KeepPeek’s open-source libraries, datasets, and media fixtures, and compares scope with peer open-source NVRs.</p>
 <h2 id="licensing-model"><a class="header" href="#licensing-model">Licensing model</a></h2>
 <p>KeepPeek separates the shared recorder core from its public protocol at an explicit license boundary:</p>
 <div class="table-wrapper">
@@ -193,11 +193,12 @@
 <tbody>
 <tr><td>Server, first-party UI, reference examples (<code>examples/</code>), and AGPL workspace crates (<code>crates/reo-proto</code>, <code>crates/g711</code>, <code>crates/audio-transcode</code>, <code>crates/hap-video</code>, <code>crates/keeppeek-supervisor</code>, <code>crates/chrono-compat</code>, and <code>crates/test-*</code>)</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open, including modified network deployments, with no camera-count cap.</td></tr>
 <tr><td>Public HTTP, WebRTC, protobuf, and SDP contracts under <a href="https://github.com/xnorpx/keeppeek/tree/main/api"><code>api/</code></a>, plus bindings generated solely from them</td><td><code>MIT</code></td><td>Lets independent clients and services implement the protocol under any open or commercial license.</td></tr>
+<tr><td>Bundled agent skills <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-mcp"><code>keeppeek-mcp</code></a> and <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-camera-debug"><code>keeppeek-camera-debug</code></a></td><td><code>MIT</code></td><td>Lets third-party AI clients and plugin marketplaces redistribute KeepPeek skills directly.</td></tr>
 <tr><td>Permissive protocol libraries (<code>crates/isapi</code>, <code>crates/dahua</code>, <code>crates/tapo</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>, <code>crates/tiny-http</code>, <code>crates/chunked-transfer</code>, <code>crates/aac-lc</code>, <code>crates/opus-rs</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code> / <code>MPL-2.0</code> / <code>BSD-3-Clause</code></td><td>Preserves original upstream authorship and licenses in each crate.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See the root <a href="https://github.com/xnorpx/keeppeek/blob/main/LICENSE"><code>LICENSE</code></a> for complete <code>AGPL-3.0-only</code> terms and <a href="https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE"><code>api/LICENSE</code></a> for the <code>api/</code> MIT terms.</p>
+<p>See the root <a href="https://github.com/xnorpx/keeppeek/blob/main/LICENSE"><code>LICENSE</code></a> for complete <code>AGPL-3.0-only</code> terms, <a href="https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE"><code>api/LICENSE</code></a> for <code>api/</code> MIT terms, and the <code>LICENSE</code> file in each bundled skill directory (<a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-mcp/LICENSE"><code>keeppeek-mcp</code></a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-camera-debug/LICENSE"><code>keeppeek-camera-debug</code></a>).</p>
 <h3 id="protocol-plugin-boundary-free-and-paid-services"><a class="header" href="#protocol-plugin-boundary-free-and-paid-services">Protocol-plugin boundary (free and paid services)</a></h3>
 <p>Because the recorder is a network service, <code>AGPL-3.0-only</code> ensures operators and users keep source access to the server running for them. Licensing <code>api/</code> and its generated bindings under <code>MIT</code> establishes a <strong>protocol-plugin model</strong> instead of an in-process plugin ABI:</p>
 <ul>

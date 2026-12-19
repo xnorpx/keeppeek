@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4baaeed4.js";
+            window.path_to_searchindex_js = "searchindex-234195ca.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -233,6 +233,7 @@ keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
 </table>
 </div>
 <p>Copy the exported skill folder into your assistant’s skills directory, or point the assistant at the exported <code>SKILL.md</code> file.</p>
+<p>Both canonical skills live in <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills"><code>.agents/skills/</code></a> under the MIT License (<code>LICENSE</code> in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use <a href="https://github.com/xnorpx/keeppeek-agent-plugin"><code>xnorpx/keeppeek-agent-plugin</code></a>. That repository syncs both skills from <code>xnorpx/keeppeek</code> daily.</p>
 <h2 id="enable-and-configure-mcp"><a class="header" href="#enable-and-configure-mcp">Enable and configure <code>[mcp]</code></a></h2>
 <p>All MCP server settings live in <code>config.toml</code> under <code>[mcp]</code>. Every flag that opens network access, writes config, writes camera hardware settings, captures snapshots, or captures raw traffic defaults to <code>false</code>.</p>
 <p>A <strong>human Administrator</strong> can enable or disable MCP live without restarting in <strong>Settings → Integrations → MCP server</strong>. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation to enable. Remote Bearer-key sessions cannot enable MCP or silence warnings.</p>
