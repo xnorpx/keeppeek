@@ -1544,6 +1544,7 @@ fn camera_capability(
     info: &CameraInfo,
 ) -> proto::CameraInfo {
     let mut camera = proto_camera_info(info, camera_control::ptz_capability(entry), &entry.groups);
+    camera.sleep_when_idle = entry.sleep_when_idle;
     let (active, epoch, error) = match state.privacy.decision(&entry.info.id, chrono::Utc::now()) {
         Ok((active, epoch)) => (active, epoch, None),
         Err(error) => (true, u64::MAX, Some(error.to_string())),
@@ -1836,10 +1837,13 @@ pub(super) fn proto_camera_source_session_with_wake(
     let audio_variants = live_audio_sources
         .into_iter()
         .map(|source| {
-            let delivery_transport = if source.codec == "aac" {
-                proto::DeliveryTransport::ReliableData
+            let delivery_transports = if source.codec == "aac" {
+                vec![
+                    proto::DeliveryTransport::Rtp as i32,
+                    proto::DeliveryTransport::ReliableData as i32,
+                ]
             } else {
-                proto::DeliveryTransport::Rtp
+                vec![proto::DeliveryTransport::Rtp as i32]
             };
             proto::MediaVariantCapability {
                 variant_id: source.stream.to_string(),
@@ -1856,7 +1860,7 @@ pub(super) fn proto_camera_source_session_with_wake(
                         },
                     )),
                 }),
-                delivery_transports: vec![delivery_transport as i32],
+                delivery_transports,
                 nominal_bitrate_bps: 0,
                 quality_rank: if source.stream == StreamKind::Main {
                     2
@@ -1991,6 +1995,7 @@ fn proto_camera_info(
         ptz: Some(ptz),
         privacy: None,
         group_ids: group_ids.to_vec(),
+        sleep_when_idle: false,
     }
 }
 
@@ -21371,6 +21376,92 @@ mod tests {
             "privacy-masked camera must never be returned in POST /create previews"
         );
         state.webrtc.shutdown();
+    }
+
+    #[test]
+    fn audio_subscription_advertises_and_resolves_rtp_for_aac_and_g711() {
+        let source = crate::webrtc::Source {
+            camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            stream: StreamKind::Main,
+        };
+
+        // 1. AAC audio must advertise RTP (transcoded to Opus) in addition to ReliableData.
+        let aac_state = media_test_state();
+        aac_state.webrtc.live().publish_audio_with_config(
+            source,
+            crate::webrtc::audio::AudioFrame {
+                codec: crate::webrtc::audio::AudioCodec::Aac,
+                sample_rate_hz: 48_000,
+                channel_count: 1,
+                timestamp: Some(Duration::from_millis(20)),
+                duration: Some(Duration::from_micros(21_333)),
+                received_at: Instant::now(),
+                data: bytes::Bytes::from_static(&[0x00, 0x00, 0x00, 0x07]),
+            },
+            &[0x11, 0x88],
+        );
+        let aac_handler = test_control_handler(aac_state);
+        let aac_source = aac_handler
+            .initial_capabilities(SessionId::from_u64(0))
+            .unwrap()
+            .source_sessions
+            .into_iter()
+            .find(|s| s.source_id == "127.0.0.1")
+            .unwrap();
+        let aac_variant = aac_source.audio.unwrap().variants.remove(0);
+        assert_eq!(
+            aac_variant.delivery_transports,
+            vec![
+                proto::DeliveryTransport::Rtp as i32,
+                proto::DeliveryTransport::ReliableData as i32,
+            ]
+        );
+        let aac_rtp_plan = aac_handler
+            .resolve_media_subscription(&media_request(
+                proto::MediaKind::Audio,
+                proto::DeliveryTransport::Rtp,
+                proto::VideoQuality::Auto,
+                "",
+            ))
+            .unwrap();
+        assert_eq!(
+            aac_rtp_plan.delivery_transport,
+            proto::DeliveryTransport::Rtp
+        );
+        assert_eq!(aac_rtp_plan.codec.name, "aac");
+        let Some(proto::media_data_format::Format::Audio(audio_fmt)) = aac_rtp_plan.format.format
+        else {
+            panic!("expected audio format on AAC RTP plan");
+        };
+        assert_eq!(audio_fmt.decoder_config, vec![0x11, 0x88]);
+
+        // 2. G.711 audio must advertise RTP only (forwarded verbatim).
+        let g711_state = media_test_state();
+        g711_state.webrtc.live().publish_audio(
+            source,
+            crate::webrtc::audio::AudioFrame {
+                codec: crate::webrtc::audio::AudioCodec::G711Ulaw,
+                sample_rate_hz: 8_000,
+                channel_count: 1,
+                timestamp: Some(Duration::from_millis(20)),
+                duration: Some(Duration::from_millis(20)),
+                received_at: Instant::now(),
+                data: bytes::Bytes::from_static(&[0xff; 160]),
+            },
+        );
+        let g711_handler = test_control_handler(g711_state);
+        let g711_source = g711_handler
+            .initial_capabilities(SessionId::from_u64(0))
+            .unwrap()
+            .source_sessions
+            .into_iter()
+            .find(|s| s.source_id == "127.0.0.1")
+            .unwrap();
+        let g711_variant = g711_source.audio.unwrap().variants.remove(0);
+        assert_eq!(
+            g711_variant.delivery_transports,
+            vec![proto::DeliveryTransport::Rtp as i32]
+        );
     }
 
     #[test]

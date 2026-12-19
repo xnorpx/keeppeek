@@ -2990,6 +2990,92 @@ impl TrackRuntime {
     }
 }
 
+const WEBRTC_OPUS_CLOCK_RATE_HZ: u32 = 48_000;
+const WEBRTC_OPUS_FRAME_DURATION_MS: u16 = 20;
+const WEBRTC_OPUS_FRAME_TICKS: u64 =
+    (WEBRTC_OPUS_CLOCK_RATE_HZ as u64 * WEBRTC_OPUS_FRAME_DURATION_MS as u64) / 1_000;
+const WEBRTC_OPUS_MONO_BITRATE_KBPS: u16 = 64;
+const WEBRTC_OPUS_STEREO_BITRATE_KBPS: u16 = 96;
+const WEBRTC_OPUS_MAX_GAP_TICKS: u64 = WEBRTC_OPUS_CLOCK_RATE_HZ as u64 / 4; // 250 ms
+
+struct AacToOpusRtpTranscoder {
+    transcoder: audio_transcode::AudioTranscoder,
+    input_sample_rate_hz: u32,
+    input_channels: u8,
+    output_packets: Vec<Vec<u8>>,
+    next_rtp_ticks: Option<u64>,
+    last_frame_received_at: Option<Instant>,
+}
+
+impl AacToOpusRtpTranscoder {
+    fn new(
+        input_sample_rate_hz: u32,
+        input_channels: u8,
+        aac_specific_config: Option<&[u8]>,
+    ) -> Result<Self, audio_transcode::TranscodeError> {
+        let channels = input_channels.clamp(1, 2);
+        let sample_rate_hz = if input_sample_rate_hz == 0 {
+            WEBRTC_OPUS_CLOCK_RATE_HZ
+        } else {
+            input_sample_rate_hz
+        };
+        let bitrate_kbps = if channels >= 2 {
+            WEBRTC_OPUS_STEREO_BITRATE_KBPS
+        } else {
+            WEBRTC_OPUS_MONO_BITRATE_KBPS
+        };
+        let output = audio_transcode::OutputAudioConfig::opus_for_input_rate(
+            sample_rate_hz,
+            channels,
+            bitrate_kbps,
+        );
+        let input_with_asc = audio_transcode::InputAudioConfig {
+            codec: audio_transcode::InputCodec::AacLc,
+            sample_rate_hz,
+            channels,
+            aac_specific_config: aac_specific_config
+                .filter(|asc| asc.len() >= 2)
+                .map(ToOwned::to_owned),
+        };
+        let transcoder = match audio_transcode::AudioTranscoder::new(input_with_asc, output) {
+            Ok(transcoder) => transcoder,
+            Err(_) if aac_specific_config.is_some() => audio_transcode::AudioTranscoder::new(
+                audio_transcode::InputAudioConfig {
+                    codec: audio_transcode::InputCodec::AacLc,
+                    sample_rate_hz,
+                    channels,
+                    aac_specific_config: None,
+                },
+                output,
+            )?,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            transcoder,
+            input_sample_rate_hz: sample_rate_hz,
+            input_channels: channels,
+            output_packets: Vec::with_capacity(4),
+            next_rtp_ticks: None,
+            last_frame_received_at: None,
+        })
+    }
+
+    fn matches(&self, sample_rate_hz: u32, channels: u8) -> bool {
+        let effective_rate = if sample_rate_hz == 0 {
+            WEBRTC_OPUS_CLOCK_RATE_HZ
+        } else {
+            sample_rate_hz
+        };
+        self.input_sample_rate_hz == effective_rate && self.input_channels == channels.clamp(1, 2)
+    }
+
+    fn reset(&mut self) {
+        self.transcoder.reset();
+        self.output_packets.clear();
+        self.last_frame_received_at = None;
+    }
+}
+
 struct AudioTrackRuntime {
     clock: live_timing::AudioClock,
     timing: live_timing::Queue<GuardedMedia<WebRtcAudioFrame>>,
@@ -2997,6 +3083,8 @@ struct AudioTrackRuntime {
     track_id: TrackId,
     delivery: TrackDelivery,
     rx: Receiver<GuardedMedia<WebRtcAudioFrame>>,
+    aac_specific_config: Option<Vec<u8>>,
+    aac_to_opus: Option<AacToOpusRtpTranscoder>,
 }
 
 impl AudioTrackRuntime {
@@ -3030,6 +3118,7 @@ impl AudioTrackRuntime {
         track_id: TrackId,
         source: Source,
         delivery: TrackDelivery,
+        aac_specific_config: Option<Vec<u8>>,
     ) -> Self {
         let rx = Publisher {
             inner: session.inner.clone(),
@@ -3047,6 +3136,8 @@ impl AudioTrackRuntime {
             track_id,
             delivery,
             rx,
+            aac_specific_config,
+            aac_to_opus: None,
         }
     }
 }
@@ -4920,6 +5011,7 @@ fn rtc_config() -> RtcConfig {
         .clear_codecs()
         .enable_pcma(true, false)
         .enable_pcmu(true, false)
+        .enable_opus(true, false)
         .enable_h264(true)
         .enable_h265(true)
         .set_extension(
@@ -5332,6 +5424,9 @@ fn drive_audio_track_runtime(
     let mut data_messages = Vec::new();
     if !connected {
         track.timing.clear();
+        if let Some(transcoder) = &mut track.aac_to_opus {
+            transcoder.reset();
+        }
         while track.rx.try_recv().is_ok() {}
         return Ok(AudioTrackDriveResult {
             wrote_media,
@@ -5344,8 +5439,17 @@ fn drive_audio_track_runtime(
                 .timing
                 .delivery_permit(track.source.stream, frame.value.received_at, due);
         track.retime_frame(&mut frame.value, due);
+        let aac_specific_config = track.aac_specific_config.as_deref();
         if let Some((wrote, messages)) = frame
-            .deliver(|audio| write_audio_track_frame(rtc, &mut track.delivery, audio))
+            .deliver(|audio| {
+                write_audio_track_frame(
+                    rtc,
+                    &mut track.delivery,
+                    audio,
+                    aac_specific_config,
+                    &mut track.aac_to_opus,
+                )
+            })
             .transpose()?
         {
             wrote_media |= wrote;
@@ -5713,9 +5817,14 @@ fn write_audio_track_frame(
     rtc: &mut Rtc,
     delivery: &mut TrackDelivery,
     frame: &WebRtcAudioFrame,
+    aac_specific_config: Option<&[u8]>,
+    aac_to_opus: &mut Option<AacToOpusRtpTranscoder>,
 ) -> anyhow::Result<(bool, Vec<OutboundDataMessage>)> {
     match delivery {
-        TrackDelivery::Rtp(mid) => Ok((write_audio_frame(rtc, *mid, frame)?, Vec::new())),
+        TrackDelivery::Rtp(mid) => Ok((
+            write_audio_frame(rtc, *mid, frame, aac_specific_config, aac_to_opus)?,
+            Vec::new(),
+        )),
         TrackDelivery::ReliableData(binding) => {
             let messages = encode_audio_data_frame(binding, frame)?;
             Ok((!messages.is_empty(), messages))
@@ -5723,38 +5832,147 @@ fn write_audio_track_frame(
     }
 }
 
-fn write_audio_frame(rtc: &mut Rtc, mid: Mid, frame: &WebRtcAudioFrame) -> anyhow::Result<bool> {
-    let wanted_codec = match frame.codec {
-        WebRtcAudioCodec::G711Alaw => Codec::PCMA,
-        WebRtcAudioCodec::G711Ulaw => Codec::PCMU,
-        WebRtcAudioCodec::PcmS16Le | WebRtcAudioCodec::Aac => return Ok(false),
-    };
-    let Some((payload_type, clock_rate)) = rtc.writer(mid).and_then(|writer| {
-        writer
-            .payload_params()
-            .find(|params| params.spec().codec == wanted_codec)
-            .map(|params| (params.pt(), params.spec().clock_rate))
-    }) else {
-        return Ok(false);
-    };
-    let media_time = frame.timestamp.map_or_else(
-        || MediaTime::from_micros(frame.received_at.elapsed().as_micros() as u64),
-        |timestamp| {
-            MediaTime::new(
-                duration_to_ticks(timestamp, clock_rate.get()),
-                Frequency::new(clock_rate.get()).expect("negotiated audio clock rate is nonzero"),
-            )
-        },
-    );
-    rtc.writer(mid)
-        .expect("audio media disappeared after payload selection")
-        .write(
-            payload_type,
-            frame.received_at,
-            media_time,
-            frame.data.as_ref(),
-        )?;
-    Ok(true)
+fn write_audio_frame(
+    rtc: &mut Rtc,
+    mid: Mid,
+    frame: &WebRtcAudioFrame,
+    aac_specific_config: Option<&[u8]>,
+    aac_to_opus: &mut Option<AacToOpusRtpTranscoder>,
+) -> anyhow::Result<bool> {
+    match frame.codec {
+        WebRtcAudioCodec::G711Alaw | WebRtcAudioCodec::G711Ulaw => {
+            // Forward G.711 streams verbatim without transcoding.
+            let wanted_codec = match frame.codec {
+                WebRtcAudioCodec::G711Alaw => Codec::PCMA,
+                WebRtcAudioCodec::G711Ulaw => Codec::PCMU,
+                _ => unreachable!(),
+            };
+            let Some((payload_type, clock_rate)) = rtc.writer(mid).and_then(|writer| {
+                writer
+                    .payload_params()
+                    .find(|params| params.spec().codec == wanted_codec)
+                    .map(|params| (params.pt(), params.spec().clock_rate))
+            }) else {
+                return Ok(false);
+            };
+            let media_time = frame.timestamp.map_or_else(
+                || MediaTime::from_micros(frame.received_at.elapsed().as_micros() as u64),
+                |timestamp| {
+                    MediaTime::new(
+                        duration_to_ticks(timestamp, clock_rate.get()),
+                        Frequency::new(clock_rate.get())
+                            .expect("negotiated audio clock rate is nonzero"),
+                    )
+                },
+            );
+            rtc.writer(mid)
+                .expect("audio media disappeared after payload selection")
+                .write(
+                    payload_type,
+                    frame.received_at,
+                    media_time,
+                    frame.data.as_ref(),
+                )?;
+            Ok(true)
+        }
+        WebRtcAudioCodec::Aac => {
+            if frame.data.is_empty() {
+                return Ok(false);
+            }
+            let Some((payload_type, clock_rate)) = rtc.writer(mid).and_then(|writer| {
+                writer
+                    .payload_params()
+                    .find(|params| params.spec().codec == Codec::Opus)
+                    .map(|params| (params.pt(), params.spec().clock_rate))
+            }) else {
+                return Ok(false);
+            };
+            let needs_reinit = aac_to_opus
+                .as_ref()
+                .is_none_or(|state| !state.matches(frame.sample_rate_hz, frame.channel_count));
+            if needs_reinit {
+                let preserved_next_ticks =
+                    aac_to_opus.as_ref().and_then(|state| state.next_rtp_ticks);
+                match AacToOpusRtpTranscoder::new(
+                    frame.sample_rate_hz,
+                    frame.channel_count,
+                    aac_specific_config,
+                ) {
+                    Ok(mut state) => {
+                        state.next_rtp_ticks = preserved_next_ticks;
+                        *aac_to_opus = Some(state);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            sample_rate_hz = frame.sample_rate_hz,
+                            channels = frame.channel_count,
+                            "failed to initialize AAC-to-Opus RTP transcoder"
+                        );
+                        return Ok(false);
+                    }
+                }
+            }
+            let state = aac_to_opus
+                .as_mut()
+                .expect("AAC-to-Opus transcoder initialized above");
+            if state.last_frame_received_at.is_some_and(|previous| {
+                frame.received_at.saturating_duration_since(previous) > live_timing::MAX_AGE
+            }) {
+                state.transcoder.reset();
+            }
+            state.last_frame_received_at = Some(frame.received_at);
+            state.output_packets.clear();
+            if let Err(error) = state
+                .transcoder
+                .transcode_into(frame.data.as_ref(), &mut state.output_packets)
+            {
+                tracing::debug!(%error, "dropping AAC frame that failed Opus transcoding");
+                return Ok(false);
+            }
+            if state.output_packets.is_empty() {
+                return Ok(false);
+            }
+            let clock_hz = clock_rate.get();
+            let frequency =
+                Frequency::new(clock_hz).expect("negotiated Opus clock rate is nonzero");
+            let frame_ticks =
+                (u64::from(clock_hz) * u64::from(WEBRTC_OPUS_FRAME_DURATION_MS)) / 1_000;
+            let anchor_ticks = frame
+                .timestamp
+                .map(|timestamp| duration_to_ticks(timestamp, clock_hz))
+                .unwrap_or_else(|| duration_to_ticks(frame.received_at.elapsed(), clock_hz));
+            let mut ticks = match state.next_rtp_ticks {
+                Some(next) if anchor_ticks > next.saturating_add(WEBRTC_OPUS_MAX_GAP_TICKS) => {
+                    anchor_ticks
+                }
+                Some(next) => next,
+                None => anchor_ticks,
+            };
+            let mut wrote_any = false;
+            for packet in &state.output_packets {
+                if packet.is_empty() {
+                    continue;
+                }
+                let Some(writer) = rtc.writer(mid) else {
+                    break;
+                };
+                writer.write(
+                    payload_type,
+                    frame.received_at,
+                    MediaTime::new(ticks, frequency),
+                    packet.as_slice(),
+                )?;
+                ticks = ticks.saturating_add(frame_ticks.max(WEBRTC_OPUS_FRAME_TICKS));
+                wrote_any = true;
+            }
+            if wrote_any {
+                state.next_rtp_ticks = Some(ticks);
+            }
+            Ok(wrote_any)
+        }
+        WebRtcAudioCodec::PcmS16Le => Ok(false),
+    }
 }
 
 fn encode_audio_data_frame(
@@ -11319,6 +11537,8 @@ mod tests {
                     source_clock: None,
                     pending_configuration: None,
                 })),
+                aac_specific_config: None,
+                aac_to_opus: None,
             };
             if delay_ms > 0 {
                 track.timing.set_preview(Some(80));
@@ -13032,5 +13252,207 @@ mod tests {
         assert_eq!(first_cert.certificate, second_cert.certificate);
         assert_eq!(first.dtls_version(), DtlsVersion::Auto);
         assert!(test_api_offer().to_sdp_string().contains("a=sctp-init:"));
+    }
+
+    #[test]
+    fn rtc_config_negotiates_only_g711_and_opus_audio_codecs() {
+        let mut config = rtc_config();
+        let audio_codecs: Vec<Codec> = config
+            .codec_config()
+            .params()
+            .iter()
+            .map(|params| params.spec().codec)
+            .filter(|codec| codec.is_audio())
+            .collect();
+        assert_eq!(audio_codecs, vec![Codec::PCMA, Codec::PCMU, Codec::Opus]);
+    }
+
+    #[test]
+    fn write_audio_frame_forwards_g711_verbatim_and_transcodes_aac_to_opus_rtp() {
+        use str0m::media::Direction;
+
+        let mut now = Instant::now();
+        let mut client = rtc_config().build(now);
+        let mut server = rtc_config().set_ice_lite(true).build(now);
+        let (client_addr, server_addr) = (
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41_001),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 41_002),
+        );
+        client.add_local_candidate(Candidate::host(client_addr, "udp").unwrap());
+        server.add_local_candidate(Candidate::host(server_addr, "udp").unwrap());
+
+        let mut offer_changes = client.sdp_api();
+        let audio_mid =
+            offer_changes.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+        let (offer, pending) = offer_changes.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        client.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let pump = |server: &mut Rtc,
+                    client: &mut Rtc,
+                    t: &mut Instant|
+         -> Vec<(Codec, Vec<u8>, u64, u32)> {
+            let mut received = Vec::new();
+            for _ in 0..16 {
+                *t += Duration::from_millis(5);
+                server.handle_input(Input::Timeout(*t)).unwrap();
+                loop {
+                    match server.poll_output().unwrap() {
+                        Output::Transmit(tx) => {
+                            let data = tx.contents.to_vec();
+                            let src = tx.source;
+                            let dst = tx.destination;
+                            server.recycle(tx);
+                            client
+                                .handle_input(Input::Receive(
+                                    *t,
+                                    Receive::new(Protocol::Udp, src, dst, &data).unwrap(),
+                                ))
+                                .unwrap();
+                        }
+                        Output::Timeout(_) => break,
+                        Output::Event(_) => {}
+                    }
+                }
+                client.handle_input(Input::Timeout(*t)).unwrap();
+                loop {
+                    match client.poll_output().unwrap() {
+                        Output::Transmit(tx) => {
+                            let data = tx.contents.to_vec();
+                            let src = tx.source;
+                            let dst = tx.destination;
+                            client.recycle(tx);
+                            server
+                                .handle_input(Input::Receive(
+                                    *t,
+                                    Receive::new(Protocol::Udp, src, dst, &data).unwrap(),
+                                ))
+                                .unwrap();
+                        }
+                        Output::Timeout(_) => break,
+                        Output::Event(Event::MediaData(media)) => {
+                            received.push((
+                                media.params.spec().codec,
+                                media.data.to_vec(),
+                                media.time.numer(),
+                                media.time.denom(),
+                            ));
+                        }
+                        Output::Event(_) => {}
+                    }
+                }
+            }
+            received
+        };
+
+        for _ in 0..40 {
+            let _ = pump(&mut server, &mut client, &mut now);
+            if server.is_connected() && client.is_connected() {
+                break;
+            }
+        }
+        assert!(
+            server.is_connected(),
+            "server should complete DTLS handshake"
+        );
+        assert!(
+            client.is_connected(),
+            "client should complete DTLS handshake"
+        );
+
+        // 1. G.711 A-law and u-law must be forwarded verbatim without transcoding.
+        let mut transcoder = None;
+        let alaw_payload = vec![0xd5_u8; 160];
+        let ulaw_payload = vec![0xff_u8; 160];
+        let t1 = now + Duration::from_millis(20);
+        assert!(
+            write_audio_frame(
+                &mut server,
+                audio_mid,
+                &WebRtcAudioFrame {
+                    codec: WebRtcAudioCodec::G711Alaw,
+                    sample_rate_hz: 8_000,
+                    channel_count: 1,
+                    timestamp: Some(Duration::from_millis(20)),
+                    duration: Some(Duration::from_millis(20)),
+                    received_at: t1,
+                    data: Bytes::from(alaw_payload.clone()),
+                },
+                None,
+                &mut transcoder,
+            )
+            .unwrap()
+        );
+        assert!(
+            transcoder.is_none(),
+            "G.711 passthrough must not initialize AAC transcoder"
+        );
+
+        let t2 = now + Duration::from_millis(40);
+        assert!(
+            write_audio_frame(
+                &mut server,
+                audio_mid,
+                &WebRtcAudioFrame {
+                    codec: WebRtcAudioCodec::G711Ulaw,
+                    sample_rate_hz: 8_000,
+                    channel_count: 1,
+                    timestamp: Some(Duration::from_millis(40)),
+                    duration: Some(Duration::from_millis(20)),
+                    received_at: t2,
+                    data: Bytes::from(ulaw_payload.clone()),
+                },
+                None,
+                &mut transcoder,
+            )
+            .unwrap()
+        );
+        assert!(transcoder.is_none());
+
+        now = t2;
+        let g711_received = pump(&mut server, &mut client, &mut now);
+        assert_eq!(g711_received.len(), 2);
+        assert_eq!(g711_received[0].0, Codec::PCMA);
+        assert_eq!(g711_received[0].1, alaw_payload);
+        assert_eq!(g711_received[1].0, Codec::PCMU);
+        assert_eq!(g711_received[1].1, ulaw_payload);
+
+        // 2. AAC frames over RTP must be transcoded to valid 48 kHz Opus packets.
+        let silent_aac_frame = [0x00_u8, 0x00, 0x00, 0x07];
+        let asc = [0x11_u8, 0x88]; // 48 kHz mono AAC-LC
+        let mut opus_received = Vec::new();
+        for idx in 0..4_u64 {
+            now += Duration::from_millis(21);
+            let ts = now;
+            let _ = write_audio_frame(
+                &mut server,
+                audio_mid,
+                &WebRtcAudioFrame {
+                    codec: WebRtcAudioCodec::Aac,
+                    sample_rate_hz: 48_000,
+                    channel_count: 1,
+                    timestamp: Some(Duration::from_millis(100 + idx * 21)),
+                    duration: Some(Duration::from_micros(21_333)),
+                    received_at: ts,
+                    data: Bytes::copy_from_slice(&silent_aac_frame),
+                },
+                Some(&asc),
+                &mut transcoder,
+            )
+            .unwrap();
+            opus_received.extend(pump(&mut server, &mut client, &mut now));
+        }
+        assert!(
+            opus_received.len() >= 3,
+            "expected >= 3 Opus RTP packets from 4 AAC frames, got {}",
+            opus_received.len()
+        );
+        for window in opus_received.windows(2) {
+            assert_eq!(window[0].0, Codec::Opus);
+            assert_eq!(window[1].0, Codec::Opus);
+            assert_eq!(window[0].3, 48_000);
+            assert_eq!(window[1].2 - window[0].2, WEBRTC_OPUS_FRAME_TICKS);
+            assert!(!window[0].1.is_empty());
+        }
     }
 }
