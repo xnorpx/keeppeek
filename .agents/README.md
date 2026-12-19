@@ -2,6 +2,18 @@
 
 All repository and bundled KeepPeek agent skills live in one directory: `.agents/skills/`.
 
+## Licensing and plugin sync
+
+The MIT License covers the two canonical user-facing skills:
+[`keeppeek-mcp`](skills/keeppeek-mcp/LICENSE) and
+[`keeppeek-camera-debug`](skills/keeppeek-camera-debug/LICENSE). Each directory contains its own
+`LICENSE` file and `license: MIT` frontmatter. KeepPeek bundles both skills into binaries, release
+archives, and container images. The separate MIT-licensed
+[KeepPeek agent plugin repository](https://github.com/xnorpx/keeppeek-agent-plugin) syncs these two
+skills from `xnorpx/keeppeek` daily for multi-client distribution.
+
+Vendored development skills (`ponytail` and `asd-ste100`) keep their upstream MIT attribution.
+
 ## Development skills
 
 - `tiger-style`: Safety-first engineering discipline (excluding TigerBeetle's static-allocation

@@ -7,10 +7,15 @@ use std::path::{Path, PathBuf};
 
 /// File name written by `keeppeek mcp skill --output <DIR>`.
 pub const SKILL_FILE_NAME: &str = "SKILL.md";
+/// License file written next to `SKILL.md` by `keeppeek mcp skill --output <DIR>`.
+pub const LICENSE_FILE_NAME: &str = "LICENSE";
 
 const KEEPPEEK_MCP_MARKDOWN: &str = include_str!("../../.agents/skills/keeppeek-mcp/SKILL.md");
+const KEEPPEEK_MCP_LICENSE: &str = include_str!("../../.agents/skills/keeppeek-mcp/LICENSE");
 const KEEPPEEK_CAMERA_DEBUG_MARKDOWN: &str =
     include_str!("../../.agents/skills/keeppeek-camera-debug/SKILL.md");
+const KEEPPEEK_CAMERA_DEBUG_LICENSE: &str =
+    include_str!("../../.agents/skills/keeppeek-camera-debug/LICENSE");
 
 /// Identifier for a bundled KeepPeek agent skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,14 +87,27 @@ pub const fn render_named_skill_markdown(skill: BundledSkill) -> &'static str {
     }
 }
 
-/// Writes `SKILL.md` for `skill` into `output_dir` and returns the file path.
+/// Returns the canonical MIT license text for the requested [`BundledSkill`].
+#[must_use]
+pub const fn render_named_skill_license(skill: BundledSkill) -> &'static str {
+    match skill {
+        BundledSkill::KeeppeekMcp => KEEPPEEK_MCP_LICENSE,
+        BundledSkill::KeeppeekCameraDebug => KEEPPEEK_CAMERA_DEBUG_LICENSE,
+    }
+}
+
+/// Writes `SKILL.md` and `LICENSE` for `skill` into `output_dir` and returns the `SKILL.md` path.
 ///
 /// # Errors
-/// Returns an error when creating the directory or writing the file fails.
+/// Returns an error when creating the directory or writing either file fails.
 pub fn write_named_skill_to_dir(skill: BundledSkill, output_dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(output_dir)?;
     let destination = output_dir.join(SKILL_FILE_NAME);
     std::fs::write(&destination, render_named_skill_markdown(skill).as_bytes())?;
+    std::fs::write(
+        output_dir.join(LICENSE_FILE_NAME),
+        render_named_skill_license(skill).as_bytes(),
+    )?;
     Ok(destination)
 }
 
@@ -135,6 +153,14 @@ mod tests {
         let path = write_skill_to_dir(&temp_dir).unwrap();
         assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
+        let canonical_license =
+            std::fs::read_to_string(canonical_path.parent().unwrap().join(LICENSE_FILE_NAME))
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.join(LICENSE_FILE_NAME)).unwrap(),
+            canonical_license
+        );
+        assert!(canonical_license.starts_with("MIT License\n"));
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
@@ -185,6 +211,14 @@ mod tests {
         let path = write_named_skill_to_dir(BundledSkill::KeeppeekCameraDebug, &temp_dir).unwrap();
         assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
+        let canonical_license =
+            std::fs::read_to_string(canonical_path.parent().unwrap().join(LICENSE_FILE_NAME))
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.join(LICENSE_FILE_NAME)).unwrap(),
+            canonical_license
+        );
+        assert!(canonical_license.starts_with("MIT License\n"));
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

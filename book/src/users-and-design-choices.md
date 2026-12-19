@@ -40,7 +40,7 @@ Inference frameworks, models, accelerators, and licenses change faster than a re
 ![A crow assembling KeepPeek from reusable open protocol and software components.](./images/users/open-source-enthusiast.svg)
 
 - **Workflow:** Deploy KeepPeek alongside existing self-hosted software and inspect the wire contract and generated bindings. Attach or swap independent detectors, transcoders, forwarders, or viewers.
-- **Product implication:** The [licensing model](./open-source-and-licensing.md#licensing-model) (AGPL server, MIT API) protects server improvements while letting external clients and services pick their own licenses and business models.
+- **Product implication:** The [licensing model](./open-source-and-licensing.md#licensing-model) (AGPL server, MIT API and skills) protects server improvements while letting external clients, plugins, and services pick their own licenses.
 
 ### Home Automation Enthusiast
 

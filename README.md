@@ -52,7 +52,10 @@ KeepPeek is licensed under the [GNU Affero General Public License version 3](LIC
 
 The KeepPeek server, first-party viewer, and other original KeepPeek code use this license. Public
 API definitions and documentation under [`api/`](api/README.md), plus bindings generated solely from
-them, are licensed under the [MIT License](api/LICENSE). Forked crates under
-[`crates/`](crates/README.md) retain their original upstream licenses. See the
+them, use the [MIT License](api/LICENSE). The bundled agent skills
+[`keeppeek-mcp`](.agents/skills/keeppeek-mcp/LICENSE) and
+[`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/LICENSE) also use the MIT License so
+multi-client plugins can distribute them directly. Forked crates under [`crates/`](crates/README.md)
+retain their original upstream licenses. See the
 [licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full
 details.
