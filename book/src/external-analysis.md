@@ -61,7 +61,7 @@ External services must publish only through the public API. Never write directly
 
 ## Reference Python example
 
-[`examples/object_detection_service/`](https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service) is a minimal Python reference service for interoperability demos and CI. It is **not** a production detector product.
+[`examples/object_detection_service/`](https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service) is a minimal Python reference service for interoperability demos and CI. It is **not** a production detector product. To forward sampled FFmpeg JPEGs to CodeProject.AI Server or Blue Onyx instead of local Ultralytics weights, see [CodeProject.AI and Blue Onyx adapter](./cpai-blue-onyx-adapter.md).
 
 - **Prerequisites:** Python `3.12+` installed directly into the interpreter (do not use virtual environments), `ffmpeg` on `PATH`, an active H.264 or H.265 source, and a server advertising `keeppeek.event-publication.v1`.
 - **Bindings:** Run `generate_protos.py` to generate MIT-licensed bindings from `api/webrtc.proto`. Never copy wire types by hand.

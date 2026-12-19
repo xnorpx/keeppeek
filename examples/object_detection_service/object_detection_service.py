@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from detection_pipeline import (
     Detect,
@@ -196,7 +196,12 @@ def parse_args(arguments: Sequence[str] | None = None) -> ServiceConfig:
     )
 
 
-def load_access_key(config: ServiceConfig) -> str:
+class AccessKeySource(Protocol):
+    @property
+    def access_key_file(self) -> Path | None: ...
+
+
+def load_access_key(config: AccessKeySource) -> str:
     environment_value = os.environ.get("KEEPPEEK_ACCESS_KEY")
     if environment_value:
         return validate_access_key(environment_value)

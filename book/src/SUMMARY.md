@@ -28,6 +28,7 @@
 
 - [Native camera events](./native-camera-events.md)
 - [External analysis](./external-analysis.md)
+- [CodeProject.AI and Blue Onyx adapter](./cpai-blue-onyx-adapter.md)
 - [Notifications and integrations](./notifications-and-integrations.md)
 - [Home Assistant card](./home-assistant.md)
 - [Apple HomeKit camera export](./homekit.md)
