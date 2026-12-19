@@ -41,6 +41,17 @@ pub struct AacLcDecoder {
     buf: AudioBuffer,
 }
 
+impl std::fmt::Debug for AacLcDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AacLcDecoder")
+            .field("sample_rate", &self.asc.sample_rate)
+            .field("channels", &self.asc.channels)
+            .field("samples", &self.asc.samples)
+            .field("pairs", &self.pairs.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl AacLcDecoder {
     /// Creates a new AAC-LC decoder from explicit sample rate and channel count (`1` or `2`).
     ///
@@ -140,6 +151,9 @@ impl AacLcDecoder {
     }
 
     fn set_pair(&mut self, pair_no: usize, channel: usize, pair: bool) -> Result<()> {
+        let max_channels = usize::from(self.asc.channels);
+        validate!(if pair { channel + 1 } else { channel } < max_channels);
+
         if self.pairs.len() <= pair_no {
             self.pairs
                 .push(cpe::ChannelPair::new(pair, channel, self.sbinfo));
@@ -147,9 +161,6 @@ impl AacLcDecoder {
             validate!(self.pairs[pair_no].channel == channel);
             validate!(self.pairs[pair_no].is_pair == pair);
         }
-
-        let max_channels = usize::from(self.asc.channels);
-        validate!(if pair { channel + 1 } else { channel } < max_channels);
 
         Ok(())
     }
@@ -473,5 +484,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn malformed_channel_element_does_not_poison_decoder() {
+        let frames = split_adts(TEST_STEREO_ADTS);
+        assert!(!frames.is_empty());
+
+        // Feeding a stereo (`ID_CPE`) frame to a mono decoder must fail without
+        // pushing an out-of-bounds `ChannelPair` into `self.pairs`.
+        let mut mono = AacLcDecoder::new(48_000, 1).expect("mono decoder");
+        assert!(mono.decode(frames[0]).is_err());
+        assert!(mono.pairs.is_empty());
+
+        // Decoding a valid stereo frame after an out-of-bounds `ID_CPE` probe succeeds.
+        let mut stereo = AacLcDecoder::new(48_000, 2).expect("stereo decoder");
+        let buf = stereo
+            .decode(frames[0])
+            .expect("valid stereo frame decodes cleanly");
+        assert_eq!(buf.channels(), 2);
+        assert_eq!(buf.plane(0).expect("left plane").len(), 1024);
     }
 }

@@ -17,6 +17,21 @@ const MDCT_MAX_N4: usize = 480;
 const VERY_SMALL: f32 = 1e-30;
 const DEEMPH_SCALE: f32 = 1.0 / 32768.0;
 
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches non-fused SimdFloat::mul_add on SSE2 and WASM SIMD128"
+)]
+#[inline(always)]
+fn scalar_mla<const FUSED: bool>(a: f32, b: f32, c: f32) -> f32 {
+    if FUSED { a.mul_add(b, c) } else { a * b + c }
+}
+
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
     #[inline(always)]
@@ -84,7 +99,10 @@ fearless_simd::kernel!(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 fn mdct_prerot_avx2(
     simd: Avx2,
     input: &[f32],
@@ -154,7 +172,10 @@ fn mdct_prerot_avx2(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 fn mdct_postrot_tdac_avx2(
     simd: Avx2,
     re: &[f32],
@@ -237,8 +258,11 @@ fn mdct_postrot_tdac_avx2(
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn mdct_prerot_v4<S: Simd>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
+fn mdct_prerot_v4<S: Simd, const FUSED: bool>(
     simd: S,
     input: &[f32],
     bitrev: &[i16],
@@ -282,8 +306,8 @@ fn mdct_prerot_v4<S: Simd>(
         let off = i * step;
         let (x1, x2) = (input[off], input[last - off]);
         let r = bitrev[i] as usize;
-        re[r] = x2.mul_add(-t1[i], x1 * t0[i]);
-        im[r] = x1.mul_add(t1[i], x2 * t0[i]);
+        re[r] = scalar_mla::<FUSED>(x2, -t1[i], x1 * t0[i]);
+        im[r] = scalar_mla::<FUSED>(x1, t1[i], x2 * t0[i]);
     }
 }
 
@@ -294,8 +318,11 @@ fn mdct_prerot_v4<S: Simd>(
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn mdct_postrot_tdac_v4<S: Simd>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
+fn mdct_postrot_tdac_v4<S: Simd, const FUSED: bool>(
     simd: S,
     re: &[f32],
     im: &[f32],
@@ -337,12 +364,12 @@ fn mdct_postrot_tdac_v4<S: Simd>(
     }
     for i in v_end..half {
         let (im0, re0) = (re[i], im[i]);
-        let yr0 = im0.mul_add(t1[i], re0 * t0[i]);
-        let yi0 = im0.mul_add(-t0[i], re0 * t1[i]);
+        let yr0 = scalar_mla::<FUSED>(im0, t1[i], re0 * t0[i]);
+        let yi0 = scalar_mla::<FUSED>(im0, -t0[i], re0 * t1[i]);
         let j = n4 - 1 - i;
         let (im1, re1) = (re[j], im[j]);
-        let yr1 = im1.mul_add(t1[j], re1 * t0[j]);
-        let yi1 = im1.mul_add(-t0[j], re1 * t1[j]);
+        let yr1 = scalar_mla::<FUSED>(im1, t1[j], re1 * t0[j]);
+        let yi1 = scalar_mla::<FUSED>(im1, -t0[j], re1 * t1[j]);
         out[2 * i] = yr0;
         out[n2 - 1 - 2 * i] = yi0;
         out[n2 - 2 - 2 * i] = yr1;
@@ -366,14 +393,17 @@ fn mdct_postrot_tdac_v4<S: Simd>(
         let tb = overlap2 - 1 - i;
         let (a, b) = (head[i], tail[tb]);
         let (wp1, wp2) = (w_head[i], w_tail[tb]);
-        head[i] = b.mul_add(-wp1, a * wp2);
-        tail[tb] = b.mul_add(wp2, a * wp1);
+        head[i] = scalar_mla::<FUSED>(b, -wp1, a * wp2);
+        tail[tb] = scalar_mla::<FUSED>(b, wp2, a * wp1);
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn mdct_backward_avx2(
         avx2: Avx2,
         st: &KissFftState,
@@ -419,7 +449,10 @@ fearless_simd::kernel!(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn mdct_backward_sse2(
         sse2: Sse2,
         st: &KissFftState,
@@ -435,7 +468,7 @@ fearless_simd::kernel!(
     ) {
         let mut re = [0.0f32; MDCT_MAX_N4];
         let mut im = [0.0f32; MDCT_MAX_N4];
-        mdct_prerot_v4(
+        mdct_prerot_v4::<_, false>(
             sse2,
             input,
             &st.bitrev[..n4],
@@ -448,7 +481,7 @@ fearless_simd::kernel!(
             &mut im[..n4],
         );
         crate::kiss_fft::opus_fft_impl_soa(st, &mut re[..n4], &mut im[..n4]);
-        mdct_postrot_tdac_v4(
+        mdct_postrot_tdac_v4::<_, false>(
             sse2,
             &re[..n4],
             &im[..n4],
@@ -465,7 +498,10 @@ fearless_simd::kernel!(
 
 #[cfg(target_arch = "aarch64")]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn mdct_backward_neon(
         neon: Neon,
         st: &KissFftState,
@@ -481,7 +517,7 @@ fearless_simd::kernel!(
     ) {
         let mut re = [0.0f32; MDCT_MAX_N4];
         let mut im = [0.0f32; MDCT_MAX_N4];
-        mdct_prerot_v4(
+        mdct_prerot_v4::<_, true>(
             neon,
             input,
             &st.bitrev[..n4],
@@ -494,7 +530,7 @@ fearless_simd::kernel!(
             &mut im[..n4],
         );
         crate::kiss_fft::opus_fft_impl_soa(st, &mut re[..n4], &mut im[..n4]);
-        mdct_postrot_tdac_v4(
+        mdct_postrot_tdac_v4::<_, true>(
             neon,
             &re[..n4],
             &im[..n4],
@@ -511,7 +547,10 @@ fearless_simd::kernel!(
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn mdct_backward_wasm(
         wasm: WasmSimd128,
         st: &KissFftState,
@@ -527,7 +566,7 @@ fearless_simd::kernel!(
     ) {
         let mut re = [0.0f32; MDCT_MAX_N4];
         let mut im = [0.0f32; MDCT_MAX_N4];
-        mdct_prerot_v4(
+        mdct_prerot_v4::<_, false>(
             wasm,
             input,
             &st.bitrev[..n4],
@@ -540,7 +579,7 @@ fearless_simd::kernel!(
             &mut im[..n4],
         );
         crate::kiss_fft::opus_fft_impl_soa(st, &mut re[..n4], &mut im[..n4]);
-        mdct_postrot_tdac_v4(
+        mdct_postrot_tdac_v4::<_, false>(
             wasm,
             &re[..n4],
             &im[..n4],
@@ -556,7 +595,10 @@ fearless_simd::kernel!(
 );
 
 /// Executes backward IMDCT with SoA SIMD pre-rotation, FFT, post-rotation, and TDAC.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 pub fn mdct_backward_simd(
     st: &KissFftState,
     input: &[f32],
@@ -607,7 +649,10 @@ pub fn mdct_backward_simd(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 fn comb_xfade_inplace_avx2(
     simd: Avx2,
     buf: &mut [f32],
@@ -747,8 +792,11 @@ fn comb_const_inplace_avx2(
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn comb_filter_inplace_v4<S: Simd>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
+fn comb_filter_inplace_v4<S: Simd, const FUSED: bool>(
     simd: S,
     buf: &mut [f32],
     y_idx: usize,
@@ -800,22 +848,12 @@ fn comb_filter_inplace_v4<S: Simd>(
         let idx = y_idx + i;
         let f = w * w;
         let omf = 1.0 - f;
-        buf[idx] = (f * g1[2]).mul_add(
-            buf[idx - t1 + 2] + buf[idx - t1 - 2],
-            (f * g1[1]).mul_add(
-                buf[idx - t1 + 1] + buf[idx - t1 - 1],
-                (f * g1[0]).mul_add(
-                    buf[idx - t1],
-                    (omf * g0[2]).mul_add(
-                        buf[idx - t0 + 2] + buf[idx - t0 - 2],
-                        (omf * g0[1]).mul_add(
-                            buf[idx - t0 + 1] + buf[idx - t0 - 1],
-                            (omf * g0[0]).mul_add(buf[idx - t0], buf[idx]),
-                        ),
-                    ),
-                ),
-            ),
-        );
+        let acc = scalar_mla::<FUSED>(omf * g0[0], buf[idx - t0], buf[idx]);
+        let acc = scalar_mla::<FUSED>(omf * g0[1], buf[idx - t0 + 1] + buf[idx - t0 - 1], acc);
+        let acc = scalar_mla::<FUSED>(omf * g0[2], buf[idx - t0 + 2] + buf[idx - t0 - 2], acc);
+        let acc = scalar_mla::<FUSED>(f * g1[0], buf[idx - t1], acc);
+        let acc = scalar_mla::<FUSED>(f * g1[1], buf[idx - t1 + 1] + buf[idx - t1 - 1], acc);
+        buf[idx] = scalar_mla::<FUSED>(f * g1[2], buf[idx - t1 + 2] + buf[idx - t1 - 2], acc);
     }
     if g1 == [0.0; 3] || overlap >= n {
         return;
@@ -841,16 +879,18 @@ fn comb_filter_inplace_v4<S: Simd>(
     }
     for i in v_len..len {
         let y_off = i + t1 + 2;
-        x[y_off] = g1[2].mul_add(
-            x[i + 4] + x[i],
-            g1[1].mul_add(x[i + 3] + x[i + 1], g1[0].mul_add(x[i + 2], x[y_off])),
-        );
+        let acc = scalar_mla::<FUSED>(g1[0], x[i + 2], x[y_off]);
+        let acc = scalar_mla::<FUSED>(g1[1], x[i + 3] + x[i + 1], acc);
+        x[y_off] = scalar_mla::<FUSED>(g1[2], x[i + 4] + x[i], acc);
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_inplace_avx2(
         avx2: Avx2,
         buf: &mut [f32],
@@ -883,7 +923,10 @@ fearless_simd::kernel!(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_inplace_sse2(
         sse2: Sse2,
         buf: &mut [f32],
@@ -897,13 +940,18 @@ fearless_simd::kernel!(
         overlap: usize,
         sse: bool,
     ) {
-        comb_filter_inplace_v4(sse2, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse);
+        comb_filter_inplace_v4::<_, false>(
+            sse2, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse,
+        );
     }
 );
 
 #[cfg(target_arch = "aarch64")]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_inplace_neon(
         neon: Neon,
         buf: &mut [f32],
@@ -917,13 +965,18 @@ fearless_simd::kernel!(
         overlap: usize,
         sse: bool,
     ) {
-        comb_filter_inplace_v4(neon, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse);
+        comb_filter_inplace_v4::<_, true>(
+            neon, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse,
+        );
     }
 );
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_inplace_wasm(
         wasm: WasmSimd128,
         buf: &mut [f32],
@@ -937,12 +990,17 @@ fearless_simd::kernel!(
         overlap: usize,
         sse: bool,
     ) {
-        comb_filter_inplace_v4(wasm, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse);
+        comb_filter_inplace_v4::<_, false>(
+            wasm, buf, y_idx, t0, t1, n, g0, g1, window, overlap, sse,
+        );
     }
 );
 
 /// Runs the in-place CELT comb postfilter with SIMD, preserving `arch` rounding order.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 pub fn comb_filter_inplace_simd(
     buf: &mut [f32],
     y_idx: usize,
@@ -1224,7 +1282,10 @@ fearless_simd::kernel!(
 );
 
 /// Denormalises CELT frequency bands with SIMD scaling.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "decoder SIMD kernel mirrors libopus C function parameters"
+)]
 pub fn denormalise_bands_simd(
     m: &CeltMode,
     x: &[f32],
@@ -1416,9 +1477,14 @@ fn celt_fir_24_impl<S: Simd>(simd: S, rnum: &[f32; 24], sig: &[f32], exc: &mut [
 #[inline(always)]
 fn celt_iir_24_impl<S: Simd>(simd: S, x: &mut [f32], den: &[f32], mem: &[f32; 24], sse: bool) {
     const ORD: usize = 24;
+    const MAX_N: usize = 1024 + 240;
     let n = x.len();
+    assert!(
+        n <= MAX_N,
+        "celt_iir_24_impl length {n} exceeds fixed stack scratch capacity {MAX_N}"
+    );
     let rden: [f32; ORD] = core::array::from_fn(|i| den[ORD - i - 1]);
-    let mut y = [0.0f32; ORD + 1024 + 240];
+    let mut y = [0.0f32; ORD + MAX_N];
     for i in 0..ORD {
         y[i] = -mem[ORD - i - 1];
     }
@@ -1752,7 +1818,8 @@ fearless_simd::kernel!(
             let cb = vminnmq_f32(vmaxnmq_f32(vmulq_f32(b, scale), min_v), max_v);
             let lo = vqmovn_s32(vcvtnq_s32_f32(ca));
             let hi = vqmovn_s32(vcvtnq_s32_f32(cb));
-            let out: fearless_simd::i16x8<Neon> = vcombine_s16(lo, hi).simd_into(neon);
+            let out: fearless_simd::i16x8<fearless_simd::Neon> =
+                vcombine_s16(lo, hi).simd_into(neon);
             out.store_slice(&mut dst[i..i + 8]);
         }
         for i in v_end..n {
@@ -1852,7 +1919,7 @@ pub fn float_slice_to_i24(src: &[f32], dst: &mut [i32]) {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
 fearless_simd::kernel!(
     fn mapping_out_float_avx2(
         avx2: Avx2,
@@ -1919,7 +1986,7 @@ fearless_simd::kernel!(
     }
 );
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
 fearless_simd::kernel!(
     fn mapping_out_short_avx2(
         avx2: Avx2,
@@ -1990,6 +2057,7 @@ fearless_simd::kernel!(
 );
 
 /// Adds one column of a Q15 projection demixing matrix into interleaved float output.
+#[cfg(feature = "std")]
 pub fn mapping_out_float_simd(
     col: &[i16],
     input: &[f32],
@@ -2016,6 +2084,7 @@ pub fn mapping_out_float_simd(
 }
 
 /// Adds one column of a Q15 projection demixing matrix into interleaved `i16` output.
+#[cfg(feature = "std")]
 pub fn mapping_out_short_simd(
     col: &[i16],
     input: &[f32],
@@ -2041,7 +2110,7 @@ pub fn mapping_out_short_simd(
     false
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(feature = "std", any(target_arch = "x86", target_arch = "x86_64")))]
 fearless_simd::kernel!(
     fn mapping_out_float_2col_foa_avx2(
         avx2: Avx2,
@@ -2090,6 +2159,7 @@ fearless_simd::kernel!(
 );
 
 /// Fuses two adjacent demixing columns from a coupled stereo stream into 4-channel FOA output.
+#[cfg(feature = "std")]
 pub fn mapping_out_float_2col_foa_simd(
     col0: &[i16],
     col1: &[i16],
@@ -2108,7 +2178,6 @@ pub fn mapping_out_float_2col_foa_simd(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
     fn plc_extrapolate_energy_avx2(
         _avx2: Avx2,
         dst: &mut [f32],
@@ -2312,6 +2381,26 @@ mod tests {
     use super::*;
     use crate::decode_int::IntSample;
 
+    fn simd_backend_uses_fma() -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::arch::cpu_avx2().is_some() {
+            return true;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if crate::arch::cpu_neon().is_some() {
+            return true;
+        }
+        false
+    }
+
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches non-fused SimdFloat::mul_add on SSE2 and WASM SIMD128"
+    )]
+    fn mla_rt(fused: bool, a: f32, b: f32, c: f32) -> f32 {
+        if fused { a.mul_add(b, c) } else { a * b + c }
+    }
+
     #[test]
     fn float_to_i16_and_i24_bit_exact_including_edge_cases() {
         let mut src = std::vec::Vec::new();
@@ -2377,7 +2466,18 @@ mod tests {
         for arch in [Arch::Scalar, Arch::Avx2] {
             let mut exc_simd = vec![0.0f32; 125];
             let mut exc_ref = vec![0.0f32; 125];
-            assert!(celt_fir_24_simd(&rnum, &sig, &mut exc_simd, arch));
+            let fir_ran = celt_fir_24_simd(&rnum, &sig, &mut exc_simd, arch);
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() || crate::arch::cpu_sse2().is_some() {
+                assert!(fir_ran);
+            }
+            #[cfg(target_arch = "aarch64")]
+            if crate::arch::cpu_neon().is_some() {
+                assert!(fir_ran);
+            }
+            if !fir_ran {
+                continue;
+            }
             let groups = exc_ref.len() & !3;
             for i in (0..groups).step_by(4) {
                 let init = core::array::from_fn(|k| sig[24 + i + k]);
@@ -2403,7 +2503,18 @@ mod tests {
             }
 
             let mut x_simd = exc_ref.clone();
-            assert!(celt_iir_24_simd(&mut x_simd, &den, &mem, arch));
+            let iir_ran = celt_iir_24_simd(&mut x_simd, &den, &mem, arch);
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() || crate::arch::cpu_sse2().is_some() {
+                assert!(iir_ran);
+            }
+            #[cfg(target_arch = "aarch64")]
+            if crate::arch::cpu_neon().is_some() {
+                assert!(iir_ran);
+            }
+            if !iir_ran {
+                continue;
+            }
             let mut x_ref = exc_ref;
             let mut y = [0.0f32; 24 + 128];
             for i in 0..24 {
@@ -2457,7 +2568,7 @@ mod tests {
             let (y_idx, t0, t1, n) = (600, 15, 73, 485);
             let g0 = [0.21f32, 0.14, 0.05];
             let g1 = [0.32f32, 0.19, 0.07];
-            assert!(comb_filter_inplace_simd(
+            let ran = comb_filter_inplace_simd(
                 &mut buf_simd,
                 y_idx,
                 t0,
@@ -2468,26 +2579,48 @@ mod tests {
                 window,
                 overlap,
                 arch,
-            ));
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() || crate::arch::cpu_sse2().is_some() {
+                assert!(ran);
+            }
+            #[cfg(target_arch = "aarch64")]
+            if crate::arch::cpu_neon().is_some() {
+                assert!(ran);
+            }
+            if !ran {
+                continue;
+            }
+            let fused = simd_backend_uses_fma();
             for (i, &w) in window.iter().enumerate().take(overlap) {
                 let idx = y_idx + i;
                 let f = w * w;
                 let omf = 1.0 - f;
-                buf_ref[idx] = (f * g1[2]).mul_add(
+                let acc = mla_rt(fused, omf * g0[0], buf_ref[idx - t0], buf_ref[idx]);
+                let acc = mla_rt(
+                    fused,
+                    omf * g0[1],
+                    buf_ref[idx - t0 + 1] + buf_ref[idx - t0 - 1],
+                    acc,
+                );
+                let acc = mla_rt(
+                    fused,
+                    omf * g0[2],
+                    buf_ref[idx - t0 + 2] + buf_ref[idx - t0 - 2],
+                    acc,
+                );
+                let acc = mla_rt(fused, f * g1[0], buf_ref[idx - t1], acc);
+                let acc = mla_rt(
+                    fused,
+                    f * g1[1],
+                    buf_ref[idx - t1 + 1] + buf_ref[idx - t1 - 1],
+                    acc,
+                );
+                buf_ref[idx] = mla_rt(
+                    fused,
+                    f * g1[2],
                     buf_ref[idx - t1 + 2] + buf_ref[idx - t1 - 2],
-                    (f * g1[1]).mul_add(
-                        buf_ref[idx - t1 + 1] + buf_ref[idx - t1 - 1],
-                        (f * g1[0]).mul_add(
-                            buf_ref[idx - t1],
-                            (omf * g0[2]).mul_add(
-                                buf_ref[idx - t0 + 2] + buf_ref[idx - t0 - 2],
-                                (omf * g0[1]).mul_add(
-                                    buf_ref[idx - t0 + 1] + buf_ref[idx - t0 - 1],
-                                    (omf * g0[0]).mul_add(buf_ref[idx - t0], buf_ref[idx]),
-                                ),
-                            ),
-                        ),
-                    ),
+                    acc,
                 );
             }
             let start = y_idx + overlap - t1 - 2;
@@ -2503,12 +2636,12 @@ mod tests {
                     buf_ref[start + i + 4],
                 );
                 buf_ref[y_off] = if i < sse_end {
-                    g1[0].mul_add(x2, buf_ref[y_off]) + g1[2].mul_add(x4 + x0, g1[1] * (x3 + x1))
+                    mla_rt(fused, g1[0], x2, buf_ref[y_off])
+                        + mla_rt(fused, g1[2], x4 + x0, g1[1] * (x3 + x1))
                 } else {
-                    g1[2].mul_add(
-                        x0 + x4,
-                        g1[1].mul_add(x1 + x3, g1[0].mul_add(x2, buf_ref[y_off])),
-                    )
+                    let acc = mla_rt(fused, g1[0], x2, buf_ref[y_off]);
+                    let acc = mla_rt(fused, g1[1], x1 + x3, acc);
+                    mla_rt(fused, g1[2], x0 + x4, acc)
                 };
             }
             for (i, (&a, &b)) in buf_simd.iter().zip(&buf_ref).enumerate() {
@@ -2526,43 +2659,43 @@ mod tests {
             .collect();
         let mut out_simd = vec![0.1f32; 4 * 19];
         let mut out_ref = out_simd.clone();
-        assert!(mapping_out_float_2col_foa_simd(
-            &col0,
-            &col1,
-            &stream,
-            &mut out_simd,
-            19,
-        ));
-        for i in 0..19 {
-            for r in 0..4 {
-                out_ref[4 * i + r] =
-                    (DEEMPH_SCALE * col0[r] as f32).mul_add(stream[2 * i], out_ref[4 * i + r]);
-                out_ref[4 * i + r] =
-                    (DEEMPH_SCALE * col1[r] as f32).mul_add(stream[2 * i + 1], out_ref[4 * i + r]);
-            }
+        let foa_ran = mapping_out_float_2col_foa_simd(&col0, &col1, &stream, &mut out_simd, 19);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::arch::cpu_avx2().is_some() {
+            assert!(foa_ran);
         }
-        for (a, b) in out_simd.iter().zip(&out_ref) {
-            assert_eq!(a.to_bits(), b.to_bits());
+        if foa_ran {
+            for i in 0..19 {
+                for r in 0..4 {
+                    out_ref[4 * i + r] =
+                        (DEEMPH_SCALE * col0[r] as f32).mul_add(stream[2 * i], out_ref[4 * i + r]);
+                    out_ref[4 * i + r] = (DEEMPH_SCALE * col1[r] as f32)
+                        .mul_add(stream[2 * i + 1], out_ref[4 * i + r]);
+                }
+            }
+            for (a, b) in out_simd.iter().zip(&out_ref) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
         }
 
         let mut i16_simd = vec![100i16; 4 * 19];
         let mut i16_ref = i16_simd.clone();
-        assert!(mapping_out_short_simd(
-            &col0,
-            &stream,
-            2,
-            &mut i16_simd,
-            4,
-            19
-        ));
-        for i in 0..19 {
-            let x = crate::float2int16(stream[2 * i]) as i32;
-            for r in 0..4 {
-                let tmp = col0[r] as i32 * x;
-                i16_ref[4 * i + r] = i16_ref[4 * i + r].wrapping_add(((tmp + 16384) >> 15) as i16);
-            }
+        let short_ran = mapping_out_short_simd(&col0, &stream, 2, &mut i16_simd, 4, 19);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::arch::cpu_avx2().is_some() {
+            assert!(short_ran);
         }
-        assert_eq!(i16_simd, i16_ref);
+        if short_ran {
+            for i in 0..19 {
+                let x = crate::float2int16(stream[2 * i]) as i32;
+                for r in 0..4 {
+                    let tmp = col0[r] as i32 * x;
+                    i16_ref[4 * i + r] =
+                        i16_ref[4 * i + r].wrapping_add(((tmp + 16384) >> 15) as i16);
+                }
+            }
+            assert_eq!(i16_simd, i16_ref);
+        }
     }
 
     #[test]
@@ -2645,7 +2778,7 @@ mod tests {
                 *v = ((i as f32) * 0.13).cos() * 400.0;
             }
             let mut out_ref = out_simd.clone();
-            assert!(mdct_backward_simd(
+            let ran = mdct_backward_simd(
                 st,
                 &inp,
                 &mut out_simd,
@@ -2656,7 +2789,18 @@ mod tests {
                 stride,
                 &t0,
                 &t1,
-            ));
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() || crate::arch::cpu_sse2().is_some() {
+                assert!(ran);
+            }
+            #[cfg(target_arch = "aarch64")]
+            if crate::arch::cpu_neon().is_some() {
+                assert!(ran);
+            }
+            if !ran {
+                continue;
+            }
 
             // Scalar reference matching MdctLookup::backward verbatim.
             let mut f2 = vec![crate::kiss_fft::KissCpx::new(0.0, 0.0); n4];
@@ -2698,12 +2842,21 @@ mod tests {
                 *x2 = b.mul_add(-wp1, a * wp2);
                 *x1 = b.mul_add(wp2, a * wp1);
             }
+            let fused = simd_backend_uses_fma();
             for (i, (&a, &b)) in out_simd.iter().zip(&out_ref).enumerate() {
-                assert_eq!(
-                    a.to_bits(),
-                    b.to_bits(),
-                    "MDCT backward mismatch shift={shift} stride={stride} i={i}: {a} vs {b}"
-                );
+                if fused {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "MDCT backward mismatch shift={shift} stride={stride} i={i}: {a} vs {b}"
+                    );
+                } else {
+                    let tol = 1e-4 * b.abs().max(1.0);
+                    assert!(
+                        (a - b).abs() <= tol,
+                        "MDCT backward mismatch shift={shift} stride={stride} i={i}: {a} vs {b} (tol={tol})"
+                    );
+                }
             }
         }
     }

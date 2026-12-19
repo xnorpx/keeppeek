@@ -215,6 +215,17 @@ pub struct AudioTranscoder {
     encoder: EncoderStage,
 }
 
+impl fmt::Debug for AudioTranscoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioTranscoder")
+            .field("in_channels", &self.in_channels)
+            .field("out_channels", &self.out_channels)
+            .field("out_frame_samples_per_ch", &self.out_frame_samples_per_ch)
+            .field("pending_samples", &self.pending_pcm.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl AudioTranscoder {
     /// Builds a new streaming audio transcoder from `input` to `output`.
     ///

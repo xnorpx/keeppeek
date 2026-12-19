@@ -18,12 +18,6 @@ use fearless_simd::{f32x4, prelude::*};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::{Avx2, f32x8, f64x4, i16x8, i16x16, i32x4};
 
-#[cfg(target_arch = "aarch64")]
-use fearless_simd::Neon;
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-use fearless_simd::WasmSimd128;
-
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
     /// Computes `silk_inner_product_FLP_avx2`: 8-wide and 4-wide `f64` FMA loops
@@ -1400,13 +1394,13 @@ fearless_simd::kernel!(
     }
 );
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 
     struct Lcg(u32);
     impl Lcg {
-        fn next_u32(&mut self) -> u32 {
+        const fn next_u32(&mut self) -> u32 {
             self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             self.0
         }
@@ -1414,13 +1408,13 @@ mod tests {
             let u = (self.next_u32() >> 9) as f32 / (1u32 << 23) as f32;
             u.mul_add(2.0, -1.0)
         }
-        fn i16(&mut self) -> i16 {
+        const fn i16(&mut self) -> i16 {
             (self.next_u32() >> 16) as i16
         }
-        fn i32(&mut self) -> i32 {
+        const fn i32(&mut self) -> i32 {
             self.next_u32() as i32
         }
-        fn i8(&mut self) -> i8 {
+        const fn i8(&mut self) -> i8 {
             (self.next_u32() >> 24) as i8
         }
     }

@@ -922,7 +922,10 @@ mod simd_fft {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly4_v4<S: Simd>(
         simd: S,
@@ -983,7 +986,10 @@ mod simd_fft {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly4_v8(
         simd: Avx2,
@@ -1043,7 +1049,10 @@ mod simd_fft {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly3_v4<S: Simd>(
         simd: S,
@@ -1095,7 +1104,10 @@ mod simd_fft {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly3_v8(
         simd: Avx2,
@@ -1146,7 +1158,10 @@ mod simd_fft {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly5_v4<S: Simd>(
         simd: S,
@@ -1227,7 +1242,10 @@ mod simd_fft {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SoA FFT butterfly takes explicit real/imag planes, strides, and twiddles"
+    )]
     #[inline(always)]
     fn bfly5_v8(
         simd: Avx2,

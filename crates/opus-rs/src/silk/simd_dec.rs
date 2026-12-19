@@ -8,7 +8,7 @@ use core::arch::x86_64::__m256i;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fearless_simd::{Avx2, f32x8, i16x8, i16x16, i32x4, i32x8, prelude::*};
 #[cfg(target_arch = "aarch64")]
-use fearless_simd::{Neon, f32x4, i16x8, i32x4, prelude::*};
+use fearless_simd::{Neon, f32x4, i16x8, prelude::*};
 
 const SILK_UP2_HQ_0: [i16; 3] = [1746, 14986, (39083 - 65536) as i16];
 const SILK_UP2_HQ_1: [i16; 3] = [6854, 25769, (55542 - 65536) as i16];
@@ -819,7 +819,6 @@ pub fn lpc_synth_inplace_simd(
 }
 
 /// Synthesizes one SILK subframe (`order == 10` or `order == 16`) and scales to `i16`.
-#[allow(clippy::too_many_arguments)]
 pub fn lpc_synth_subfr_simd(
     s_lpc_q14: &mut [i32],
     res_q14: &[i32],
@@ -1189,47 +1188,48 @@ mod tests {
             let gain_q10 = 123456;
             let mut xq_simd = [0i16; 80];
             let mut xq_ref = [0i16; 80];
-            assert!(lpc_synth_subfr_simd(
-                &mut s_simd,
-                &res,
-                &a_q12,
-                order,
-                gain_q10,
-                &mut xq_simd,
-                80,
-            ));
-            for i in 0..80 {
-                let mut pred = (order as i32) >> 1;
-                for j in 0..order {
-                    pred = silk_smlawb(pred, s_ref[15 + i - j], a_q12[j] as i32);
-                }
-                s_ref[16 + i] = silk_add_sat32(res[i], silk_lshift_sat32(pred, 4));
-                xq_ref[i] =
-                    silk_sat16(silk_rshift_round(silk_smulww(s_ref[16 + i], gain_q10), 8)) as i16;
+            let synth_ran =
+                lpc_synth_subfr_simd(&mut s_simd, &res, &a_q12, order, gain_q10, &mut xq_simd, 80);
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() {
+                assert!(synth_ran);
             }
-            assert_eq!(s_simd, s_ref);
-            assert_eq!(xq_simd, xq_ref);
+            if synth_ran {
+                for i in 0..80 {
+                    let mut pred = (order as i32) >> 1;
+                    for j in 0..order {
+                        pred = silk_smlawb(pred, s_ref[15 + i - j], a_q12[j] as i32);
+                    }
+                    s_ref[16 + i] = silk_add_sat32(res[i], silk_lshift_sat32(pred, 4));
+                    xq_ref[i] =
+                        silk_sat16(silk_rshift_round(silk_smulww(s_ref[16 + i], gain_q10), 8))
+                            as i16;
+                }
+                assert_eq!(s_simd, s_ref);
+                assert_eq!(xq_simd, xq_ref);
+            }
 
             // Also verify LPC analysis filter bit-exactness.
             let inp: std::vec::Vec<i16> = (0..120).map(|_| (next() >> 16) as i16).collect();
             let mut o_simd = vec![0i16; 120];
             let mut o_ref = vec![0i16; 120];
-            assert!(lpc_analysis_filter_simd(
-                &mut o_simd,
-                &inp,
-                &a_q12,
-                120,
-                order
-            ));
-            for ix in order..120 {
-                let mut dot = 0i32;
-                for j in 0..order {
-                    dot = dot.wrapping_add(silk_smulbb(inp[ix - 1 - j] as i32, a_q12[j] as i32));
-                }
-                let r = ((inp[ix] as i32) << 12).wrapping_sub(dot);
-                o_ref[ix] = silk_sat16(silk_rshift_round(r, 12)) as i16;
+            let analysis_ran = lpc_analysis_filter_simd(&mut o_simd, &inp, &a_q12, 120, order);
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            if crate::arch::cpu_avx2().is_some() {
+                assert!(analysis_ran);
             }
-            assert_eq!(o_simd, o_ref);
+            if analysis_ran {
+                for ix in order..120 {
+                    let mut dot = 0i32;
+                    for j in 0..order {
+                        dot =
+                            dot.wrapping_add(silk_smulbb(inp[ix - 1 - j] as i32, a_q12[j] as i32));
+                    }
+                    let r = ((inp[ix] as i32) << 12).wrapping_sub(dot);
+                    o_ref[ix] = silk_sat16(silk_rshift_round(r, 12)) as i16;
+                }
+                assert_eq!(o_simd, o_ref);
+            }
         }
     }
 
@@ -1250,14 +1250,11 @@ mod tests {
         x2_simd[11] = i16::MAX;
         let (mut x1_ref, mut x2_ref) = (x1_simd.clone(), x2_simd.clone());
         let (p0, p1) = (4123, -2987);
-        assert!(stereo_steady_and_lr_simd(
-            &mut x1_simd,
-            &mut x2_simd,
-            p0,
-            p1,
-            64,
-            160
-        ));
+        let stereo_ran = stereo_steady_and_lr_simd(&mut x1_simd, &mut x2_simd, p0, p1, 64, 160);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if crate::arch::cpu_avx2().is_some() {
+            assert!(stereo_ran);
+        }
         for n in 64..160 {
             let sum = silk_lshift(
                 silk_add_lshift32(
@@ -1276,8 +1273,10 @@ mod tests {
             x1_ref[n + 1] = silk_sat16(m + s) as i16;
             x2_ref[n + 1] = silk_sat16(m - s) as i16;
         }
-        assert_eq!(x1_simd, x1_ref);
-        assert_eq!(x2_simd, x2_ref);
+        if stereo_ran {
+            assert_eq!(x1_simd, x1_ref);
+            assert_eq!(x2_simd, x2_ref);
+        }
 
         // Test 36-tap symmetric down-FIR.
         let buf: std::vec::Vec<i32> = (0..64).map(|_| next() >> 4).collect();

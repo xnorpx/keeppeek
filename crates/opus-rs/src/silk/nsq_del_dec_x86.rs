@@ -16,7 +16,10 @@ fearless_simd::kernel!(
     /// Returns the short-term prediction (Q14, shifted as in the scalar
     /// quantizer) and the AR noise-shaping feedback of every state, and
     /// advances `s_ar2_q14` by one sample.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SILK delayed-decision NSQ kernel mirrors libopus parameter set"
+    )]
     pub(crate) fn short_prediction_and_shaping_avx2(
         simd: Avx2,
         s_lpc_q14: &[Lanes; NSQ_LPC_BUF_LENGTH],
@@ -92,7 +95,10 @@ fearless_simd::kernel!(
     /// pre-broadcasts LPC/shaping coefficients once per subframe and keeps the
     /// 4-state `s_lpc_q14` ring buffer and `s_ar2_q14` delay line in 64-bit
     /// AVX2 lanes across all samples of the subframe.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "SILK delayed-decision NSQ kernel mirrors libopus parameter set"
+    )]
     pub(crate) fn nsq_del_dec_subfr_avx2<const N: usize>(
         simd: Avx2,
         nsq: &mut super::structs::SilkNSQState,

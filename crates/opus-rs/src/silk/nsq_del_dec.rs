@@ -890,7 +890,7 @@ pub fn silk_nsq_del_dec(
     ps_del_dec[winner_ind].seed_init
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 

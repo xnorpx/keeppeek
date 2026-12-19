@@ -1169,7 +1169,6 @@ fn xcorr_lags_fallback(x: &[f32], y: &[f32], out: &mut [f32], sse: bool) {
 
 /// Vectorized encoder constant comb filter matching `comb_filter_const_sse`
 /// (`sse == true`, groups of 4) and `comb_filter_const_c` (`sse == false` or tail).
-#[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn comb_filter_const_enc(
     y: &mut [f32],
@@ -1478,7 +1477,6 @@ fn comb_filter_const_fallback(
 }
 
 /// Vectorized encoder comb-filter overlap crossfade matching `celt.c:282-293`.
-#[allow(clippy::too_many_arguments)]
 #[inline]
 pub fn comb_filter_crossfade_enc(
     y: &mut [f32],
@@ -1520,7 +1518,10 @@ pub fn comb_filter_crossfade_enc(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_crossfade_avx2(
         simd: Avx2,
         y: &mut [f32],
@@ -1591,7 +1592,10 @@ fearless_simd::kernel!(
     all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 fn comb_filter_crossfade_f32x4_impl<S: fearless_simd::Simd>(
     simd: S,
     y: &mut [f32],
@@ -1656,7 +1660,10 @@ fn comb_filter_crossfade_f32x4_impl<S: fearless_simd::Simd>(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_crossfade_sse2(
         simd: Sse2,
         y: &mut [f32],
@@ -1673,7 +1680,10 @@ fearless_simd::kernel!(
 
 #[cfg(target_arch = "aarch64")]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_crossfade_neon(
         simd: Neon,
         y: &mut [f32],
@@ -1690,7 +1700,10 @@ fearless_simd::kernel!(
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn comb_filter_crossfade_wasm(
         simd: WasmSimd128,
         y: &mut [f32],
@@ -1733,7 +1746,10 @@ fn comb_filter_crossfade_fallback(
 
 /// Vectorized forward MDCT pre-rotation + windowing + bit-reversed scatter.
 /// Bit-exact with `mdct.rs::forward()` non-fused IEEE-754 operations.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 #[inline]
 pub fn mdct_forward_pre(
     input: &[f32],
@@ -1756,7 +1772,10 @@ pub fn mdct_forward_pre(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     #[expect(
         clippy::suboptimal_flops,
         reason = "matches libopus clt_mdct_forward non-fused IEEE-754 mul+add"
@@ -1908,7 +1927,10 @@ fearless_simd::kernel!(
     }
 );
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 #[expect(
     clippy::suboptimal_flops,
     reason = "matches libopus clt_mdct_forward non-fused IEEE-754 mul+add"
@@ -2340,7 +2362,10 @@ fearless_simd::kernel!(
 /// Vectorized `tonality_analysis` bin pass (bins `1..240`): computes
 /// `tonality[i]`, `tonality2[i]`, `noisiness[i]`, `bin_e[i]`, and updates
 /// `angle`, `d_angle`, `d2_angle` in 8-wide AVX2 with exact IEEE-754 arithmetic.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 #[inline]
 pub fn tonality_bins_pass(
     out: &[crate::kiss_fft::KissCpx; 480],
@@ -2381,7 +2406,10 @@ pub fn tonality_bins_pass(
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "encoder SIMD kernel mirrors libopus C function parameters"
+    )]
     fn tonality_bins_avx2(
         simd: Avx2,
         out: &[crate::kiss_fft::KissCpx; 480],
@@ -2523,7 +2551,10 @@ fearless_simd::kernel!(
     }
 );
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 fn tonality_bins_scalar(
     out: &[crate::kiss_fft::KissCpx; 480],
     angle_mem: &mut [f32; 240],
@@ -2547,7 +2578,10 @@ fn tonality_bins_scalar(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encoder SIMD kernel mirrors libopus C function parameters"
+)]
 #[expect(
     clippy::suboptimal_flops,
     reason = "matches libopus tonality_analysis non-fused IEEE-754 mul+add"
@@ -2795,13 +2829,13 @@ fearless_simd::kernel!(
     }
 );
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 
     struct Lcg(u32);
     impl Lcg {
-        fn next_u32(&mut self) -> u32 {
+        const fn next_u32(&mut self) -> u32 {
             self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             self.0
         }
@@ -2809,10 +2843,10 @@ mod tests {
             let u = (self.next_u32() >> 9) as f32 / (1u32 << 23) as f32;
             u.mul_add(2.0, -1.0)
         }
-        fn i8(&mut self) -> i8 {
+        const fn i8(&mut self) -> i8 {
             (self.next_u32() >> 24) as i8
         }
-        fn i32(&mut self) -> i32 {
+        const fn i32(&mut self) -> i32 {
             self.next_u32() as i32
         }
     }

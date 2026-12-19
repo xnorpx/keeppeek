@@ -1017,7 +1017,10 @@ fn read_escape_local(bs: &mut BitReaderLtr<'_>, bits: &mut u64, n_bits: &mut u32
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "CB11 escape pair decoder operates directly on bitstream and spectrum state"
+)]
 fn decode_escape_pair(
     bs: &mut BitReaderLtr<'_>,
     bits: &mut u64,

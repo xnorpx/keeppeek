@@ -148,14 +148,13 @@ impl PolyphaseResampler {
         let pad = taps_per_phase - 1;
         let mut hist_l = SampleFifo::with_capacity(pad + 2_048);
         hist_l.fill_zeros(pad);
-        let mut hist_r = if channels == 2 {
+        let hist_r = if channels == 2 {
             let mut h = SampleFifo::with_capacity(pad + 2_048);
             h.fill_zeros(pad);
             h
         } else {
             SampleFifo::with_capacity(0)
         };
-        let _ = &mut hist_r;
 
         Some(Self {
             level,

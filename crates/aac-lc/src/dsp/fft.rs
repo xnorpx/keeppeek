@@ -440,7 +440,10 @@ fn radix4_stage_s2_scalar(
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Stockham SoA radix-4 butterfly takes explicit input/output/twiddle planes"
+)]
 fn radix4_butterfly_twiddled<S: Simd, V: SimdFloat<S, Element = f32>>(
     a0r: V,
     a0i: V,

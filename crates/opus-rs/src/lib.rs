@@ -3280,6 +3280,13 @@ impl OpusEncoder {
                     frame_size,
                     self.channels,
                 );
+                if cfg!(feature = "silk-fixed") && !self.application.celt_only() {
+                    let n = self.encoder_buffer * self.channels;
+                    push_silk_history(
+                        &mut self.silk_delay_buffer[..n],
+                        &self.buf_filtered[..frame_size * self.channels],
+                    );
+                }
                 self.prev_enc_mode = Some(OpusMode::SilkOnly);
                 self.prev_dtx = true;
                 self.range_final = 0;

@@ -132,7 +132,10 @@ impl Dsp {
     }
 
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "short-window IMDCT synthesis passes explicit window buffers without heap allocation"
+    )]
     fn synth_long_simd<S: Simd>(
         &mut self,
         simd: S,

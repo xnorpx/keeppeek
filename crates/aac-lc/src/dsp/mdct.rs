@@ -179,7 +179,10 @@ impl Imdct {
     ///
     /// When `accumulate_first` is true, adds the first half into `first_half`; otherwise overwrites it.
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fused IMDCT kernel takes explicit spectrum, window, overlap, and scratch buffers"
+    )]
     pub fn imdct_short_fused<S: Simd>(
         &mut self,
         simd: S,
@@ -291,7 +294,6 @@ fn pre_twiddle<S: Simd>(
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn post_twiddle_block<S: Simd>(
     simd: S,
     fft_re: &[f32],
@@ -373,7 +375,10 @@ fn post_twiddle<S: Simd>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fused IMDCT kernel takes explicit spectrum, window, overlap, and scratch buffers"
+)]
 fn post_twiddle_scalar(
     fft_re: &[f32],
     fft_im: &[f32],
@@ -412,7 +417,10 @@ fn post_twiddle_scalar(
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fused IMDCT kernel takes explicit spectrum, window, overlap, and scratch buffers"
+)]
 fn post_twiddle_only_long_fused<S: Simd>(
     simd: S,
     fft_re: &[f32],
@@ -483,7 +491,10 @@ fn post_twiddle_only_long_fused<S: Simd>(
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fused IMDCT kernel takes explicit spectrum, window, overlap, and scratch buffers"
+)]
 fn post_twiddle_short_fused<S: Simd>(
     simd: S,
     fft_re: &[f32],
