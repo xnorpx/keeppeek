@@ -350,7 +350,7 @@ fn worker_rejects_queued_media_after_a_complete_privacy_cycle() {
     );
     let (tx, rx) = storage_command_channel(16, 1024);
     let admission = RecordingAdmission::default();
-    *admission.privacy.write().unwrap() = Some(Arc::clone(&privacy));
+    admission.set_privacy(Arc::clone(&privacy));
     let health = admission.health.clone();
     let mut worker = WriterWorker::new_with_health(
         config,

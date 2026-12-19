@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
     fs::File,
-    io::{Read as _, Seek as _, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
@@ -100,50 +99,85 @@ fn token_digest(body: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-pub(super) fn read_fragment_range(
-    source: &CatalogMediaFragment,
-    offset: u64,
-    length: u64,
-    deadline: Instant,
-    cancel: &AtomicBool,
-) -> Result<Vec<u8>, TimelapseGapReason> {
-    if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-        return Err(TimelapseGapReason::Corrupt);
-    }
-    if let Some(archived) = source.archive.as_ref() {
-        let cancelled = || cancel.load(Ordering::Acquire);
-        let work = archive::target::Work {
-            deadline,
-            cancelled: &cancelled,
-        };
-        return archive::read_range(archived, offset, length, &work)
-            .map_err(|_| TimelapseGapReason::Retained);
-    }
-    let path = Path::new(&source.path);
-    let mut file = File::open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            TimelapseGapReason::Retained
-        } else {
-            TimelapseGapReason::Corrupt
+enum FragmentReader<'a> {
+    Local { file: File, file_len: u64 },
+    Archived(&'a crate::storage::catalog::archive_playback::ArchiveRead),
+}
+
+impl<'a> FragmentReader<'a> {
+    fn open(source: &'a CatalogMediaFragment) -> Result<Self, TimelapseGapReason> {
+        if let Some(archived) = source.archive.as_ref() {
+            return Ok(Self::Archived(archived));
         }
-    })?;
-    let file_len = file
-        .metadata()
-        .map_err(|_| TimelapseGapReason::Corrupt)?
-        .len();
-    let end = offset
-        .checked_add(length)
-        .ok_or(TimelapseGapReason::Corrupt)?;
-    if end > file_len {
-        return Err(TimelapseGapReason::Corrupt);
+        let file = File::open(Path::new(&source.path)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                TimelapseGapReason::Retained
+            } else {
+                TimelapseGapReason::Corrupt
+            }
+        })?;
+        let file_len = file
+            .metadata()
+            .map_err(|_| TimelapseGapReason::Corrupt)?
+            .len();
+        Ok(Self::Local { file, file_len })
     }
-    let len = usize::try_from(length).map_err(|_| TimelapseGapReason::Corrupt)?;
-    let mut buf = vec![0u8; len];
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|_| TimelapseGapReason::Corrupt)?;
-    file.read_exact(&mut buf)
-        .map_err(|_| TimelapseGapReason::Corrupt)?;
-    Ok(buf)
+
+    fn read_range(
+        &self,
+        offset: u64,
+        length: u64,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, TimelapseGapReason> {
+        if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Err(TimelapseGapReason::Corrupt);
+        }
+        match self {
+            Self::Archived(archived) => {
+                let cancelled = || cancel.load(Ordering::Acquire);
+                let work = archive::target::Work {
+                    deadline,
+                    cancelled: &cancelled,
+                };
+                archive::read_range(archived, offset, length, &work)
+                    .map_err(|_| TimelapseGapReason::Retained)
+            }
+            Self::Local { file, file_len } => {
+                let end = offset
+                    .checked_add(length)
+                    .ok_or(TimelapseGapReason::Corrupt)?;
+                if end > *file_len {
+                    return Err(TimelapseGapReason::Corrupt);
+                }
+                let len = usize::try_from(length).map_err(|_| TimelapseGapReason::Corrupt)?;
+                let mut buf = vec![0u8; len];
+                read_exact_at(file, offset, &mut buf).map_err(|_| TimelapseGapReason::Corrupt)?;
+                Ok(buf)
+            }
+        }
+    }
+}
+
+fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        file.read_exact_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let mut read = 0usize;
+        while read < buf.len() {
+            let n = file.seek_read(&mut buf[read..], offset + read as u64)?;
+            if n == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+            }
+            read += n;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn index_fragment_metadata(
@@ -151,22 +185,26 @@ pub(super) fn index_fragment_metadata(
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> Result<IndexedFragment, TimelapseGapReason> {
+    let reader = FragmentReader::open(source)?;
+    index_fragment_metadata_with(&reader, source, deadline, cancel)
+}
+
+fn index_fragment_metadata_with(
+    reader: &FragmentReader<'_>,
+    source: &CatalogMediaFragment,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<IndexedFragment, TimelapseGapReason> {
     if source.init_len == 0 || source.init_len > MAX_INIT_BYTES || source.byte_len < 16 {
         return Err(TimelapseGapReason::Corrupt);
     }
-    let init_bytes = read_fragment_range(
-        source,
-        source.init_offset,
-        source.init_len,
-        deadline,
-        cancel,
-    )?;
+    let init_bytes = reader.read_range(source.init_offset, source.init_len, deadline, cancel)?;
     let mut metadata = init_bytes.clone();
     let init_len = metadata.len();
     let mut position = 0_u64;
     for box_index in 0..MAX_FRAGMENT_PREFIX_BOXES {
         let (kind, size, header_len, offset) =
-            read_prefix_box_header(source, position, &mut metadata, deadline, cancel)?;
+            read_prefix_box_header(reader, source, position, &mut metadata, deadline, cancel)?;
         let end = position
             .checked_add(size)
             .ok_or(TimelapseGapReason::Corrupt)?;
@@ -189,8 +227,7 @@ pub(super) fn index_fragment_metadata(
             let body_offset = offset
                 .checked_add(header_len)
                 .ok_or(TimelapseGapReason::Corrupt)?;
-            let body =
-                read_fragment_range(source, body_offset, size - header_len, deadline, cancel)?;
+            let body = reader.read_range(body_offset, size - header_len, deadline, cancel)?;
             metadata.extend_from_slice(&body);
         }
         position = end;
@@ -199,6 +236,7 @@ pub(super) fn index_fragment_metadata(
 }
 
 fn read_prefix_box_header(
+    reader: &FragmentReader<'_>,
     source: &CatalogMediaFragment,
     position: u64,
     metadata: &mut Vec<u8>,
@@ -212,7 +250,7 @@ fn read_prefix_box_header(
     if source.byte_len.saturating_sub(position) < 8 {
         return Err(TimelapseGapReason::Corrupt);
     }
-    let header = read_fragment_range(source, offset, 8, deadline, cancel)?;
+    let header = reader.read_range(offset, 8, deadline, cancel)?;
     let kind: [u8; 4] = header[4..8]
         .try_into()
         .map_err(|_| TimelapseGapReason::Corrupt)?;
@@ -220,7 +258,7 @@ fn read_prefix_box_header(
     metadata.extend_from_slice(&header);
     if raw_size == 1 {
         let ext_offset = offset.checked_add(8).ok_or(TimelapseGapReason::Corrupt)?;
-        let ext = read_fragment_range(source, ext_offset, 8, deadline, cancel)?;
+        let ext = reader.read_range(ext_offset, 8, deadline, cancel)?;
         let length = u64::from_be_bytes(
             ext.as_slice()
                 .try_into()
@@ -325,7 +363,9 @@ pub fn read_sample_decode_window(
     let _lease = catalog
         .lease_media_fragments(std::slice::from_ref(&sample.fragment))
         .context("recording fragment is no longer readable")?;
-    let indexed = index_fragment_metadata(&sample.fragment, deadline, cancel)
+    let reader = FragmentReader::open(&sample.fragment)
+        .map_err(|reason| anyhow::anyhow!("timelapse fragment unavailable: {reason:?}"))?;
+    let indexed = index_fragment_metadata_with(&reader, &sample.fragment, deadline, cancel)
         .map_err(|reason| anyhow::anyhow!("timelapse fragment unavailable: {reason:?}"))?;
     ensure!(
         indexed.fragment.fingerprint == sample.fragment_fingerprint,
@@ -346,7 +386,7 @@ pub fn read_sample_decode_window(
     let target_local = slice.len() - 1;
     let target_presentation_rank = ranks[target_local];
     let (samples, total_bytes) =
-        read_decode_window_payloads(&sample.fragment, slice, &ranks, deadline, cancel)?;
+        read_decode_window_payloads(&reader, &sample.fragment, slice, &ranks, deadline, cancel)?;
     Ok(SampleDecodeWindow {
         decoder: indexed.fragment.decoder,
         init_bytes: indexed.init_bytes,
@@ -368,6 +408,7 @@ fn presentation_ranks(slice: &[Picture]) -> anyhow::Result<Vec<u32>> {
 }
 
 fn read_decode_window_payloads(
+    reader: &FragmentReader<'_>,
     fragment: &CatalogMediaFragment,
     slice: &[Picture],
     ranks: &[u32],
@@ -392,11 +433,11 @@ fn read_decode_window_payloads(
             .byte_offset
             .checked_add(pic.offset)
             .context("sample offset overflow")?;
-        let payload =
-            read_fragment_range(fragment, file_offset, u64::from(pic.size), deadline, cancel)
-                .map_err(|reason| {
-                    anyhow::anyhow!("timelapse sample payload unavailable: {reason:?}")
-                })?;
+        let payload = reader
+            .read_range(file_offset, u64::from(pic.size), deadline, cancel)
+            .map_err(|reason| {
+                anyhow::anyhow!("timelapse sample payload unavailable: {reason:?}")
+            })?;
         out.push(DecodeWindowSample {
             decode_index: u32::try_from(local_idx).context("decode index overflow")?,
             presentation_rank: ranks[local_idx],
