@@ -1120,6 +1120,12 @@ fn dispatch_onboarding_or_write_tool(
         "cancel_maintenance_job" => {
             super::mcp_maintenance::tool_cancel_maintenance_job(ctx, args).map(|r| (r, false))
         }
+        "preview_event_deletion" => {
+            super::mcp_maintenance::tool_preview_event_deletion(ctx, args).map(|r| (r, false))
+        }
+        "confirm_event_deletion" => {
+            super::mcp_maintenance::tool_confirm_event_deletion(ctx, args).map(|r| (r, false))
+        }
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
         "disable_mcp_access" => tool_disable_mcp_access(ctx, args).map(|r| (r, false)),
@@ -4848,7 +4854,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 59);
+        assert_eq!(tools.len(), 61);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4900,6 +4906,8 @@ display_name = "Front Door"
             "get_maintenance_job",
             "list_maintenance_jobs",
             "cancel_maintenance_job",
+            "preview_event_deletion",
+            "confirm_event_deletion",
             "set_runtime_profile",
             "set_logging_filter",
             "disable_mcp_access",

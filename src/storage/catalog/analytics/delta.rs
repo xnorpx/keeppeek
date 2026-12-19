@@ -70,7 +70,7 @@ pub(in crate::storage::catalog) async fn sync_event_by_id(
 }
 
 /// Deletes one canonical event and updates active rollups and retention deletion evidence.
-pub(super) async fn delete_canonical_event(
+pub(in crate::storage::catalog) async fn delete_canonical_event(
     connection: &turso::Connection,
     event_id: &str,
     reason: &str,

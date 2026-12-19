@@ -35,6 +35,7 @@ pub(crate) mod analytics;
 pub(crate) mod archive;
 pub mod archive_playback;
 pub(crate) mod authority;
+pub mod event_deletion;
 mod event_write;
 pub mod locations;
 pub mod maintenance;
@@ -687,6 +688,15 @@ enum Command {
         reply: SyncSender<anyhow::Result<u64>>,
     },
     Analytics(analytics::WriteCommand),
+    PreviewEventDeletion {
+        actor_id: String,
+        filter: event_deletion::EventDeletionFilter,
+        reply: SyncSender<anyhow::Result<event_deletion::EventDeletionPreview>>,
+    },
+    ConfirmEventDeletion {
+        request: event_deletion::EventDeletionConfirmRequest,
+        reply: SyncSender<anyhow::Result<event_deletion::EventDeletionConfirmResult>>,
+    },
     #[cfg(test)]
     Snapshot {
         destination: PathBuf,
@@ -2054,6 +2064,39 @@ impl RecordingCatalogHandle {
             .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
     }
 
+    /// Snapshots up to 1,000 eligible events into a durable plan for permanent deletion.
+    pub fn preview_event_deletion(
+        &self,
+        actor_id: &str,
+        filter: event_deletion::EventDeletionFilter,
+    ) -> anyhow::Result<event_deletion::EventDeletionPreview> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::PreviewEventDeletion {
+                actor_id: actor_id.to_owned(),
+                filter,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    /// Executes a previously previewed event deletion plan in bounded transactions.
+    pub fn confirm_event_deletion(
+        &self,
+        request: event_deletion::EventDeletionConfirmRequest,
+    ) -> anyhow::Result<event_deletion::EventDeletionConfirmResult> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::ConfirmEventDeletion { request, reply })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
     pub(crate) fn search_event_metadata(
         &self,
         query: EventMetadataQuery,
@@ -2855,6 +2898,30 @@ fn run_catalog(
                 if pollster::block_on(analytics::execute_write(&connection, command)) {
                     read_cache.invalidate_event_stats();
                 }
+            }
+            Command::PreviewEventDeletion {
+                actor_id,
+                filter,
+                reply,
+            } => {
+                let outcome = pollster::block_on(event_write::preview_event_deletion(
+                    &connection,
+                    &actor_id,
+                    intent_epoch.id(),
+                    filter,
+                ));
+                let _ = reply.send(outcome);
+            }
+            Command::ConfirmEventDeletion { request, reply } => {
+                let outcome = pollster::block_on(event_write::confirm_event_deletion(
+                    &connection,
+                    intent_epoch.id(),
+                    request,
+                ));
+                if outcome.is_ok() {
+                    read_cache.invalidate_event_stats();
+                }
+                let _ = reply.send(outcome);
             }
             #[cfg(test)]
             Command::Snapshot {
@@ -4362,6 +4429,7 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
 pub(super) async fn initialize_schema(connection: &turso::Connection) -> anyhow::Result<()> {
     initialize_core_schema(connection).await?;
     migrate_embedding_provenance(connection).await?;
+    event_write::initialize_event_deletion_plans(connection).await?;
     Ok(())
 }
 
@@ -4611,6 +4679,7 @@ async fn initialize_operational_schema(connection: &turso::Connection) -> anyhow
     locations::initialize(connection).await?;
     retention::initialize(connection).await?;
     retention_bookmarks::initialize(connection).await?;
+    event_write::initialize_event_deletion_plans(connection).await?;
     Ok(())
 }
 
