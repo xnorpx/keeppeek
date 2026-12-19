@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-234195ca.js";
+            window.path_to_searchindex_js = "searchindex-d8aa92ff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -3124,6 +3124,31 @@ max_debug_storage_bytes = 536870912
 <h2 id="connect-an-mcp-client"><a class="header" href="#connect-an-mcp-client">Connect an MCP client</a></h2>
 <p>Create a dedicated named credential in <strong>Settings → Access</strong> for each MCP client so audit logs track it separately. Separate credentials also let you rotate or revoke each client independently. Use <strong>User</strong> for camera-scoped read-only monitoring, or <strong>Administrator</strong> for diagnostics, onboarding, hardware tuning, and configuration management. See <a href="#authentication-and-access-control">Authentication and access control</a>.</p>
 <p>Ready-to-adapt client templates (<code>examples/integrations/mcp/claude_desktop_config.json</code>, <code>examples/integrations/mcp/cursor-mcp.json</code>, and <code>examples/integrations/mcp/README.md</code>) live in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<h3 id="install-the-multi-client-agent-plugin"><a class="header" href="#install-the-multi-client-agent-plugin">Install the multi-client agent plugin</a></h3>
+<p>Install the MIT-licensed plugin bundle from <a href="https://github.com/xnorpx/keeppeek-agent-plugin"><code>xnorpx/keeppeek-agent-plugin</code></a>. KeepPeek distributes this bundle directly from GitHub without third-party store submissions. It bundles the local <code>keeppeek mcp</code> stdio bridge with both canonical KeepPeek skills (<code>keeppeek-mcp</code> and <code>keeppeek-camera-debug</code>).</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Client</th><th>Direct install from GitHub</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Antigravity</strong></td><td><code>agy plugin install https://github.com/xnorpx/keeppeek-agent-plugin</code> (or clone into <code>~/.gemini/config/plugins/keeppeek</code> or <code>%USERPROFILE%\.gemini\config\plugins\keeppeek</code>)</td></tr>
+<tr><td><strong>Claude Code</strong></td><td><code>/plugin marketplace add xnorpx/keeppeek-agent-plugin</code>, then <code>/plugin install keeppeek@keeppeek</code></td></tr>
+<tr><td><strong>OpenAI Codex</strong></td><td><code>codex plugin marketplace add https://github.com/xnorpx/keeppeek-agent-plugin</code>, then install <code>keeppeek</code></td></tr>
+<tr><td><strong>Cursor</strong></td><td>Add <code>xnorpx/keeppeek-agent-plugin</code> in Cursor plugin marketplace settings, or clone it locally</td></tr>
+<tr><td><strong>VS Code / Copilot CLI</strong></td><td><code>copilot plugin marketplace add xnorpx/keeppeek-agent-plugin</code>, then <code>copilot plugin install keeppeek@keeppeek</code></td></tr>
+<tr><td><strong>Gemini CLI</strong></td><td><code>gemini extensions install https://github.com/xnorpx/keeppeek-agent-plugin</code></td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="skill-source-of-truth-and-daily-sync"><a class="header" href="#skill-source-of-truth-and-daily-sync">Skill source of truth and daily sync</a></h4>
+<p>Skill authoring stays in <code>xnorpx/keeppeek</code>, while client packaging lives in <code>xnorpx/keeppeek-agent-plugin</code>:</p>
+<ol>
+<li><strong>Author skills only in <code>xnorpx/keeppeek</code>:</strong> Both canonical skills live in <code>.agents/skills/keeppeek-mcp/</code> and <code>.agents/skills/keeppeek-camera-debug/</code> under the MIT License (<code>LICENSE</code> in each directory plus <code>license: MIT</code> frontmatter). Never edit <code>skills/</code> directly in the plugin repository.</li>
+<li><strong>Automated daily sync (<code>06:17 UTC</code>):</strong> The <code>sync-skills.yml</code> workflow in <code>xnorpx/keeppeek-agent-plugin</code> pulls only those two MIT directories from <code>xnorpx/keeppeek</code> (<code>main</code>) once per day. Its sync script rejects missing MIT licenses, symlinks, and oversized files before replacing <code>skills/</code> atomically.</li>
+<li><strong>Pre-push validation:</strong> The sync workflow runs <code>scripts/validate_plugin.py</code> and <code>tests/test_scripts.py</code> (validating all client manifests, MCP configs, SVG bounds, synced MIT skills, and secrets) before committing. It pushes to <code>main</code> only when synced skill files change.</li>
+<li><strong>On-demand sync and manifest updates:</strong> Run <code>gh workflow run sync-skills.yml --repo xnorpx/keeppeek-agent-plugin</code> to pull a merged skill update immediately. Update client manifests, MCP configs, or branding assets directly in <code>xnorpx/keeppeek-agent-plugin</code>.</li>
+</ol>
 <h3 id="local-stdio-bridge"><a class="header" href="#local-stdio-bridge">Local <code>stdio</code> bridge</a></h3>
 <p>Most desktop AI assistants run MCP servers over <code>stdio</code>. KeepPeek ships a built-in <code>stdio</code> JSON-RPC bridge over <code>POST /mcp</code> (requires <code>[mcp].enabled = true</code>):</p>
 <pre><code class="language-sh">keeppeek mcp [--server &lt;URL&gt;] [--config &lt;PATH&gt;] [--credential-file &lt;PATH&gt;] [--read-only]
