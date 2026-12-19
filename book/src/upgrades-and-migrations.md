@@ -142,6 +142,14 @@ When a current `config.toml` section does not exist, startup imports supported l
 
 KeepPeek has **no general-purpose downgrade command**. Older binaries reject `identity_schema = 1` fail-closed and may fail to open a migrated catalog. Keep pre-upgrade config, catalog, and media together whenever you may need rollback. See [Configuration reference](./configuration-reference.md) and [What survives a restart](./backup-and-restore.md#what-survives-a-restart).
 
+## Copy `config.toml` and `secrets.toml` to a replacement host
+
+When copying `config.toml` and `secrets.toml` manually to a replacement host with different drives, adjust storage settings before startup:
+
+- **Delete old host storage bindings:** Delete `[storage.metadata]`, `[storage.named_volumes]` (`[[storage.named_volumes.volumes]]` and `[[storage.named_volumes.placement]]`), and old `medium_term_path` and `long_term_path` entries. Startup then bootstraps a fresh local metadata binding instead of failing with service exit code `1`.
+- **Write UTF-8 without a BOM on Windows:** PowerShell 5.1 `Set-Content -Encoding utf8` and `Out-File -Encoding utf8` add a UTF-8 BOM that fails TOML parsing. Write UTF-8 without a BOM (for example with `[System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))`).
+- **Size `long_term_max_gb` for the target disk:** Check `long_term_max_gb` under `[storage]` and lower it when the replacement host has a smaller disk.
+
 ## Move storage deliberately
 
 Use **Settings → Storage & retention → Named storage volumes** to relocate media or metadata without manual SQL edits.
