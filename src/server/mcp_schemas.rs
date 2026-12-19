@@ -49,8 +49,20 @@ fn user_tool_definitions() -> Vec<ToolDefinition> {
         ),
         tool_def(
             "search_events",
-            "Search stored timeline events across permitted cameras with bounded result limits.",
+            "Search stored timeline events with structured object, zone, confidence, workflow, and HMAC-sealed pagination filters.",
             search_events_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_activity_summary",
+            "Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons across permitted cameras.",
+            activity_summary_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "list_saved_searches",
+            "List saved event searches owned by the authenticated caller.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             ToolAnnotations::read_only(),
         ),
         tool_def(
@@ -123,17 +135,76 @@ fn search_events_schema() -> Value {
         "type": "object",
         "properties": {
             "camera_id": { "type": "string" },
-            "camera_ids": { "type": "array", "items": { "type": "string" } },
+            "camera_ids": { "type": "array", "maxItems": 127, "items": { "type": "string" } },
             "source_id": { "type": "string" },
-            "source_ids": { "type": "array", "items": { "type": "string" } },
-            "event_types": { "type": "array", "items": { "type": "string" } },
-            "query": { "type": "string" },
-            "text": { "type": "string" },
+            "source_ids": { "type": "array", "maxItems": 127, "items": { "type": "string" } },
+            "event_ids": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "event_types": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "object_classes": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+            "origins": { "type": "array", "maxItems": 4, "items": { "type": "string", "enum": ["camera", "keeppeek"] } },
+            "zones": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "include_missing_zone": { "type": "boolean" },
+            "min_confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+            "confidence_bands": { "type": "array", "maxItems": 4, "items": { "type": "string", "enum": ["unknown", "low", "medium", "high"] } },
+            "image_filter": { "type": "string", "enum": ["any", "with_image", "without_image"] },
+            "workflow": workflow_filter_schema(),
+            "query": { "type": "string", "maxLength": 256 },
+            "text": { "type": "string", "maxLength": 256 },
+            "search_field": { "type": "string", "enum": ["all", "event_type", "object_class", "face_name", "text"] },
             "stream_id": { "type": "string", "enum": ["main", "sub"] },
             "start_ms": { "type": "integer" },
             "end_ms": { "type": "integer" },
             "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
-            "page_token": { "type": "string" }
+            "page_token": { "type": "string", "maxLength": 4096 },
+            "include_workflow_counts": { "type": "boolean" },
+            "include_payload": { "type": "boolean", "description": "Include raw event payload JSON when limit <= 10." }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn workflow_filter_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "review": { "type": "string", "enum": ["any", "unreviewed", "reviewed", "dismissed"] },
+            "bookmarked": { "type": "boolean" },
+            "bookmarked_by_me": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn activity_summary_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "start_ms": { "type": "integer" },
+            "end_ms": { "type": "integer" },
+            "granularity": { "type": "string", "enum": ["hour", "day", "week", "month", "hour_of_day", "weekday_weekend"] },
+            "timezone": { "type": "string", "maxLength": 128 },
+            "week_start": { "type": "string", "enum": ["monday", "sunday"] },
+            "camera_id": { "type": "string" },
+            "camera_ids": { "type": "array", "maxItems": 127, "items": { "type": "string" } },
+            "group_ids": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "event_types": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "origins": { "type": "array", "maxItems": 4, "items": { "type": "string", "enum": ["camera", "keeppeek"] } },
+            "zones": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "include_missing_zone": { "type": "boolean" },
+            "confidence_bands": { "type": "array", "maxItems": 4, "items": { "type": "string", "enum": ["unknown", "low", "medium", "high"] } },
+            "image_filter": { "type": "string", "enum": ["any", "with_image", "without_image"] },
+            "workflow": workflow_filter_schema(),
+            "group_by": {
+                "type": "array",
+                "maxItems": 4,
+                "items": { "type": "string", "enum": ["camera", "group", "event_type", "origin", "zone", "confidence_band", "image", "workflow"] }
+            },
+            "comparison": { "type": "string", "enum": ["none", "previous_duration", "previous_calendar"] },
+            "dense_buckets": { "type": "boolean" },
+            "include_heatmap": { "type": "boolean" },
+            "max_buckets": { "type": "integer", "minimum": 1, "maximum": 366 },
+            "max_series": { "type": "integer", "minimum": 1, "maximum": 64 },
+            "top_limit": { "type": "integer", "minimum": 1, "maximum": 32 }
         },
         "additionalProperties": false
     })
@@ -153,7 +224,8 @@ fn recording_coverage_schema() -> Value {
             "stream": { "type": "string", "enum": ["main", "sub"] },
             "state": { "type": "string" },
             "group": { "type": "string" },
-            "search": { "type": "string" }
+            "search": { "type": "string" },
+            "page_token": { "type": "string", "maxLength": 4096 }
         },
         "additionalProperties": false
     })
@@ -915,6 +987,26 @@ fn admin_management_write_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             ToolAnnotations::write(false, true),
+        ),
+        tool_def(
+            "manage_saved_searches",
+            "Create, update, or delete an owner-scoped saved event search. Requires Administrator role, [mcp].allow_data_management = true, and no X-KeepPeek-MCP-Read-Only header.",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["save", "delete"] },
+                    "search_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "expected_revision": { "type": "integer", "minimum": 0 },
+                    "expression": {
+                        "type": "object",
+                        "description": "Version-1 saved search boolean expression document ({ op: 'and'|'or'|'not'|'predicate', ... })."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(false, false),
         ),
         tool_def(
             "disable_mcp_access",

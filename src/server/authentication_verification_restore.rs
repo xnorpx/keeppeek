@@ -463,6 +463,86 @@ fn parse_id(value: &str) -> Result<Uuid, ControlCommandError> {
     Uuid::parse_str(value).map_err(|_| rejected("restore verification ID is invalid"))
 }
 
+fn validate_bearer_mcp_restore(
+    before: &config::mcp::McpConfig,
+    after: &config::mcp::McpConfig,
+) -> anyhow::Result<()> {
+    if !before.enabled && after.enabled {
+        return Err(crate::backup::ServiceError::forbidden(
+            "Bearer credentials cannot enable MCP access via configuration restore; a human Administrator browser session or local config edit is required",
+        )
+        .into());
+    }
+    if (!before.long_enabled_warning_silenced && after.long_enabled_warning_silenced)
+        || scope_silence_raised(
+            before.camera_debugging_warning_silenced_ids.as_deref(),
+            after.camera_debugging_warning_silenced_ids.as_deref(),
+        )
+        || scope_silence_raised(
+            before.data_management_warning_silenced_ids.as_deref(),
+            after.data_management_warning_silenced_ids.as_deref(),
+        )
+        || scope_silence_raised(
+            before
+                .destructive_data_writes_warning_silenced_ids
+                .as_deref(),
+            after
+                .destructive_data_writes_warning_silenced_ids
+                .as_deref(),
+        )
+    {
+        return Err(crate::backup::ServiceError::forbidden(
+            "Bearer credentials cannot silence MCP warnings via configuration restore",
+        )
+        .into());
+    }
+    if before.enabled
+        && after.enabled
+        && match (before.enabled_at_unix_secs, after.enabled_at_unix_secs) {
+            (Some(before_ts), Some(after_ts)) => after_ts > before_ts,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    {
+        return Err(crate::backup::ServiceError::forbidden(
+            "Bearer credentials cannot reset the MCP enabled timestamp via configuration restore",
+        )
+        .into());
+    }
+    let capability_escalated = (!before.allow_writes && after.allow_writes)
+        || (!before.allow_camera_device_writes && after.allow_camera_device_writes)
+        || (!before.allow_snapshots && after.allow_snapshots)
+        || (!before.allow_camera_debugging && after.allow_camera_debugging)
+        || (!before.allow_data_management && after.allow_data_management)
+        || (!before.allow_destructive_data_writes && after.allow_destructive_data_writes)
+        || (after.allow_camera_debugging
+            && config::mcp::McpConfig::camera_scope_expanded(
+                &before.debug_camera_ids,
+                &after.debug_camera_ids,
+            ))
+        || ((after.allow_data_management || after.allow_destructive_data_writes)
+            && config::mcp::McpConfig::camera_scope_expanded(
+                &before.data_camera_ids,
+                &after.data_camera_ids,
+            ))
+        || after.max_timeline_sample_frames > before.max_timeline_sample_frames;
+    if capability_escalated {
+        return Err(crate::backup::ServiceError::forbidden(
+            "Bearer credentials cannot escalate [mcp] permissions or camera scopes via configuration restore",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn scope_silence_raised(before: Option<&[String]>, after: Option<&[String]>) -> bool {
+    match (before, after) {
+        (None, Some(_)) => true,
+        (Some(prev), Some(next)) => config::mcp::McpConfig::camera_scope_expanded(prev, next),
+        (_, None) => false,
+    }
+}
+
 pub(in crate::server) fn authorize_upload(
     state: &ServerState,
     principal: &ApiPrincipal,
@@ -471,45 +551,7 @@ pub(in crate::server) fn authorize_upload(
     let before = config::load_config(context.config_path())?;
     if principal.credential_binding().is_some() {
         let after = &context.candidate.configuration;
-        let after_mcp = &after.mcp;
-        if !before.mcp.enabled && after_mcp.enabled {
-            return Err(crate::backup::ServiceError::forbidden(
-                "Bearer credentials cannot enable MCP access via configuration restore; a human Administrator browser session or local config edit is required",
-            )
-            .into());
-        }
-        if !before.mcp.long_enabled_warning_silenced && after_mcp.long_enabled_warning_silenced {
-            return Err(crate::backup::ServiceError::forbidden(
-                "Bearer credentials cannot silence the MCP long-enabled warning via configuration restore",
-            )
-            .into());
-        }
-        if before.mcp.enabled
-            && after_mcp.enabled
-            && match (
-                before.mcp.enabled_at_unix_secs,
-                after_mcp.enabled_at_unix_secs,
-            ) {
-                (Some(before_ts), Some(after_ts)) => after_ts > before_ts,
-                (Some(_), None) => true,
-                (None, _) => false,
-            }
-        {
-            return Err(crate::backup::ServiceError::forbidden(
-                "Bearer credentials cannot reset the MCP enabled timestamp via configuration restore",
-            )
-            .into());
-        }
-        if (!before.mcp.allow_writes && after_mcp.allow_writes)
-            || (!before.mcp.allow_camera_device_writes && after_mcp.allow_camera_device_writes)
-            || (!before.mcp.allow_snapshots && after_mcp.allow_snapshots)
-            || (!before.mcp.allow_camera_debugging && after_mcp.allow_camera_debugging)
-        {
-            return Err(crate::backup::ServiceError::forbidden(
-                "Bearer credentials cannot escalate [mcp] write or snapshot permissions via configuration restore",
-            )
-            .into());
-        }
+        validate_bearer_mcp_restore(&before.mcp, &after.mcp)?;
         if before.access != after.access
             || before.external_auth != after.external_auth
             || crate::access::identities::Directory::from_root(&before.source)?

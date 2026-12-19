@@ -5836,13 +5836,14 @@ message TimelapseSampleEnd {
 }
 
 // Administrator-only MCP access lifecycle controls. Clients must require keeppeek.mcp-access.v1.
-// Enabling MCP or silencing the 7-day warning requires a human Administrator browser session
-// (local trust or browser session cookie); Bearer credentials are rejected with 403.
+// Enabling MCP, raising data-access flags, or silencing warnings requires a human Administrator
+// browser session (local trust or browser session cookie); Bearer credentials are rejected with 403.
 message McpAccessCommand {
   oneof action {
     GetMcpAccess get = 1;
     SetMcpAccess set_enabled = 2;
     SilenceMcpLongEnabledWarning silence_long_enabled_warning = 3;
+    SetMcpDataAccess set_data_access = 4;
   }
 }
 
@@ -5853,6 +5854,14 @@ message SetMcpAccess {
   bool enabled = 2;
   // Must be true when enabled = true to confirm interactive human consent.
   bool confirm = 3;
+}
+
+message SetMcpDataAccess {
+  string expected_configuration_revision = 1;
+  bool allow_data_management = 2;
+  bool allow_destructive_data_writes = 3;
+  // Must be true when raising either flag from false to true to confirm interactive human consent.
+  bool confirm = 4;
 }
 
 message SilenceMcpLongEnabledWarning {
@@ -5870,11 +5879,16 @@ message McpAccessState {
   bool allow_writes = 8;
   bool allow_camera_device_writes = 9;
   bool allow_snapshots = 10;
-  // True when the current caller session is authorized to enable MCP and silence warnings
-  // (false for Bearer-authenticated sessions).
+  // True when the current caller session is authorized to enable MCP, raise data-access flags,
+  // and silence warnings (false for Bearer-authenticated sessions).
   bool human_control_allowed = 11;
   bool allow_camera_debugging = 12;
   repeated string debug_camera_ids = 13;
+  bool allow_data_management = 14;
+  bool allow_destructive_data_writes = 15;
+  repeated string data_camera_ids = 16;
+  uint32 max_timeline_sample_frames = 17;
+  bool data_access_warning_active = 18;
 }
 
 message McpAccessResult {

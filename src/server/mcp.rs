@@ -59,6 +59,8 @@ const MCP_PTZ_SESSION_ID: SessionId = SessionId::from_u64(u64::MAX);
 const MCP_PTZ_DURATION_MIN_MS: u64 = 100;
 const MCP_PTZ_DURATION_DEFAULT_MS: u64 = 500;
 const MCP_PTZ_DURATION_MAX_MS: u64 = 5_000;
+/// Deterministic local workspace UUID used when trusted-local MCP calls event workflows or saved searches.
+pub(super) const MCP_LOCAL_WORKSPACE_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 #[derive(Clone, Default)]
 struct CachedSecrets {
@@ -95,7 +97,11 @@ impl Runtime {
     }
 
     pub(super) fn emit_startup_warning(&self) {
-        if let Some(warning) = crate::health::mcp_camera_debugging_warning(&self.config()) {
+        let config = self.config();
+        if let Some(warning) = crate::health::mcp_camera_debugging_warning(&config) {
+            tracing::warn!(target: "keeppeek::mcp", scope = "mcp", "{warning}");
+        }
+        if let Some(warning) = crate::health::mcp_data_access_warning(&config) {
             tracing::warn!(target: "keeppeek::mcp", scope = "mcp", "{warning}");
         }
     }
@@ -286,6 +292,64 @@ impl McpContext<'_> {
         Ok(())
     }
 
+    pub(super) const fn local_workspace_id(&self) -> &'static str {
+        if self.identity.principal.is_local() {
+            MCP_LOCAL_WORKSPACE_ID
+        } else {
+            ""
+        }
+    }
+
+    pub(super) fn require_data_management(&self, camera_ids: &[String]) -> Result<(), ToolError> {
+        self.require_admin()?;
+        let config = self.state.mcp.config();
+        if !config.allow_data_management {
+            return Err(ToolError::forbidden(
+                "MCP data management tools are disabled by server configuration ([mcp].allow_data_management = false)",
+            ));
+        }
+        if self.read_only_header {
+            return Err(ToolError::forbidden(
+                "MCP data management tools are blocked because X-KeepPeek-MCP-Read-Only is active",
+            ));
+        }
+        for camera_id in camera_ids {
+            if !config.allows_data_camera(camera_id) {
+                return Err(ToolError::forbidden(
+                    "camera is outside [mcp].data_camera_ids scope",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn require_destructive_data_writes(
+        &self,
+        camera_ids: &[String],
+    ) -> Result<(), ToolError> {
+        self.require_admin()?;
+        let config = self.state.mcp.config();
+        if !config.allow_destructive_data_writes {
+            return Err(ToolError::forbidden(
+                "MCP destructive data write tools are disabled by server configuration ([mcp].allow_destructive_data_writes = false)",
+            ));
+        }
+        if self.read_only_header {
+            return Err(ToolError::forbidden(
+                "MCP destructive data write tools are blocked because X-KeepPeek-MCP-Read-Only is active",
+            ));
+        }
+        for camera_id in camera_ids {
+            if !config.allows_data_camera(camera_id) {
+                return Err(ToolError::forbidden(
+                    "camera is outside [mcp].data_camera_ids scope",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_deadline(&self) -> Result<(), ToolError> {
         if Instant::now() > self.deadline {
             return Err(ToolError::timeout(
@@ -309,8 +373,9 @@ impl McpContext<'_> {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct ToolError {
-    code: i64,
+    pub(super) code: i64,
     message: String,
     data: Option<Value>,
 }
@@ -353,7 +418,7 @@ impl ToolError {
         self
     }
 
-    fn from_control(error: ControlCommandError) -> Self {
+    pub(super) fn from_control(error: ControlCommandError) -> Self {
         let code = match error._http_status {
             400 | 422 => ERROR_INVALID_PARAMS,
             401 | 403 => ERROR_FORBIDDEN,
@@ -882,10 +947,16 @@ fn dispatch_tool(
         "search_events" => dispatch_diagnostic(
             ctx,
             "mcp_search_events",
-            mcp_diagnostics::search_events,
+            super::mcp_events::search_events,
             &args,
         )
         .map(|r| (r, false)),
+        "get_activity_summary" => {
+            super::mcp_events::tool_get_activity_summary(ctx, args).map(|r| (r, false))
+        }
+        "list_saved_searches" => {
+            super::mcp_events::tool_list_saved_searches(ctx, args).map(|r| (r, false))
+        }
         "get_recording_coverage" => {
             let bounded_args = with_coverage_mcp_defaults(args);
             dispatch_diagnostic(
@@ -984,6 +1055,9 @@ fn dispatch_onboarding_or_write_tool(
         "manage_camera" => tool_manage_camera(ctx, args).map(|r| (r, false)),
         "restart_camera_ingress" => tool_restart_camera_ingress(ctx, args).map(|r| (r, false)),
         "manage_homekit" => super::mcp_homekit::tool_manage_homekit(ctx, args).map(|r| (r, false)),
+        "manage_saved_searches" => {
+            super::mcp_events::tool_manage_saved_searches(ctx, args).map(|r| (r, false))
+        }
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
         "disable_mcp_access" => tool_disable_mcp_access(ctx, args).map(|r| (r, false)),
@@ -4154,6 +4228,8 @@ display_name = "Front Door"
             vec![
                 "get_server_health",
                 "search_events",
+                "get_activity_summary",
+                "list_saved_searches",
                 "get_recording_coverage",
                 "get_camera_snapshot",
                 "list_operational_events",
@@ -4686,7 +4762,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 41);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4694,6 +4770,8 @@ display_name = "Front Door"
         for expected in [
             "get_server_health",
             "search_events",
+            "get_activity_summary",
+            "list_saved_searches",
             "get_recording_coverage",
             "get_camera_snapshot",
             "list_operational_events",
@@ -4727,6 +4805,7 @@ display_name = "Front Door"
             "manage_camera",
             "restart_camera_ingress",
             "manage_homekit",
+            "manage_saved_searches",
             "set_runtime_profile",
             "set_logging_filter",
             "disable_mcp_access",

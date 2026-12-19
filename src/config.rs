@@ -1920,9 +1920,20 @@ fn load_from_path(path: PathBuf) -> anyhow::Result<(Config, PathBuf)> {
                 "MCP server access has been enabled for at least 7 days; disable it when no longer needed or silence this warning in Settings -> Integrations"
             );
         }
-    } else if cfg.mcp.enabled_at_unix_secs.is_some() || cfg.mcp.long_enabled_warning_silenced {
+    } else if cfg.mcp.enabled_at_unix_secs.is_some()
+        || cfg.mcp.long_enabled_warning_silenced
+        || cfg.mcp.camera_debugging_warning_silenced_ids.is_some()
+        || cfg.mcp.data_management_warning_silenced_ids.is_some()
+        || cfg
+            .mcp
+            .destructive_data_writes_warning_silenced_ids
+            .is_some()
+    {
         cfg.mcp.enabled_at_unix_secs = None;
         cfg.mcp.long_enabled_warning_silenced = false;
+        cfg.mcp.camera_debugging_warning_silenced_ids = None;
+        cfg.mcp.data_management_warning_silenced_ids = None;
+        cfg.mcp.destructive_data_writes_warning_silenced_ids = None;
     }
     cfg.operational_events.validate()?;
     cfg.analytics.validate()?;
@@ -1962,6 +1973,9 @@ fn load_from_path(path: PathBuf) -> anyhow::Result<(Config, PathBuf)> {
     {
         mcp_table.remove("enabled_at_unix_secs");
         mcp_table.remove("long_enabled_warning_silenced");
+        mcp_table.remove("camera_debugging_warning_silenced_ids");
+        mcp_table.remove("data_management_warning_silenced_ids");
+        mcp_table.remove("destructive_data_writes_warning_silenced_ids");
     }
     if generated_access_key || !access_key_is_reference || access_key_arg.is_some() {
         merged.insert(
