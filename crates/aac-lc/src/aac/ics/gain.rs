@@ -12,7 +12,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::errors::{Result, unsupported_error};
-use crate::io::ReadBitsLtr;
+use crate::io::BitReaderLtr;
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -21,7 +21,7 @@ pub struct GainControl {
 }
 
 impl GainControl {
-    pub fn read<B: ReadBitsLtr>(bs: &mut B) -> Result<Option<Self>> {
+    pub fn read(bs: &mut BitReaderLtr<'_>) -> Result<Option<Self>> {
         let gain_control_data_present = bs.read_bool()?;
 
         if !gain_control_data_present {

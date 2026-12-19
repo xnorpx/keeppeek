@@ -12,13 +12,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::errors::{Result, unsupported_error};
-use crate::io::ReadBitsLtr;
+use crate::io::BitReaderLtr;
 
 #[derive(Clone, Copy)]
 pub struct LtpData {}
 
 impl LtpData {
-    pub fn read<B: ReadBitsLtr>(bs: &mut B) -> Result<Option<Self>> {
+    pub fn read(bs: &mut BitReaderLtr<'_>) -> Result<Option<Self>> {
         let predictor_data_present = bs.read_bool()?;
 
         if !predictor_data_present {
