@@ -2,7 +2,7 @@
 
 Upgrade KeepPeek across manual platform packages and `keeppeek-supervisor`, handle startup migrations, relocate storage deliberately, and roll back safely.
 
-Upgrades require host-operator privileges and **Administrator** access. Automatic installs stay off by default (`[updates].mode = "notify"`). Standalone installs replace binaries or container images manually. Supervised installs (`keeppeek-supervisor` or `keeppeek-service.exe`) support background checks, manual **Update now**, and live A/B slot auto-updates across signed channels.
+Upgrades require host-operator privileges and **Administrator** access. Automatic installs stay off by default (`[updates].mode = "notify"`). Standalone installs replace binaries or container images manually. Supervised installs (`keeppeek-supervisor` or `keeppeek-service.exe`) support background checks, manual **Update now**, and live A/B slot auto-updates across signed channels. See [Automatic updates and security](./automatic-updates-and-security.md) for update policies, signature verification, and threat trade-offs.
 
 Always run application upgrades separately from storage moves or configuration imports. Rehearse on an isolated host while KeepPeek is pre-`1.0.0`.
 
