@@ -40,6 +40,7 @@ use crate::{
         audio::{AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame},
     },
 };
+use polling::{Event as PollEvent, Events as PollEvents, PollMode, Poller};
 use reo_proto::{
     BcUdpConfig, BcUdpConnection, BcUdpDiscovery, BcUdpDiscoveryConfig, BcUdpDiscoveryOutput,
     BcUdpOutput, LoginParams,
@@ -72,9 +73,9 @@ const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const UDP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const UDP_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const UDP_RECEIVE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
-const UDP_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const UDP_COMMAND_QUEUE_CAPACITY: usize = 64;
 const UDP_PAYLOAD_QUEUE_CAPACITY: usize = 64;
+const BAICHUAN_POLL_KEY: usize = 0;
 
 trait BaichuanTransport {
     fn receive(&mut self, deadline: Instant, buf: &mut [u8]) -> anyhow::Result<Option<usize>>;
@@ -88,17 +89,46 @@ trait BaichuanTransport {
 
 struct TcpBaichuanTransport {
     socket: TcpStream,
+    poller: Poller,
+    events: PollEvents,
     closed: bool,
+}
+
+impl Drop for TcpBaichuanTransport {
+    fn drop(&mut self) {
+        let _ = self.poller.delete(&self.socket);
+    }
 }
 
 impl TcpBaichuanTransport {
     fn connect(addr: SocketAddr) -> anyhow::Result<Self> {
         let socket = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
         socket.set_nodelay(true)?;
+        socket.set_nonblocking(true)?;
+        let poller = Poller::new()?;
+        let mode = if poller.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        };
+        // SAFETY: `Drop` deletes `socket` from `poller` before `socket` drops.
+        unsafe {
+            poller.add_with_mode(&socket, PollEvent::readable(BAICHUAN_POLL_KEY), mode)?;
+        }
         Ok(Self {
             socket,
+            poller,
+            events: PollEvents::new(),
             closed: false,
         })
+    }
+
+    fn poll_mode(&self) -> PollMode {
+        if self.poller.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        }
     }
 
     fn fail_closed(&mut self) {
@@ -112,17 +142,13 @@ impl TcpBaichuanTransport {
         written: std::io::Result<usize>,
     ) -> anyhow::Result<bool> {
         match written {
-            Ok(n) if n == len => {
-                self.socket.set_nonblocking(false)?;
-                Ok(true)
-            }
+            Ok(n) if n == len => Ok(true),
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                 ) =>
             {
-                self.socket.set_nonblocking(false)?;
                 Ok(false)
             }
             // Close before returning so callers cannot send another command behind a partial packet.
@@ -141,36 +167,96 @@ impl TcpBaichuanTransport {
 impl BaichuanTransport for TcpBaichuanTransport {
     fn receive(&mut self, deadline: Instant, buf: &mut [u8]) -> anyhow::Result<Option<usize>> {
         anyhow::ensure!(!self.closed, "TCP transport closed");
-        let timeout = deadline
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(250))
-            .max(Duration::from_millis(1));
-        self.socket.set_read_timeout(Some(timeout))?;
-        match self.socket.read(buf) {
-            Ok(0) => anyhow::bail!("TCP connection closed by camera"),
-            Ok(read) => Ok(Some(read)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                Ok(None)
+        let end = Instant::now() + Duration::from_millis(250);
+        let target = deadline.min(end);
+        loop {
+            match self.socket.read(buf) {
+                Ok(0) => anyhow::bail!("TCP connection closed by camera"),
+                Ok(read) => return Ok(Some(read)),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    let remaining = target.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    let mode = self.poll_mode();
+                    if mode == PollMode::Oneshot {
+                        self.poller.modify_with_mode(
+                            &self.socket,
+                            PollEvent::readable(BAICHUAN_POLL_KEY),
+                            mode,
+                        )?;
+                    }
+                    self.events.clear();
+                    self.poller.wait(&mut self.events, Some(remaining))?;
+                    if self.events.is_empty() {
+                        return Ok(None);
+                    }
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => Err(error.into()),
         }
     }
 
     fn send(&mut self, data: &[u8]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.closed, "TCP transport closed");
-        self.socket.write_all(data)?;
-        self.socket.flush()?;
+        let mut written = 0usize;
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while written < data.len() {
+            match self.socket.write(&data[written..]) {
+                Ok(0) => {
+                    self.fail_closed();
+                    anyhow::bail!("TCP connection closed during send");
+                }
+                Ok(n) => written += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        self.fail_closed();
+                        anyhow::bail!("TCP send timed out");
+                    }
+                    let mode = self.poll_mode();
+                    if let Err(error) = self.poller.modify_with_mode(
+                        &self.socket,
+                        PollEvent::writable(BAICHUAN_POLL_KEY),
+                        mode,
+                    ) {
+                        self.fail_closed();
+                        return Err(error.into());
+                    }
+                    self.events.clear();
+                    let wait_res = self.poller.wait(&mut self.events, Some(remaining));
+                    let restore_res = self.poller.modify_with_mode(
+                        &self.socket,
+                        PollEvent::readable(BAICHUAN_POLL_KEY),
+                        mode,
+                    );
+                    if let Err(error) = wait_res {
+                        self.fail_closed();
+                        return Err(error.into());
+                    }
+                    if let Err(error) = restore_res {
+                        self.fail_closed();
+                        return Err(error.into());
+                    }
+                }
+                Err(error) => {
+                    self.fail_closed();
+                    return Err(error.into());
+                }
+            }
+        }
         Ok(())
     }
 
     fn offer_speaker_packet(&mut self, data: &[u8]) -> anyhow::Result<bool> {
         anyhow::ensure!(!self.closed, "TCP transport closed");
-        self.socket.set_nonblocking(true)?;
         let written = self.socket.write(data);
         self.finish_speaker_write(data.len(), written)
     }
@@ -184,6 +270,7 @@ impl BaichuanTransport for TcpBaichuanTransport {
 struct UdpBaichuanTransport {
     commands: SyncSender<UdpCommand>,
     payloads: Receiver<Result<Vec<u8>, String>>,
+    poller: Arc<Poller>,
     stop_requested: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -340,10 +427,13 @@ impl UdpBaichuanTransport {
             "BCUDP discovery connected"
         );
         socket.connect(camera_addr)?;
+        socket.set_nonblocking(true)?;
         let now = Instant::now();
         let transport = connection.transport(now, BcUdpConfig::default())?;
         let (command_tx, command_rx) = mpsc::sync_channel(UDP_COMMAND_QUEUE_CAPACITY);
         let (payload_tx, payload_rx) = mpsc::sync_channel(UDP_PAYLOAD_QUEUE_CAPACITY);
+        let poller = Arc::new(Poller::new()?);
+        let pump_poller = Arc::clone(&poller);
         let stop_requested = Arc::new(AtomicBool::new(false));
         let pump_stop_requested = Arc::clone(&stop_requested);
         let thread = std::thread::Builder::new()
@@ -355,6 +445,7 @@ impl UdpBaichuanTransport {
                     transport,
                     command_rx,
                     &payload_tx,
+                    &pump_poller,
                     &pump_stop_requested,
                 ) {
                     let _ = payload_tx.try_send(Err(error.to_string()));
@@ -363,6 +454,7 @@ impl UdpBaichuanTransport {
         Ok(Self {
             commands: command_tx,
             payloads: payload_rx,
+            poller,
             stop_requested,
             thread: Some(thread),
         })
@@ -371,6 +463,7 @@ impl UdpBaichuanTransport {
     fn stop(&mut self) -> anyhow::Result<()> {
         self.stop_requested.store(true, Ordering::Release);
         let _ = self.commands.try_send(UdpCommand::Close);
+        let _ = self.poller.notify();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
@@ -409,7 +502,10 @@ impl BaichuanTransport for UdpBaichuanTransport {
             anyhow::bail!("BCUDP socket thread stopped");
         }
         match self.commands.try_send(UdpCommand::Payload(data.to_vec())) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let _ = self.poller.notify();
+                Ok(())
+            }
             Err(TrySendError::Full(_)) => anyhow::bail!("BCUDP command queue is full"),
             Err(TrySendError::Disconnected(_)) => anyhow::bail!("BCUDP socket thread stopped"),
         }
@@ -422,7 +518,10 @@ impl BaichuanTransport for UdpBaichuanTransport {
             anyhow::bail!("BCUDP socket thread stopped");
         }
         match self.commands.try_send(UdpCommand::Payload(data.to_vec())) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                let _ = self.poller.notify();
+                Ok(true)
+            }
             Err(TrySendError::Full(_)) => Ok(false),
             Err(TrySendError::Disconnected(_)) => anyhow::bail!("BCUDP socket thread stopped"),
         }
@@ -462,27 +561,75 @@ fn send_udp_datagram(socket: &UdpSocket, bytes: &[u8]) -> anyhow::Result<()> {
     }
 }
 
+struct PolledUdpSocket<'a> {
+    poller: &'a Poller,
+    socket: UdpSocket,
+}
+
+impl Drop for PolledUdpSocket<'_> {
+    fn drop(&mut self) {
+        let _ = self.poller.delete(&self.socket);
+    }
+}
+
 fn run_udp_pump(
     socket: UdpSocket,
     connection: BcUdpConnection,
     mut transport: reo_proto::BcUdpTransport,
     commands: Receiver<UdpCommand>,
     payloads: &SyncSender<Result<Vec<u8>, String>>,
+    poller: &Poller,
     stop_requested: &AtomicBool,
 ) -> anyhow::Result<()> {
+    let mode = if poller.supports_level() {
+        PollMode::Level
+    } else {
+        PollMode::Oneshot
+    };
+    // SAFETY: `PolledUdpSocket::drop` removes `socket` from `poller` before `socket` drops.
+    unsafe {
+        poller.add_with_mode(&socket, PollEvent::readable(BAICHUAN_POLL_KEY), mode)?;
+    }
+    let polled = PolledUdpSocket { poller, socket };
+    run_udp_pump_loop(
+        &polled.socket,
+        connection,
+        &mut transport,
+        commands,
+        payloads,
+        poller,
+        stop_requested,
+    )
+}
+
+fn run_udp_pump_loop(
+    socket: &UdpSocket,
+    connection: BcUdpConnection,
+    transport: &mut reo_proto::BcUdpTransport,
+    commands: Receiver<UdpCommand>,
+    payloads: &SyncSender<Result<Vec<u8>, String>>,
+    poller: &Poller,
+    stop_requested: &AtomicBool,
+) -> anyhow::Result<()> {
+    let mode = if poller.supports_level() {
+        PollMode::Level
+    } else {
+        PollMode::Oneshot
+    };
+    let heartbeat = connection.heartbeat()?;
     let mut next_heartbeat = Instant::now();
-    let mut last_read_timeout: Option<Duration> = None;
-    let mut datagram = [0u8; 65_535];
+    let mut events = PollEvents::new();
+    let mut datagram = vec![0u8; 65_535];
     loop {
         loop {
             if stop_requested.load(Ordering::Acquire) {
-                let _ = send_udp_datagram(&socket, &connection.disconnect()?);
+                let _ = send_udp_datagram(socket, &connection.disconnect()?);
                 return Ok(());
             }
             match commands.try_recv() {
                 Ok(UdpCommand::Payload(payload)) => transport.queue_payload(&payload)?,
                 Ok(UdpCommand::Close) | Err(TryRecvError::Disconnected) => {
-                    let _ = send_udp_datagram(&socket, &connection.disconnect()?);
+                    let _ = send_udp_datagram(socket, &connection.disconnect()?);
                     return Ok(());
                 }
                 Err(TryRecvError::Empty) => break,
@@ -491,18 +638,18 @@ fn run_udp_pump(
 
         let now = Instant::now();
         if now >= next_heartbeat {
-            send_udp_datagram(&socket, &connection.heartbeat()?)?;
+            send_udp_datagram(socket, &heartbeat)?;
             next_heartbeat = now + UDP_HEARTBEAT_INTERVAL;
         }
 
         let transport_deadline = loop {
             if stop_requested.load(Ordering::Acquire) {
-                let _ = send_udp_datagram(&socket, &connection.disconnect()?);
+                let _ = send_udp_datagram(socket, &connection.disconnect()?);
                 return Ok(());
             }
             match transport.poll_output(now)? {
                 BcUdpOutput::Datagram(datagram) => {
-                    send_udp_datagram(&socket, &datagram)?;
+                    send_udp_datagram(socket, &datagram)?;
                 }
                 BcUdpOutput::Payload(payload) => match payloads.try_send(Ok(payload)) {
                     Ok(()) => {}
@@ -517,27 +664,37 @@ fn run_udp_pump(
             }
         };
 
+        // Cap each recv drain below `UDP_PAYLOAD_QUEUE_CAPACITY` so bursty IDR frames flush out.
+        const MAX_UDP_RECV_BATCH: usize = 16;
+        let mut received_count = 0usize;
+        while received_count < MAX_UDP_RECV_BATCH {
+            match socket.recv(&mut datagram) {
+                Ok(read) => {
+                    received_count += 1;
+                    tracing::trace!(
+                        bytes = read,
+                        magic = ?&datagram[..read.min(4)],
+                        "BCUDP datagram received"
+                    );
+                    transport.handle_datagram(&datagram[..read])?;
+                }
+                Err(error) if is_transient_udp_error(&error) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if received_count > 0 {
+            continue;
+        }
+
         let timeout = transport_deadline
             .min(next_heartbeat)
             .saturating_duration_since(Instant::now())
-            .min(UDP_POLL_INTERVAL)
-            .max(Duration::from_millis(1));
-        if last_read_timeout != Some(timeout) {
-            socket.set_read_timeout(Some(timeout))?;
-            last_read_timeout = Some(timeout);
+            .min(UDP_HEARTBEAT_INTERVAL);
+        if mode == PollMode::Oneshot {
+            poller.modify_with_mode(socket, PollEvent::readable(BAICHUAN_POLL_KEY), mode)?;
         }
-        match socket.recv(&mut datagram) {
-            Ok(read) => {
-                tracing::trace!(
-                    bytes = read,
-                    magic = ?&datagram[..read.min(4)],
-                    "BCUDP datagram received"
-                );
-                transport.handle_datagram(&datagram[..read])?;
-            }
-            Err(error) if is_transient_udp_error(&error) => {}
-            Err(error) => return Err(error.into()),
-        }
+        events.clear();
+        poller.wait(&mut events, Some(timeout))?;
     }
 }
 
@@ -874,9 +1031,18 @@ impl ReolinkLoop {
         if !self.sleep_when_idle {
             return true;
         }
+        let main_label = format!("{storage_label}/main");
+        let sub_label = format!("{storage_label}/sub");
+        let ip_label = self.camera_ip.to_string();
+        self.has_live_demand_for(&main_label, &sub_label, &ip_label)
+    }
+
+    fn has_live_demand_for(&self, main_label: &str, sub_label: &str, ip_label: &str) -> bool {
+        if !self.sleep_when_idle {
+            return true;
+        }
         let viewer_active = self.recording_demand.as_ref().is_some_and(|demand| {
-            demand.is_live_active(&format!("{storage_label}/main"))
-                || demand.is_live_active(&format!("{storage_label}/sub"))
+            demand.is_live_active(main_label) || demand.is_live_active(sub_label)
         });
         let wake_active = self
             .wake_registry
@@ -886,7 +1052,7 @@ impl ReolinkLoop {
         let talkback_active = self
             .live
             .as_ref()
-            .is_some_and(|live| live.talkback_is_armed(&self.camera_ip.to_string()));
+            .is_some_and(|live| live.talkback_is_armed(ip_label));
         viewer_active || wake_active || talkback_active
     }
 
@@ -1057,6 +1223,9 @@ impl ReolinkLoop {
         };
         let mut pre_subscribe =
             PreSubscribeWatchdog::new(self.enable_main, self.enable_sub, Instant::now());
+        let main_demand_label = format!("{storage_label}/main");
+        let sub_demand_label = format!("{storage_label}/sub");
+        let ip_demand_label = self.camera_ip.to_string();
 
         loop {
             if self.shutdown.is_cancelled() {
@@ -1076,7 +1245,13 @@ impl ReolinkLoop {
                 return Ok(SessionOutcome::Shutdown);
             }
 
-            if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
+            if self.sleep_when_idle
+                && !self.has_live_demand_for(
+                    &main_demand_label,
+                    &sub_demand_label,
+                    &ip_demand_label,
+                )
+            {
                 return Ok(self.finish_idle_sleep(
                     &mut session,
                     wire.as_mut(),
@@ -1709,7 +1884,13 @@ impl ReolinkLoop {
                 speaker.flush(&mut session, &mut out_buf, wire.as_mut(), live, &camera_id)?;
             }
 
-            if self.sleep_when_idle && !self.has_live_demand(&storage_label) {
+            if self.sleep_when_idle
+                && !self.has_live_demand_for(
+                    &main_demand_label,
+                    &sub_demand_label,
+                    &ip_demand_label,
+                )
+            {
                 return Ok(self.finish_idle_sleep(
                     &mut session,
                     wire.as_mut(),
@@ -1980,6 +2161,7 @@ mod tests {
         let mut transport = UdpBaichuanTransport {
             commands,
             payloads,
+            poller: Arc::new(Poller::new().unwrap()),
             stop_requested: Arc::new(AtomicBool::new(false)),
             thread: Some(std::thread::spawn(|| {})),
         };
@@ -2574,6 +2756,7 @@ mod tests {
         let mut udp = UdpBaichuanTransport {
             commands: command_tx,
             payloads: payload_rx,
+            poller: Arc::new(Poller::new().unwrap()),
             stop_requested: Arc::new(AtomicBool::new(false)),
             thread: None,
         };

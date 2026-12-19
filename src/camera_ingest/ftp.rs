@@ -19,6 +19,7 @@ use crate::{
     shutdown::Shutdown,
     storage::StorageHandle,
 };
+use polling::{Event as PollEvent, Events as PollEvents, PollMode, Poller};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -199,13 +200,68 @@ impl FtpServer {
     }
 }
 
+struct PolledListener {
+    poller: Option<Poller>,
+    mode: PollMode,
+    registered: bool,
+    listener: TcpListener,
+}
+
+impl Drop for PolledListener {
+    fn drop(&mut self) {
+        if self.registered
+            && let Some(poller) = &self.poller
+        {
+            let _ = poller.delete(&self.listener);
+        }
+    }
+}
+
 fn run_accept_loop(listener: TcpListener, state: FtpServerState) {
+    let poller = Poller::new().ok();
+    let mode = poller.as_ref().map_or(PollMode::Oneshot, |p| {
+        if p.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        }
+    });
+    let registered = poller.as_ref().is_some_and(|p| {
+        // SAFETY: `PolledListener::drop` deletes `listener` from `poller` before `listener` drops.
+        unsafe { p.add_with_mode(&listener, PollEvent::readable(0), mode) }.is_ok()
+    });
+    let polled = PolledListener {
+        poller,
+        mode,
+        registered,
+        listener,
+    };
+    let mut events = PollEvents::new();
     while !state.shutdown.is_cancelled() {
         reap_finished_workers(&state.workers);
-        match listener.accept() {
+        match polled.listener.accept() {
             Ok((stream, peer)) => accept_connection(stream, peer, &state),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if state.shutdown.wait_timeout(ACCEPT_POLL_INTERVAL) {
+                let polled_ok = polled
+                    .poller
+                    .as_ref()
+                    .filter(|_| polled.registered)
+                    .is_some_and(|poller| {
+                        let rearm = if polled.mode == PollMode::Oneshot {
+                            poller.modify_with_mode(
+                                &polled.listener,
+                                PollEvent::readable(0),
+                                polled.mode,
+                            )
+                        } else {
+                            Ok(())
+                        };
+                        events.clear();
+                        rearm
+                            .and_then(|()| poller.wait(&mut events, Some(ACCEPT_POLL_INTERVAL)))
+                            .is_ok()
+                    });
+                if !polled_ok && state.shutdown.wait_timeout(ACCEPT_POLL_INTERVAL) {
                     break;
                 }
             }
@@ -222,6 +278,7 @@ fn run_accept_loop(listener: TcpListener, state: FtpServerState) {
 }
 
 fn accept_connection(mut stream: TcpStream, peer: SocketAddr, state: &FtpServerState) {
+    let _ = stream.set_nodelay(true);
     let Some(permit) =
         ConnectionPermit::try_acquire(&state.active_connections, state.config.max_connections)
     else {
@@ -1200,7 +1257,18 @@ pub(super) fn resolve_virtual_path(cwd: &str, raw: &str) -> anyhow::Result<Strin
 }
 
 fn write_ftp_line(writer: &mut TcpStream, line: &str) -> std::io::Result<()> {
-    writer.write_all(line.as_bytes())?;
-    writer.write_all(b"\r\n")?;
-    writer.flush()
+    let bytes = line.as_bytes();
+    let total = bytes.len() + 2;
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        buf[bytes.len()] = b'\r';
+        buf[bytes.len() + 1] = b'\n';
+        writer.write_all(&buf[..total])
+    } else {
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(bytes);
+        buf.extend_from_slice(b"\r\n");
+        writer.write_all(&buf)
+    }
 }

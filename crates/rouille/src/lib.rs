@@ -293,7 +293,9 @@ impl Executor {
         let pool = threadpool::ThreadPool::new(size);
         Self::Pooled {
             pool,
-            max_queued: size.saturating_mul(QUEUED_REQUESTS_PER_WORKER),
+            max_queued: size
+                .saturating_mul(QUEUED_REQUESTS_PER_WORKER)
+                .min(MAX_REQUEST_THREADS * 2),
         }
     }
 
@@ -701,6 +703,9 @@ where
             let (res_data, res_len) = rouille_response.data.into_reader_and_size();
             let mut response = tiny_http::Response::empty(rouille_response.status_code)
                 .with_data(res_data, res_len);
+            if res_len.is_some() {
+                response = response.with_chunked_threshold(usize::MAX);
+            }
 
             let mut upgrade_header = "".into();
 

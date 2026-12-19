@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,9 @@ struct Sharing {
 
     // number of idle worker threads
     waiting_tasks: AtomicUsize,
+
+    // set when the pool is dropped so idle workers exit immediately
+    closed: AtomicBool,
 }
 
 /// Minimum number of active threads.
@@ -54,6 +57,7 @@ impl TaskPool {
                 condvar: Condvar::new(),
                 active_tasks: AtomicUsize::new(0),
                 waiting_tasks: AtomicUsize::new(0),
+                closed: AtomicBool::new(false),
             }),
         };
 
@@ -98,6 +102,9 @@ impl TaskPool {
                             task = poped_task;
                             break;
                         }
+                        if sharing.closed.load(Ordering::Acquire) {
+                            return;
+                        }
                         let _waiting_guard = Registration::new(&sharing.waiting_tasks);
 
                         let received =
@@ -113,7 +120,8 @@ impl TaskPool {
                                 !waitres.timed_out()
                             };
 
-                        if !received && todo.is_empty() {
+                        if (!received || sharing.closed.load(Ordering::Acquire)) && todo.is_empty()
+                        {
                             return;
                         }
                     }
@@ -129,6 +137,12 @@ impl TaskPool {
 
 impl Drop for TaskPool {
     fn drop(&mut self) {
+        let _todo = self
+            .sharing
+            .todo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sharing.closed.store(true, Ordering::Release);
         self.sharing
             .active_tasks
             .store(999_999_999, Ordering::Release);
@@ -150,6 +164,7 @@ mod tests {
                 condvar: Condvar::new(),
                 active_tasks: AtomicUsize::new(1),
                 waiting_tasks: AtomicUsize::new(1),
+                closed: AtomicBool::new(false),
             }),
         };
         let (started_tx, started_rx) = mpsc::sync_channel(1);

@@ -11611,11 +11611,13 @@ fn serve_with_state_on_listener_inner(
     state
         .webrtc
         .set_control_handler(Arc::downgrade(&control_handler));
+    // Match rouille's 64-thread ceiling so guest media transfers cannot starve admin API requests.
     let server = Server::from_tcp_listener(listener, move |request| {
         let _control_handler = &control_handler;
         handle_request(request, &router_tx, &state)
     })
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?
+    .pool_size(64);
     let guest_watchdog = session_reaper_state
         .guest_review
         .start_deadline_watchdog(shutdown.clone())?;
