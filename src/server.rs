@@ -5486,14 +5486,23 @@ fn append_fragmented_mp4_codecs(
 
 fn stored_media_period(
     initialization: &[u8],
-    fragment: &[u8],
+    mut fragment: Vec<u8>,
 ) -> Result<StoredMediaPeriod, ControlCommandError> {
-    let mut media = Vec::with_capacity(initialization.len() + fragment.len());
+    // Parse only initialization + leading moof header (avoid copying mdat payload).
+    let moof_len = mp4::BoxHeader::read(&mut Cursor::new(fragment.as_slice()))
+        .ok()
+        .filter(|header| {
+            header.name == mp4::BoxType::MoofBox
+                && header.size >= 8
+                && header.size <= fragment.len() as u64
+        })
+        .map_or(fragment.len(), |header| header.size as usize);
+    let mut media = Vec::with_capacity(initialization.len() + moof_len);
     media.extend_from_slice(initialization);
-    media.extend_from_slice(fragment);
+    media.extend_from_slice(&fragment[..moof_len]);
     let reader = mp4::Mp4Reader::read_header(
         Cursor::new(media),
-        (initialization.len() + fragment.len())
+        (initialization.len() + moof_len)
             .try_into()
             .unwrap_or(u64::MAX),
     )
@@ -5540,7 +5549,7 @@ fn stored_media_period(
     let bytes = writer.into_writer().into_inner();
     let initialization =
         bytes[range.offset as usize..(range.offset + range.size) as usize].to_vec();
-    let fragment = mp4::normalize_fragment_sample_description_indices(fragment)
+    mp4::normalize_fragment_sample_description_indices_in_place(&mut fragment)
         .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
     let content_type = fragmented_mp4_content_type(&initialization)?;
     Ok(StoredMediaPeriod {
@@ -15874,8 +15883,9 @@ mod tests {
             .map(|fragment| {
                 stored_media_period(
                     initialization,
-                    &bytes[fragment.range.offset as usize
-                        ..(fragment.range.offset + fragment.range.size) as usize],
+                    bytes[fragment.range.offset as usize
+                        ..(fragment.range.offset + fragment.range.size) as usize]
+                        .to_vec(),
                 )
                 .unwrap()
             })

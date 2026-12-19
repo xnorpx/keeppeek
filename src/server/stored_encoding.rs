@@ -169,7 +169,111 @@ pub(super) fn encode(
 
 impl Encoder<'_> {
     fn push(&mut self, fragment: CatalogMediaFragment) -> Result<(), ControlCommandError> {
-        let period = self.read_period(&fragment)?;
+        let Some(archive) = &fragment.archive else {
+            self.archive_source = None;
+            self.local_source
+                .take_if(|source| !source.matches(&fragment));
+            let source = match &mut self.local_source {
+                Some(source) => source,
+                None => self.local_source.insert(LocalSource::open(&fragment)?),
+            };
+            let mut payload = source.read_fragment(&fragment)?;
+            if source.single_description.is_some() {
+                mp4::normalize_fragment_sample_description_indices_in_place(&mut payload)
+                    .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
+                return self.push_cached_single(fragment, &payload, true);
+            }
+            let period = stored_media_period(&source.initialization, payload)?;
+            return self.push_period(fragment, period);
+        };
+        self.local_source = None;
+        stored_read::validate_length(fragment.init_len)?;
+        stored_read::validate_length(fragment.byte_len)?;
+        // Discard the previous initialization and chunk before opening another object.
+        self.archive_source
+            .take_if(|source| !source.matches(&fragment, archive));
+        let source = match &mut self.archive_source {
+            Some(source) => source,
+            None => {
+                let work = Work {
+                    deadline: *self
+                        .archive_deadline
+                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(30)),
+                    cancelled: &|| false,
+                };
+                self.archive_source
+                    .insert(ArchiveSource::open(&fragment, archive, work)?)
+            }
+        };
+        let mut payload = source
+            .reader
+            .read_range(fragment.byte_offset, fragment.byte_len)
+            .map_err(stored_read::archive_error)?;
+        if source.single_description.is_some() {
+            mp4::normalize_fragment_sample_description_indices_in_place(&mut payload)
+                .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
+            return self.push_cached_single(fragment, &payload, false);
+        }
+        let period = stored_media_period(&source.initialization, payload)?;
+        self.push_period(fragment, period)
+    }
+
+    fn push_cached_single(
+        &mut self,
+        fragment: CatalogMediaFragment,
+        payload: &[u8],
+        local: bool,
+    ) -> Result<(), ControlCommandError> {
+        let single = if local {
+            self.local_source
+                .as_ref()
+                .and_then(|source| source.single_description.as_ref())
+        } else {
+            self.archive_source
+                .as_ref()
+                .and_then(|source| source.single_description.as_ref())
+        }
+        .expect("single description init must exist");
+        let same_period = self.period.as_ref().is_some_and(|key| {
+            key.recording_id == fragment.recording_id
+                && key.sample_descriptions == single.sample_descriptions
+        });
+        if !same_period {
+            self.identifiers.initialization_id = increment(self.identifiers.initialization_id)?;
+            self.content_type
+                .get_or_insert_with(|| single.content_type.clone());
+            append_initialization_messages(
+                &mut self.messages,
+                self.id,
+                self.generation,
+                self.identifiers.initialization_id,
+                &single.content_type,
+                &single.initialization,
+            )?;
+            self.period = Some(StoredMediaPeriodKey {
+                recording_id: fragment.recording_id,
+                sample_descriptions: single.sample_descriptions.clone(),
+            });
+        }
+        self.identifiers.sequence = increment(self.identifiers.sequence)?;
+        append_fragment_messages(
+            &mut self.messages,
+            self.id,
+            self.generation,
+            self.identifiers.initialization_id,
+            self.identifiers.sequence,
+            fragment.start_ms,
+            fragment.duration_ms,
+            self.target,
+            payload,
+        )
+    }
+
+    fn push_period(
+        &mut self,
+        fragment: CatalogMediaFragment,
+        period: StoredMediaPeriod,
+    ) -> Result<(), ControlCommandError> {
         let key = StoredMediaPeriodKey {
             recording_id: fragment.recording_id,
             sample_descriptions: period.sample_descriptions,
@@ -200,67 +304,6 @@ impl Encoder<'_> {
             self.target,
             &period.fragment,
         )
-    }
-
-    fn read_period(
-        &mut self,
-        fragment: &CatalogMediaFragment,
-    ) -> Result<StoredMediaPeriod, ControlCommandError> {
-        let Some(archive) = &fragment.archive else {
-            self.archive_source = None;
-            self.local_source
-                .take_if(|source| !source.matches(fragment));
-            let source = match &mut self.local_source {
-                Some(source) => source,
-                None => self.local_source.insert(LocalSource::open(fragment)?),
-            };
-            let payload = source.read_fragment(fragment)?;
-            if let Some(single) = &source.single_description {
-                let normalized = mp4::normalize_fragment_sample_description_indices(&payload)
-                    .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
-                return Ok(StoredMediaPeriod {
-                    sample_descriptions: single.sample_descriptions.clone(),
-                    initialization: single.initialization.clone(),
-                    fragment: normalized,
-                    content_type: single.content_type.clone(),
-                });
-            }
-            return stored_media_period(&source.initialization, &payload);
-        };
-        self.local_source = None;
-        stored_read::validate_length(fragment.init_len)?;
-        stored_read::validate_length(fragment.byte_len)?;
-        // Discard the previous initialization and chunk before opening another object.
-        self.archive_source
-            .take_if(|source| !source.matches(fragment, archive));
-        let source = match &mut self.archive_source {
-            Some(source) => source,
-            None => {
-                let work = Work {
-                    deadline: *self
-                        .archive_deadline
-                        .get_or_insert_with(|| Instant::now() + Duration::from_secs(30)),
-                    cancelled: &|| false,
-                };
-                self.archive_source
-                    .insert(ArchiveSource::open(fragment, archive, work)?)
-            }
-        };
-        let payload = source
-            .reader
-            .read_range(fragment.byte_offset, fragment.byte_len)
-            .map_err(stored_read::archive_error)?;
-        if let Some(single) = &source.single_description {
-            let normalized = mp4::normalize_fragment_sample_description_indices(&payload)
-                .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
-            return Ok(StoredMediaPeriod {
-                sample_descriptions: single.sample_descriptions.clone(),
-                initialization: single.initialization.clone(),
-                fragment: normalized,
-                content_type: single.content_type.clone(),
-            });
-        }
-        stored_media_period(&source.initialization, &payload)
     }
 }
 

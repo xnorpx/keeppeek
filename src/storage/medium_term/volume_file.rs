@@ -1,7 +1,7 @@
 use crate::storage::{catalog::RecordingCatalogHandle, volumes::runtime::ReservedFile};
 use std::{
     fs::File,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, IoSlice, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -63,6 +63,14 @@ impl Write for WriterFile {
             Self::Named(file) => file.write(bytes),
         }
     }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Legacy(file) => file.write_vectored(bufs),
+            Self::Named(file) => file.write_vectored(bufs),
+        }
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Legacy(file) => file.flush(),

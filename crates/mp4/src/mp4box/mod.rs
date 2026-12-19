@@ -231,31 +231,24 @@ impl BoxHeader {
         Self { name, size }
     }
 
-    // TODO: if size is 0, then this box is the last one in the file
-    pub fn read<R: Read>(reader: &mut R) -> Result<Self> {
-        // Create and read to buf.
-        let mut buf = [0u8; 8]; // 8 bytes for box header.
+    pub(crate) fn read_bounded<R: Read>(reader: &mut R, remaining: u64) -> Result<Self> {
+        if remaining < HEADER_SIZE {
+            return Err(Error::InvalidData("box is truncated"));
+        }
+        let mut buf = [0u8; 8];
         reader.read_exact(&mut buf)?;
 
-        // Get size.
-        let s = buf[0..4].try_into().unwrap();
-        let size = u32::from_be_bytes(s);
+        let size = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let typ = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
 
-        // Get box type string.
-        let t = buf[4..8].try_into().unwrap();
-        let typ = u32::from_be_bytes(t);
-
-        // Get largesize if size is 1
         if size == 1 {
+            if remaining < HEADER_SIZE + 8 {
+                return Err(Error::InvalidData("box is truncated"));
+            }
             reader.read_exact(&mut buf)?;
             let largesize = u64::from_be_bytes(buf);
-
             Ok(Self {
                 name: BoxType::from(typ),
-
-                // Subtract the length of the serialized largesize, as callers assume `size - HEADER_SIZE` is the length
-                // of the box data. Disallow `largesize < 16`, or else a largesize of 8 will result in a BoxHeader::size
-                // of 0, incorrectly indicating that the box data extends to the end of the stream.
                 size: match largesize {
                     0 => 0,
                     1..=15 => return Err(Error::InvalidData("64-bit box size too small")),
@@ -268,27 +261,37 @@ impl BoxHeader {
             }
             Ok(Self {
                 name: BoxType::from(typ),
-                size: size as u64,
+                size: u64::from(size),
             })
         }
+    }
+
+    // TODO: if size is 0, then this box is the last one in the file
+    pub fn read<R: Read>(reader: &mut R) -> Result<Self> {
+        Self::read_bounded(reader, u64::MAX)
     }
 
     pub fn write<W: Write>(&self, writer: &mut W) -> Result<u64> {
         if self.size != 0 && self.size < HEADER_SIZE {
             return Err(Error::InvalidData("box size is smaller than its header"));
         }
+        let typ: u32 = self.name.into();
         if self.size > u32::MAX as u64 {
             let largesize = self
                 .size
                 .checked_add(8)
                 .ok_or(Error::InvalidData("64-bit box size overflow"))?;
-            writer.write_u32::<BigEndian>(1)?;
-            writer.write_u32::<BigEndian>(self.name.into())?;
-            writer.write_u64::<BigEndian>(largesize)?;
+            let mut buf = [0u8; 16];
+            buf[0..4].copy_from_slice(&1u32.to_be_bytes());
+            buf[4..8].copy_from_slice(&typ.to_be_bytes());
+            buf[8..16].copy_from_slice(&largesize.to_be_bytes());
+            writer.write_all(&buf)?;
             Ok(16)
         } else {
-            writer.write_u32::<BigEndian>(self.size as u32)?;
-            writer.write_u32::<BigEndian>(self.name.into())?;
+            let mut buf = [0u8; 8];
+            buf[0..4].copy_from_slice(&(self.size as u32).to_be_bytes());
+            buf[4..8].copy_from_slice(&typ.to_be_bytes());
+            writer.write_all(&buf)?;
             Ok(8)
         }
     }
@@ -301,8 +304,13 @@ pub fn read_box_header_ext<R: Read>(reader: &mut R) -> Result<(u8, u32)> {
 }
 
 pub fn write_box_header_ext<W: Write>(w: &mut W, v: u8, f: u32) -> Result<u64> {
-    w.write_u8(v)?;
-    w.write_u24::<BigEndian>(f)?;
+    let bytes = [
+        v,
+        ((f >> 16) & 0xff) as u8,
+        ((f >> 8) & 0xff) as u8,
+        (f & 0xff) as u8,
+    ];
+    w.write_all(&bytes)?;
     Ok(4)
 }
 
@@ -349,17 +357,16 @@ fn ensure_box_bytes_remaining<S: Seek>(seeker: &mut S, end: u64, needed: u64) ->
 }
 
 fn read_box_header<R: Read + Seek>(reader: &mut R, end: u64) -> Result<BoxHeader> {
-    ensure_box_bytes_remaining(reader, end, HEADER_SIZE)?;
-    let start = reader.stream_position()?;
-    let encoded_size = reader.read_u32::<BigEndian>()?;
-    reader.seek(SeekFrom::Start(start))?;
-    if encoded_size == 1 {
-        ensure_box_bytes_remaining(reader, end, HEADER_SIZE + 8)?;
-    }
-    BoxHeader::read(reader)
+    let remaining = end
+        .checked_sub(reader.stream_position()?)
+        .ok_or(Error::InvalidData("box contents exceed its declared size"))?;
+    BoxHeader::read_bounded(reader, remaining)
 }
 
 pub fn skip_bytes<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {
+    if size == 0 {
+        return Ok(());
+    }
     let distance =
         i64::try_from(size).map_err(|_| Error::InvalidData("box skip distance exceeds i64"))?;
     seeker.seek(SeekFrom::Current(distance))?;
@@ -367,7 +374,15 @@ pub fn skip_bytes<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {
 }
 
 pub fn skip_bytes_to<S: Seek>(seeker: &mut S, pos: u64) -> Result<()> {
-    seeker.seek(SeekFrom::Start(pos))?;
+    let current = seeker.stream_position()?;
+    if current == pos {
+        return Ok(());
+    }
+    if let Ok(delta) = i64::try_from(i128::from(pos) - i128::from(current)) {
+        seeker.seek(SeekFrom::Current(delta))?;
+    } else {
+        seeker.seek(SeekFrom::Start(pos))?;
+    }
     Ok(())
 }
 

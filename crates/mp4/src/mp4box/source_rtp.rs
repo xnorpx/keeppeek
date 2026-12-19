@@ -171,11 +171,93 @@ impl SourceTiming {
             return 0;
         }
         // size() already includes one UUID header and the runs start fresh at each event.
-        let wrapper = EmsgBox::size_without_message(1, SCHEME, &track_id.to_string());
+        let mut value_buf = [0u8; 10];
+        let wrapper =
+            EmsgBox::size_without_message(1, SCHEME, format_u32_ascii(track_id, &mut value_buf));
         self.size() + (chunks - 1) * UUID_HEADER_BYTES + chunks * wrapper
     }
 
+    /// Writes one or more bounded `emsg` boxes directly into `out`, returning `(bytes, boxes)`.
+    pub(crate) fn write_events_into(
+        &self,
+        track_id: u32,
+        seq: u32,
+        rate: u32,
+        pts: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<(u64, u64)> {
+        if self.samples == 0 {
+            return Ok((0, 0));
+        }
+        let mut value_buf = [0u8; 10];
+        let value = format_u32_ascii(track_id, &mut value_buf);
+        if self.samples <= EVENT_SAMPLES_MAX as u64 {
+            let written = self.write_single_event_into(value, seq, rate, pts, out)?;
+            return Ok((written, 1));
+        }
+        let mut total_bytes = 0u64;
+        let mut total_boxes = 0u64;
+        let mut chunk = Self::default();
+        let mut count = 0usize;
+        for run in &self.runs {
+            for i in 0..=run.deltas.len() {
+                let index = run.first
+                    + u32::try_from(i)
+                        .map_err(|_| Error::InvalidData("source RTP ordinal overflow"))?;
+                let value_time = if i == 0 {
+                    run.first_time
+                } else {
+                    SourceRtpTime {
+                        timestamp: run.first_time.timestamp + i64::from(run.deltas[i - 1]),
+                        discontinuity: false,
+                        ..run.first_time
+                    }
+                };
+                chunk.add(index, value_time);
+                count += 1;
+                if count == EVENT_SAMPLES_MAX {
+                    total_bytes += chunk.write_single_event_into(value, seq, rate, pts, out)?;
+                    total_boxes += 1;
+                    chunk = Self::default();
+                    count = 0;
+                }
+            }
+        }
+        if count != 0 {
+            total_bytes += chunk.write_single_event_into(value, seq, rate, pts, out)?;
+            total_boxes += 1;
+        }
+        Ok((total_bytes, total_boxes))
+    }
+
+    fn write_single_event_into(
+        &self,
+        value: &str,
+        seq: u32,
+        rate: u32,
+        pts: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<u64> {
+        let message_len = self.size();
+        let box_size = EmsgBox::size_without_message(1, SCHEME, value) + message_len;
+        let start_len = out.len();
+        BoxHeader::new(BoxType::EmsgBox, box_size).write(out)?;
+        write_box_header_ext(out, 1, 0)?;
+        out.extend_from_slice(&rate.to_be_bytes());
+        out.extend_from_slice(&pts.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&seq.to_be_bytes());
+        out.extend_from_slice(SCHEME.as_bytes());
+        out.push(0);
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+        self.write(out)?;
+        debug_assert_eq!(out.len() - start_len, box_size as usize);
+        Ok(box_size)
+    }
+
     /// One bounded ISO event can contain 512 one-sample runs even in the worst case.
+    #[cfg(test)]
     pub(crate) fn events(
         &self,
         track_id: u32,
@@ -215,6 +297,7 @@ impl SourceTiming {
         Ok(events)
     }
 
+    #[cfg(test)]
     fn event(&self, track_id: u32, seq: u32, rate: u32, pts: u64) -> Result<EmsgBox> {
         let mut message_data = Vec::with_capacity(self.size() as usize);
         self.write(&mut message_data)?;
@@ -353,7 +436,7 @@ impl SourceTiming {
             let mut epoch_id = [0; 16];
             reader.read_exact(&mut epoch_id)?;
             ensure_box_bytes_remaining(reader, end, u64::from(count - 1) * 4)?;
-            let mut deltas = Vec::new();
+            let mut deltas = Vec::with_capacity((count - 1) as usize);
             for _ in 1..count {
                 let delta = reader.read_i32::<BigEndian>()?;
                 timestamp
@@ -380,6 +463,19 @@ impl SourceTiming {
         let samples = runs.iter().map(|r| 1 + r.deltas.len() as u64).sum();
         Ok(Some(Self { samples, runs }))
     }
+}
+
+fn format_u32_ascii(mut value: u32, buf: &mut [u8; 10]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).expect("ASCII decimal digits are valid UTF-8")
 }
 
 #[cfg(test)]
