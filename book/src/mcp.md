@@ -59,6 +59,8 @@ Release artifacts and container images also ship both `SKILL.md` files directly:
 
 Copy the exported skill folder into your assistant's skills directory, or point the assistant at the exported `SKILL.md` file.
 
+Both canonical skills live in [`.agents/skills/`](https://github.com/xnorpx/keeppeek/tree/main/.agents/skills) under the MIT License (`LICENSE` in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use [`xnorpx/keeppeek-agent-plugin`](https://github.com/xnorpx/keeppeek-agent-plugin). That repository syncs both skills from `xnorpx/keeppeek` daily.
+
 ## Enable and configure `[mcp]`
 
 All MCP server settings live in `config.toml` under `[mcp]`. Every flag that opens network access, writes config, writes camera hardware settings, captures snapshots, or captures raw traffic defaults to `false`.

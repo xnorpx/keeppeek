@@ -1,6 +1,7 @@
 ---
 name: keeppeek-mcp
 description: Set up the KeepPeek MCP server, inspect live recorder health and logs, and configure cameras, storage, profiles, and notifications safely through MCP.
+license: MIT
 ---
 
 # KeepPeek MCP

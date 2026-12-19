@@ -1,6 +1,6 @@
 # Open source and licensing
 
-KeepPeek splits its license between an `AGPL-3.0-only` server core and an `MIT` public API. This page also credits KeepPeek's open-source libraries, datasets, and media fixtures, and compares scope with peer open-source NVRs.
+KeepPeek splits its license between an `AGPL-3.0-only` server core and `MIT`-licensed public API and bundled agent skills. This page also credits KeepPeek's open-source libraries, datasets, and media fixtures, and compares scope with peer open-source NVRs.
 
 ## Licensing model
 
@@ -10,9 +10,10 @@ KeepPeek separates the shared recorder core from its public protocol at an expli
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | Server, first-party UI, reference examples (`examples/`), and AGPL workspace crates (`crates/reo-proto`, `crates/g711`, `crates/audio-transcode`, `crates/hap-video`, `crates/keeppeek-supervisor`, `crates/chrono-compat`, and `crates/test-*`)           | `AGPL-3.0-only`                                            | Keeps the shared NVR core open, including modified network deployments, with no camera-count cap.  |
 | Public HTTP, WebRTC, protobuf, and SDP contracts under [`api/`](https://github.com/xnorpx/keeppeek/tree/main/api), plus bindings generated solely from them                                                                                                | `MIT`                                                      | Lets independent clients and services implement the protocol under any open or commercial license. |
+| Bundled agent skills [`keeppeek-mcp`](https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-mcp) and [`keeppeek-camera-debug`](https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-camera-debug)                           | `MIT`                                                      | Lets third-party AI clients and plugin marketplaces redistribute KeepPeek skills directly.         |
 | Permissive protocol libraries (`crates/isapi`, `crates/dahua`, `crates/tapo`) and local upstream forks (`crates/retina`, `crates/onvif`, `crates/mp4`, `crates/rouille`, `crates/tiny-http`, `crates/chunked-transfer`, `crates/aac-lc`, `crates/opus-rs`) | Upstream `MIT` / `Apache-2.0` / `MPL-2.0` / `BSD-3-Clause` | Preserves original upstream authorship and licenses in each crate.                                 |
 
-See the root [`LICENSE`](https://github.com/xnorpx/keeppeek/blob/main/LICENSE) for complete `AGPL-3.0-only` terms and [`api/LICENSE`](https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE) for the `api/` MIT terms.
+See the root [`LICENSE`](https://github.com/xnorpx/keeppeek/blob/main/LICENSE) for complete `AGPL-3.0-only` terms, [`api/LICENSE`](https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE) for `api/` MIT terms, and the `LICENSE` file in each bundled skill directory ([`keeppeek-mcp`](https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-mcp/LICENSE), [`keeppeek-camera-debug`](https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-camera-debug/LICENSE)).
 
 ### Protocol-plugin boundary (free and paid services)
 

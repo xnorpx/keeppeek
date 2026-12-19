@@ -1,6 +1,7 @@
 ---
 name: keeppeek-camera-debug
 description: Capture decrypted camera network traffic, traces, and bitstreams through KeepPeek MCP (local or remote), triage protocol issues, reproduce offline with ReplayCameraServer, and hot-swap live dev builds with keeppeek-supervisor.
+license: MIT
 ---
 
 # KeepPeek Camera Debug
