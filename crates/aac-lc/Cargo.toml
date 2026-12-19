@@ -13,10 +13,15 @@ keywords = ["audio", "codec", "decoder", "aac"]
 categories = ["multimedia", "multimedia::audio"]
 
 [dependencies]
-fearless_simd = { version = "1.2", default-features = false, features = ["std"] }
+fearless_simd = { version = "1.2", default-features = false, features = [
+  "std",
+] }
 
 [dev-dependencies]
-fearless_simd = { version = "1.2", default-features = false, features = ["std", "force_support_fallback"] }
+fearless_simd = { version = "1.2", default-features = false, features = [
+  "std",
+  "force_support_fallback",
+] }
 
 [lints]
 workspace = true

@@ -7,7 +7,9 @@ description = "Pure-Rust ITU-T G.711 u-law (PCMU) and A-law (PCMA) audio codec f
 repository = "https://github.com/xnorpx/keeppeek"
 
 [dependencies]
-fearless_simd = { version = "1.2", default-features = false, features = ["std"] }
+fearless_simd = { version = "1.2", default-features = false, features = [
+  "std",
+] }
 
 [[bench]]
 name = "g711_bench"
