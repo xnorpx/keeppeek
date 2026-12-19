@@ -557,6 +557,66 @@ describe('Live frame readiness cover', () => {
 		}
 	});
 
+	it('keeps the frozen frame visible across resubscription and playing until a new frame paints', async () => {
+		const liveStream = canvasStream('#00ff00');
+		const emptyStream = new MediaStream();
+		const currentTrack = $state<Partial<LivePeerTrack>>({
+			status: 'live',
+			subscribed: true,
+			requestedQuality: 'low',
+			activeStream: 'sub',
+			stream: liveStream
+		});
+		state.trackOverride = () => currentTrack;
+		try {
+			const { container, unmount } = await render(LiveVideo, {
+				cameraId: 'annke-15',
+				stream: 'sub',
+				class: 'h-24 w-44',
+				showQueuedOverlay: false,
+				standbyLabel: 'Garage',
+				fallbackFrameUrl: 'data:image/gif;base64,R0lGODlhAQABAAAAACw='
+			});
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).toBeNull();
+
+			currentTrack.status = 'queued';
+			currentTrack.subscribed = false;
+			currentTrack.stream = undefined;
+
+			const findFrozen = () =>
+				Array.from(container.querySelectorAll('img')).find((img) =>
+					img.getAttribute('src')?.startsWith('blob:')
+				);
+			await expect.poll(findFrozen).toBeDefined();
+			const capturedSrc = findFrozen()!.getAttribute('src');
+
+			// Resubscribing marks status live before any new frame decodes; keep the frozen frame up.
+			currentTrack.status = 'live';
+			currentTrack.subscribed = true;
+			currentTrack.stream = emptyStream;
+			await expect.poll(() => container.querySelector('[data-live-frame-pending]')).not.toBeNull();
+			expect(findFrozen()?.getAttribute('src')).toBe(capturedSrc);
+			expect(container.querySelector('[data-live-filmstrip-standby]')).toBeNull();
+
+			// Early playing events must not revoke the frozen frame before requestVideoFrameCallback.
+			const videoEl = container.querySelector('video')!;
+			videoEl.dispatchEvent(new Event('playing'));
+			expect(findFrozen()?.getAttribute('src')).toBe(capturedSrc);
+
+			// Evicting before a new frame decodes keeps the last valid frozen frame instead of Standby.
+			currentTrack.status = 'queued';
+			currentTrack.subscribed = false;
+			currentTrack.stream = undefined;
+			await expect.poll(() => videoEl.srcObject).toBeNull();
+			expect(findFrozen()?.getAttribute('src')).toBe(capturedSrc);
+			expect(container.querySelector('[data-live-filmstrip-standby]')).toBeNull();
+			await unmount();
+		} finally {
+			state.trackOverride = null;
+			for (const track of liveStream.getTracks()) track.stop();
+		}
+	});
+
 	it('mutes and clears audio unless audioEnabled and track audio are both active', async () => {
 		const context = new AudioContext();
 		const destination = context.createMediaStreamDestination();
@@ -976,6 +1036,37 @@ describe('Live stream stall monitor', () => {
 		} finally {
 			vi.useRealTimers();
 			visibilitySpy.mockRestore();
+			playSpy.mockRestore();
+			state.trackOverride = null;
+		}
+	});
+
+	it('suppresses stall recovery inside aria-hidden or inert wall containers', async () => {
+		const stream = new MediaStream();
+		state.recoverStalledTrack.mockReset();
+		state.trackOverride = () => ({
+			status: 'live',
+			subscribed: true,
+			stream,
+			requestedQuality: 'low',
+			activeStream: 'sub'
+		});
+		const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+		const hiddenHost = document.createElement('div');
+		hiddenHost.setAttribute('aria-hidden', 'true');
+		document.body.append(hiddenHost);
+		vi.useFakeTimers();
+		try {
+			const view = await render(LiveVideo, {
+				target: hiddenHost,
+				props: { cameraId: 'front-door', stream: 'sub' }
+			});
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(state.recoverStalledTrack).not.toHaveBeenCalled();
+			await view.unmount();
+		} finally {
+			vi.useRealTimers();
+			hiddenHost.remove();
 			playSpy.mockRestore();
 			state.trackOverride = null;
 		}

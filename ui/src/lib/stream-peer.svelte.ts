@@ -77,6 +77,7 @@ type PendingRequest = {
 
 const RECOVERY_DELAYS_MS = [0, 750, 2_000, 5_000, 10_000, 15_000] as const;
 const TRACK_STALL_RECOVERY_COOLDOWN_MS = 15_000;
+const TRACK_STALL_ACTIVITY_GRACE_MS = 6_000;
 
 class SupersededPreview extends Error {
 	constructor() {
@@ -244,6 +245,7 @@ export class LivePeer {
 	#recoveryStopped = false;
 	#recoveryWaitingForWake = false;
 	#recoveryWakeCleanup: (() => void) | null = null;
+	#trackActivityAt: Record<string, number> = {};
 	#trackStallRecoveryAt: Record<string, number> = {};
 	#consecutiveTrackStalls: Record<string, number> = {};
 	#healthySince?: { peer: RTCPeerConnection; at: number };
@@ -586,6 +588,7 @@ export class LivePeer {
 	}
 
 	markPlaying(cameraId: string): void {
+		this.#trackActivityAt[cameraId] = performance.now();
 		delete this.#consecutiveTrackStalls[cameraId];
 		const track = this.track(cameraId);
 		if (!track) return;
@@ -593,11 +596,14 @@ export class LivePeer {
 	}
 
 	noteTrackActivity(cameraId: string): void {
+		this.#trackActivityAt[cameraId] = performance.now();
 		delete this.#consecutiveTrackStalls[cameraId];
 	}
 
 	async recoverStalledTrack(cameraId: string): Promise<void> {
 		const now = performance.now();
+		const lastActivity = this.#trackActivityAt[cameraId] ?? Number.NEGATIVE_INFINITY;
+		if (now - lastActivity < TRACK_STALL_ACTIVITY_GRACE_MS) return;
 		const lastAttempt = this.#trackStallRecoveryAt[cameraId] ?? Number.NEGATIVE_INFINITY;
 		if (now - lastAttempt < TRACK_STALL_RECOVERY_COOLDOWN_MS) return;
 		const currentPeer = this.#peer;
@@ -613,7 +619,9 @@ export class LivePeer {
 				owner === this.#closingPeer ||
 				!plan?.active ||
 				!track?.subscribed ||
-				!this.#sourceSessionByCamera[cameraId]
+				!this.#sourceSessionByCamera[cameraId] ||
+				performance.now() - (this.#trackActivityAt[cameraId] ?? Number.NEGATIVE_INFINITY) <
+					TRACK_STALL_ACTIVITY_GRACE_MS
 			)
 				return;
 			const stalls = (this.#consecutiveTrackStalls[cameraId] ?? 0) + 1;
@@ -975,6 +983,7 @@ export class LivePeer {
 				plans.flatMap((plan) => {
 					const track = this.track(plan.cameraId);
 					if (!plan.active && track?.subscribed) {
+						delete this.#trackActivityAt[plan.cameraId];
 						delete this.#consecutiveTrackStalls[plan.cameraId];
 						delete this.#trackStallRecoveryAt[plan.cameraId];
 						return [this.unsubscribeTrack(plan.cameraId, track.trackId)];
@@ -1068,6 +1077,7 @@ export class LivePeer {
 		this.error = null;
 		this.#cameraByMid = {};
 		this.#audioCameraByMid = {};
+		this.#trackActivityAt = {};
 		this.#trackStallRecoveryAt = {};
 		this.#consecutiveTrackStalls = {};
 		this.#sourceSessionByCamera = {};
@@ -2129,6 +2139,7 @@ export class LivePeer {
 		this.#topologyKey = '';
 		this.#cameraByMid = {};
 		this.#audioCameraByMid = {};
+		this.#trackActivityAt = {};
 		this.#trackStallRecoveryAt = {};
 		this.#consecutiveTrackStalls = {};
 		for (const playback of this.#audioPlaybackByBinding.values()) playback.close();

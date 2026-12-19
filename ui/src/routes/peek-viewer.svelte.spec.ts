@@ -551,4 +551,77 @@ describe('/viewer battery Sleep / Wake controls', () => {
 			await view.unmount();
 		}
 	});
+
+	it('pauses the /viewer background warm window while hidden and resumes full filmstrip cadence on wake', async () => {
+		const baseCamera = mockState.cameras[0]!;
+		const baseHealth = mockState.health!.cameras[0]!;
+		mockState.cameras = ['front-door', 'garage'].map((id, index) => ({
+			...baseCamera,
+			id,
+			ip: `192.0.2.${10 + index}`,
+			name: id === 'front-door' ? 'Front Door' : 'Garage',
+			is_reolink: false,
+			backend: 'rtsp',
+			transport: 'tcp'
+		}));
+		mockState.health = {
+			...mockState.health!,
+			totals: {
+				...mockState.health!.totals,
+				configured_cameras: 2,
+				configured_video_streams: 4
+			},
+			cameras: mockState.cameras.map((camera) => ({
+				...baseHealth,
+				id: camera.id,
+				name: camera.name ?? camera.id,
+				ip: camera.ip,
+				state: 'starting',
+				reason: 'starting',
+				dimensions: {
+					...baseHealth.dimensions!,
+					battery_configured: false,
+					battery_sleeping: null
+				}
+			}))
+		};
+		mockState.url = new URL('http://localhost/viewer?camera=front-door');
+
+		let visibility: DocumentVisibilityState = 'visible';
+		const visibilitySpy = vi
+			.spyOn(document, 'visibilityState', 'get')
+			.mockImplementation(() => visibility);
+		vi.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance']
+		});
+		try {
+			await page.viewport(1280, 800);
+			const view = await render(PeekPage, { props: { view: 'viewer' } });
+			try {
+				await vi.advanceTimersByTimeAsync(0);
+				const focus = view.container.querySelector('[data-background-stream-rate]')!;
+				expect(focus.getAttribute('data-background-stream-rate')).toBe('full');
+
+				visibility = 'hidden';
+				document.dispatchEvent(new Event('visibilitychange'));
+				vi.advanceTimersByTime(5 * 60 * 1_000 + 1);
+
+				visibility = 'visible';
+				document.dispatchEvent(new Event('visibilitychange'));
+				expect(focus.getAttribute('data-background-stream-rate')).toBe('full');
+
+				vi.advanceTimersByTime(299_999);
+				expect(focus.getAttribute('data-background-stream-rate')).toBe('full');
+
+				vi.advanceTimersByTime(1);
+				await vi.advanceTimersByTimeAsync(0);
+				expect(focus.getAttribute('data-background-stream-rate')).toBe('1fps');
+			} finally {
+				await view.unmount();
+			}
+		} finally {
+			vi.useRealTimers();
+			visibilitySpy.mockRestore();
+		}
+	});
 });
