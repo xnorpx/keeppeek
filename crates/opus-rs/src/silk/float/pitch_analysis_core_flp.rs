@@ -160,12 +160,16 @@ pub fn silk_pitch_analysis_core_flp(
             + f64::from(sf_length_8khz as f32 * 4000.0);
         c[0][min_lag_4khz] += (2.0 * cross_corr / normalizer) as f32;
         // The normalizer recursively from here on.
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fma calls"
+        )]
         for d in min_lag_4khz + 1..=max_lag_4khz {
             basis -= 1;
             let cross_corr = f64::from(xcorr[max_lag_4khz - d]);
             let b0 = f64::from(frame_4khz[basis]);
             let b1 = f64::from(frame_4khz[basis + sf_length_8khz]);
-            normalizer += f64::mul_add(b1, -b1, b0 * b0);
+            normalizer += b0 * b0 - b1 * b1;
             c[0][d] += (2.0 * cross_corr / normalizer) as f32;
         }
         target += sf_length_8khz;
@@ -299,7 +303,11 @@ pub fn silk_pitch_analysis_core_flp(
 
         // Bias towards shorter lags and the previous lag.
         let lag_log2 = silk_log2(f64::from(d as f32));
-        let mut cc_max_new_b = (PE_SHORTLAG_BIAS * nb_subfr as f32).mul_add(-lag_log2, cc_max_new);
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+        )]
+        let mut cc_max_new_b = cc_max_new - PE_SHORTLAG_BIAS * nb_subfr as f32 * lag_log2;
         if prev_lag > 0 {
             let mut delta_lag_log2_sqr = lag_log2 - prev_lag_log2;
             delta_lag_log2_sqr *= delta_lag_log2_sqr;
@@ -376,9 +384,13 @@ pub fn silk_pitch_analysis_core_flp(
                     cross_corr += f64::from(cross_corr_st3[k][j][lag_counter]);
                     energy += f64::from(energies_st3[k][j][lag_counter]);
                 }
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+                )]
                 let cc_max_new = if cross_corr > 0.0 {
                     // Less for a less flat contour.
-                    (2.0 * cross_corr / energy) as f32 * contour_bias.mul_add(-(j as f32), 1.0)
+                    (2.0 * cross_corr / energy) as f32 * (1.0 - contour_bias * j as f32)
                 } else {
                     0.0
                 };
@@ -467,12 +479,16 @@ fn calc_energy_st3(
         let mut energy = silk_energy_flp(&frame[basis..basis + sf_length]) + 1e-3;
         scratch_mem[0] = energy as f32;
         let lag_diff = (lag_high - lag_low + 1) as usize;
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fma calls"
+        )]
         for i in 1..lag_diff {
             // Remove the sample leaving the window, add the one entering.
             let out = f64::from(frame[basis + sf_length - i]);
-            energy = f64::mul_add(out, -out, energy);
+            energy -= out * out;
             let inc = f64::from(frame[basis - i]);
-            energy = f64::mul_add(inc, inc, energy);
+            energy += inc * inc;
             scratch_mem[i] = energy as f32;
         }
         for (i, dst) in subfr_energies.iter_mut().enumerate().take(nb_cbk_search) {

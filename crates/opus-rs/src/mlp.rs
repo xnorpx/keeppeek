@@ -12,6 +12,10 @@ pub const MAX_NEURONS: usize = 32;
 
 /// libopus `tansig_approx`: a rational approximation of tanh.
 #[inline]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn tansig_approx(x: f32) -> f32 {
     // libopus's 952.52801514f, 96.39235687f, 0.60863042f, 952.72399902f,
     // 413.36801147f and 11.88600922f.
@@ -22,8 +26,8 @@ fn tansig_approx(x: f32) -> f32 {
     const D1: f32 = 413.368;
     const D2: f32 = 11.886009;
     let x2 = x * x;
-    let num = N2.mul_add(x2, N1).mul_add(x2, N0);
-    let den = D2.mul_add(x2, D1).mul_add(x2, D0);
+    let num = (N2 * x2 + N1) * x2 + N0;
+    let den = (D2 * x2 + D1) * x2 + D0;
     let num = num * x / den;
     // MAX32(-1, MIN32(1, num))
     let num = if 1.0 < num { 1.0 } else { num };
@@ -31,8 +35,12 @@ fn tansig_approx(x: f32) -> f32 {
 }
 
 #[inline]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn sigmoid_approx(x: f32) -> f32 {
-    0.5f32.mul_add(tansig_approx(0.5 * x), 0.5)
+    0.5 + 0.5 * tansig_approx(0.5 * x)
 }
 
 /// libopus `gemm_accum`: `out[i] += sum_j weights[j * col_stride + i] * x[j]`.
@@ -44,15 +52,7 @@ fn gemm_accum(
     col_stride: usize,
     x: &[f32],
 ) {
-    // Column by column: each output still adds its products in column
-    // order, and the outputs of a column are contiguous weights.
-    let out = &mut out[..rows];
-    for (j, &xj) in x[..cols].iter().enumerate() {
-        let w = &weights[j * col_stride..][..rows];
-        for (o, &w) in out.iter_mut().zip(w) {
-            *o = f32::mul_add(f32::from(w), xj, *o);
-        }
-    }
+    crate::simd_enc::gemm_accum_simd(out, weights, rows, cols, col_stride, x);
 }
 
 struct DenseLayer {
@@ -149,12 +149,12 @@ fn compute_gru(gru: &GruLayer, state: &mut [f32], input: &[f32]) {
     }
     gemm_accum(&mut h, &gru.input_weights[2 * n..], n, m, stride, input);
     gemm_accum(&mut h, &gru.recurrent_weights[2 * n..], n, n, stride, &tmp);
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+    )]
     for i in 0..n {
-        h[i] = f32::mul_add(
-            1.0 - z[i],
-            tansig_approx(WEIGHTS_SCALE * h[i]),
-            z[i] * state[i],
-        );
+        h[i] = z[i] * state[i] + (1.0 - z[i]) * tansig_approx(WEIGHTS_SCALE * h[i]);
     }
     state[..n].copy_from_slice(&h[..n]);
 }

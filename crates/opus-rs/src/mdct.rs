@@ -142,7 +142,6 @@ impl MdctLookup {
         let scale = st.scale();
 
         let (trig, _) = self.get_trig(shift);
-        let overlap2 = overlap / 2;
 
         // The pre-rotation windowed reads span n2 + overlap samples (libopus
         // reads input[xp1] with xp1 up to n2-1+overlap2). The old bound
@@ -169,68 +168,25 @@ impl MdctLookup {
         with_scratch(n4, |f2: &mut [KissCpx]| {
             let (t0, t1) = trig.split_at(n4);
             let bitrev = &st.bitrev[..n4];
-            // Window, shuffle and pre-rotate: the i-th folded pair (re, im)
-            // goes straight to its bit-reversed FFT input.
-            let mut rotate = |i: usize, re: f32, im: f32| {
-                let yr = im.mul_add(-t1[i], re * t0[i]);
-                let yi = re.mul_add(t1[i], im * t0[i]);
-                f2[bitrev[i] as usize] = KissCpx::new(yr * scale, yi * scale);
-            };
-
-            let mut xp1 = overlap2;
-            let mut xp2 = n2 - 1 + overlap2;
-            let mut wp1 = overlap2;
-            let mut wp2 = overlap2.saturating_sub(1);
-
-            let limit = overlap.div_ceil(4);
-            let mid = n4.saturating_sub(limit);
-
-            let loop1_iters = limit.min(n4);
-            for i in 0..loop1_iters {
-                let w1 = window[wp1];
-                let w2 = window[wp2];
-                rotate(
-                    i,
-                    input[xp2].mul_add(w1, input[xp1 + n2] * w2),
-                    input[xp2 - n2].mul_add(-w2, input[xp1] * w1),
-                );
-                xp1 += 2;
-                xp2 -= 2;
-                wp1 += 2;
-                wp2 = wp2.saturating_sub(2);
-            }
-
-            for i in limit..mid {
-                rotate(i, input[xp2], input[xp1]);
-                xp1 += 2;
-                xp2 -= 2;
-            }
-
-            // Loop 3 runs from where loops 1 and 2 stop up to `n4` (C:
-            // for(;i<N4;i++)): from `limit` when loop 2 is empty.
-            let mut wp1 = 0usize;
-            let mut wp2 = overlap.saturating_sub(1);
-            for i in limit.max(mid).min(n4)..n4 {
-                let w1 = window[wp1];
-                let w2 = window[wp2];
-                rotate(
-                    i,
-                    input[xp2].mul_add(w2, -input[xp1 - n2] * w1),
-                    input[xp2 + n2].mul_add(w1, input[xp1] * w2),
-                );
-                xp1 += 2;
-                xp2 -= 2;
-                wp1 += 2;
-                wp2 = wp2.wrapping_sub(2);
-            }
+            crate::simd_enc::mdct_forward_pre(
+                input, window, t0, t1, bitrev, f2, n2, overlap, scale,
+            );
 
             opus_fft_impl(st, f2);
 
-            for (i, fp) in f2.iter().enumerate() {
-                let yr = f32::mul_add(fp.r, -t0[i], fp.i * t1[i]);
-                let yi = f32::mul_add(fp.i, t0[i], fp.r * t1[i]);
-                output[i * 2 * stride] = yr;
-                output[stride * (n2 - 1 - 2 * i)] = yi;
+            if stride == 1 {
+                crate::simd_enc::mdct_forward_post_stride1(f2, t0, t1, output);
+            } else {
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus mdct_forward non-fused IEEE-754 mul+add"
+                )]
+                for (i, fp) in f2.iter().enumerate() {
+                    let yr = fp.i * t1[i] - fp.r * t0[i];
+                    let yi = fp.r * t1[i] + fp.i * t0[i];
+                    output[i * 2 * stride] = yr;
+                    output[stride * (n2 - 1 - 2 * i)] = yi;
+                }
             }
         });
     }

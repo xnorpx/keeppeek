@@ -56,6 +56,7 @@ pub mod range_coder;
 pub mod rate;
 pub mod repacketizer;
 pub mod silk;
+pub(crate) mod simd_enc;
 
 pub use silk::{SilkResampler, SilkResamplerDown1_3, SilkResamplerDown1_6};
 
@@ -273,6 +274,10 @@ pub struct OpusEncoder {
     auto_bandwidth: Bandwidth,
     /// libopus `first`: no frame coded yet.
     first: bool,
+    /// libopus `prev_dtx`: previous frame was dropped by DTX.
+    prev_dtx: bool,
+    /// libopus `in_dtx`: DTX is in progress (the next inactive frame drops).
+    in_dtx: bool,
     /// libopus `bitrate_bps`: the bitrate of the packet being coded, from
     /// the user's `bitrate_bps`, the packet's budget and DRED's share.
     rate: i32,
@@ -585,20 +590,25 @@ const fn decide_dtx_mode(
     activity: bool,
     nb_no_activity_ms_q1: &mut i32,
     frame_size_ms_q1: i32,
+    in_dtx: &mut bool,
 ) -> bool {
     use silk::define::{MAX_CONSECUTIVE_DTX, NB_SPEECH_FRAMES_BEFORE_DTX};
+    let mut dtx_drop = false;
     if activity {
         *nb_no_activity_ms_q1 = 0;
-        return false;
-    }
-    *nb_no_activity_ms_q1 += frame_size_ms_q1;
-    if *nb_no_activity_ms_q1 > NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2 {
-        if *nb_no_activity_ms_q1 <= (NB_SPEECH_FRAMES_BEFORE_DTX + MAX_CONSECUTIVE_DTX) * 20 * 2 {
-            return true;
+    } else {
+        *nb_no_activity_ms_q1 += frame_size_ms_q1;
+        if *nb_no_activity_ms_q1 > NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2 {
+            if *nb_no_activity_ms_q1 <= (NB_SPEECH_FRAMES_BEFORE_DTX + MAX_CONSECUTIVE_DTX) * 20 * 2
+            {
+                dtx_drop = true;
+            } else {
+                *nb_no_activity_ms_q1 = NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2;
+            }
         }
-        *nb_no_activity_ms_q1 = NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2;
     }
-    false
+    *in_dtx = *nb_no_activity_ms_q1 >= NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2;
+    dtx_drop
 }
 
 /// libopus `DTX_ACTIVITY_THRESHOLD`: the activity probability of the signal
@@ -652,6 +662,10 @@ impl StereoWidthState {
 
 /// libopus `compute_stereo_width` (float build): how far the two channels
 /// of the input are from mono, 0 to 1, smoothed over about a second.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn compute_stereo_width(
     input: PcmInput<'_>,
     frame_size: usize,
@@ -673,9 +687,9 @@ fn compute_stereo_width(
         for k in 0..4 {
             let x = sample(2 * (i + k));
             let y = sample(2 * (i + k) + 1);
-            pxx = f32::mul_add(x, x, pxx);
-            pxy = f32::mul_add(x, y, pxy);
-            pyy = f32::mul_add(y, y, pyy);
+            pxx += x * x;
+            pxy += x * y;
+            pyy += y * y;
         }
         xx += pxx;
         xy += pxy;
@@ -688,10 +702,10 @@ fn compute_stereo_width(
         xy = 0.0;
         yy = 0.0;
     }
-    mem.xx = short_alpha.mul_add(xx - mem.xx, mem.xx);
+    mem.xx += short_alpha * (xx - mem.xx);
     // Written to avoid overflows on an abrupt change of sign.
-    mem.xy = short_alpha.mul_add(xy, (1.0 - short_alpha) * mem.xy);
-    mem.yy = short_alpha.mul_add(yy - mem.yy, mem.yy);
+    mem.xy = short_alpha * xy + (1.0 - short_alpha) * mem.xy;
+    mem.yy += short_alpha * (yy - mem.yy);
     mem.xx = mem.xx.max(0.0);
     mem.xy = mem.xy.max(0.0);
     mem.yy = mem.yy.max(0.0);
@@ -702,10 +716,10 @@ fn compute_stereo_width(
         let qrrt_yy = sqrt_yy.sqrt();
         // Inter-channel correlation.
         mem.xy = mem.xy.min(sqrt_xx * sqrt_yy);
-        let corr = mem.xy / sqrt_xx.mul_add(sqrt_yy, 1e-15);
+        let corr = mem.xy / (1e-15 + sqrt_xx * sqrt_yy);
         // Approximate loudness difference.
         let ldiff = (qrrt_xx - qrrt_yy).abs() / (1e-15 + qrrt_xx + qrrt_yy);
-        let width = corr.mul_add(-corr, 1.0).sqrt().min(1.0) * ldiff;
+        let width = (1.0 - corr * corr).sqrt().min(1.0) * ldiff;
         // Smoothing over one second, and a peak follower.
         mem.smoothed_width += (width - mem.smoothed_width) / frame_rate as f32;
         mem.max_follower = (mem.max_follower - 0.02 / frame_rate as f32).max(mem.smoothed_width);
@@ -717,6 +731,10 @@ fn compute_stereo_width(
 /// rather than SILK or Hybrid (opus_encode_native): between music's and
 /// speech's threshold by the voice estimate (Q7), speech's between mono's
 /// and stereo's by the stereo width, raised for VoIP, with hysteresis.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn compute_mode_threshold(
     application: Application,
     stereo_width: f32,
@@ -725,8 +743,8 @@ fn compute_mode_threshold(
 ) -> i32 {
     // libopus `mode_thresholds`: speech 64000 (mono) and 44000 (stereo),
     // music 10000 (whose stereo entry libopus uses for both).
-    let mode_voice = stereo_width.mul_add(44000.0, (1.0 - stereo_width) * 64000.0) as i32;
-    let mode_music = stereo_width.mul_add(10000.0, (1.0 - stereo_width) * 10000.0) as i32;
+    let mode_voice = (stereo_width * 44000.0 + (1.0 - stereo_width) * 64000.0) as i32;
+    let mode_music = (stereo_width * 10000.0 + (1.0 - stereo_width) * 10000.0) as i32;
     let voice_est_sq = voice_est * voice_est;
     let mut threshold = mode_music + ((voice_est_sq * (mode_voice - mode_music)) >> 14);
     // A bias towards SILK for VoIP, for its useful features.
@@ -950,6 +968,10 @@ fn push_delay_history(delay_buffer: &mut [f32], pcm: &mut [f32], frame_size: usi
 /// (opus_encoder.c:2202-2203), in the fixed-point arithmetic of the 16-bit
 /// SILK input.
 #[cfg(feature = "silk-fixed")]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus fixed-point window quantization"
+)]
 fn prefill_fade(x: i16, k: usize, fs: i32) -> i16 {
     let window = modes::default_mode().window;
     let inc = (48000 / fs).max(1) as usize;
@@ -1025,6 +1047,10 @@ fn push_silk_history(history: &mut [i16], frame: &[i16]) {
     }
 }
 
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus gain_fade non-fused IEEE-754 mul+add"
+)]
 fn gain_fade(pcm: &mut [f32], previous: f32, gain: f32, channels: usize, fs: i32) {
     let window = modes::default_mode().window;
     let inc = 48000 / fs as usize;
@@ -1032,7 +1058,7 @@ fn gain_fade(pcm: &mut [f32], previous: f32, gain: f32, channels: usize, fs: i32
     for (i, samples) in pcm.chunks_exact_mut(channels).enumerate() {
         let g = if i < overlap {
             let w = window[i * inc] * window[i * inc];
-            (1.0 - w).mul_add(previous, w * gain)
+            (1.0 - w) * previous + w * gain
         } else {
             gain
         };
@@ -1067,6 +1093,10 @@ fn pad_packet(output: &mut [u8], len: usize, total: usize) -> usize {
 
 /// libopus `stereo_fade` (opus_encoder.c:548-575): moves the two channels
 /// towards their mid by 1 - width, cross-fading over the overlap.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus stereo_fade non-fused IEEE-754 mul+add"
+)]
 fn stereo_fade(pcm: &mut [f32], g1: f32, g2: f32, fs: i32) {
     let window = modes::default_mode().window;
     let inc = (48000 / fs as usize).max(1);
@@ -1075,7 +1105,7 @@ fn stereo_fade(pcm: &mut [f32], g1: f32, g2: f32, fs: i32) {
     for (i, s) in pcm.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let g = if i < overlap {
             let w = window[i * inc] * window[i * inc];
-            (1.0 - w).mul_add(g1, w * g2)
+            (1.0 - w) * g1 + w * g2
         } else {
             g2
         };
@@ -1354,6 +1384,8 @@ macro_rules! empty_encoder {
             max_bandwidth: Bandwidth::Fullband,
             auto_bandwidth: Bandwidth::Fullband,
             first: true,
+            prev_dtx: false,
+            in_dtx: false,
             rate: 0,
             silk_allow_bandwidth_switch: false,
             silk_in_wb_without_variable_lp: false,
@@ -1522,6 +1554,8 @@ impl OpusEncoder {
         self.auto_bandwidth = Bandwidth::Fullband;
         self.silk_bw_switch = false;
         self.first = true;
+        self.prev_dtx = false;
+        self.in_dtx = false;
         self.prev_framesize = 0;
         self.energy_mask = None;
         self.width_mem = StereoWidthState::default();
@@ -1601,7 +1635,7 @@ impl OpusEncoder {
                     || self.silk_enc.stereo.prev_decode_only_middle != 0
                     || quiet(state_ref(&self.silk_enc_side)))
         } else if self.use_dtx {
-            self.nb_no_activity_ms_q1 >= silk::define::NB_SPEECH_FRAMES_BEFORE_DTX * 20 * 2
+            self.in_dtx
         } else {
             false
         }
@@ -2139,6 +2173,16 @@ impl OpusEncoder {
             if silk_use_dtx && voice_est > 100 {
                 mode = OpusMode::SilkOnly;
             }
+            // Don't switch mode in the middle of DTX (opus_encoder.c `70f1c41`).
+            if let Some(prev) = self.prev_enc_mode
+                && self.in_dtx
+            {
+                mode = if prev == OpusMode::CeltOnly {
+                    OpusMode::CeltOnly
+                } else {
+                    OpusMode::SilkOnly
+                };
+            }
             // C opus_encoder.c:1530-1532: a budget representing less than
             // 6 kb/s (9 kb/s for frames shorter than 20 ms) cannot carry
             // SILK — libopus's automatic choice switches to CELT-only mode,
@@ -2162,15 +2206,22 @@ impl OpusEncoder {
         }
 
         // Mode switches (opus_encoder.c:1540-1556): entering or leaving
-        // CELT-only adds a 5 ms CELT frame of redundancy. Going to CELT, this
-        // frame keeps the previous mode and the redundancy ends it.
+        // CELT-only adds a 5 ms CELT frame of redundancy. Going to CELT, stay
+        // in SILK/hybrid only if redundancy fits (`20d68dd`).
         let mut transition = FrameTransition::default();
         let prev = self.prev_enc_mode.unwrap_or(mode);
         if (prev == OpusMode::CeltOnly) != (mode == OpusMode::CeltOnly) {
             transition.redundancy = true;
             transition.celt_to_silk = mode != OpusMode::CeltOnly;
             if !transition.celt_to_silk {
-                if frame_size >= self.sampling_rate as usize / 100 {
+                if frame_size >= self.sampling_rate as usize / 100
+                    && compute_redundancy_bytes(
+                        max_data_bytes,
+                        self.rate,
+                        frame_rate,
+                        self.stream_channels,
+                    ) != 0
+                {
                     mode = prev;
                     transition.to_celt = true;
                 } else {
@@ -2876,7 +2927,11 @@ impl OpusEncoder {
                         mask_sum += m;
                     }
                 }
-                let masking_depth = (mask_sum / end as f32).mul_add(self.channels as f32, 0.2);
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus opus_encoder non-fused IEEE-754 mul+add"
+                )]
+                let masking_depth = (mask_sum / end as f32) * (self.channels as f32) + 0.2;
                 let rate_offset = ((srate * masking_depth) as i32).max(-2 * silk_bitrate / 3);
                 if matches!(
                     frame_bandwidth,
@@ -3210,13 +3265,23 @@ impl OpusEncoder {
                 output[0] = toc;
             }
             // A ready switch happens at the next packet, which prefills SILK
-            // again; within a multiframe packet only after its last frame
-            // (opus_encoder.c:2065).
-            let silk_can_switch = silk_switch_ready && !self.nonfinal_frame;
+            // again; never switch in the middle of DTX (`b587a66`).
+            let silk_can_switch = silk_switch_ready && !self.nonfinal_frame && !self.in_dtx;
             self.silk_opus_can_switch = silk_can_switch;
-            // SILK DTX: the packet is the ToC alone, and the frame does not
-            // count as coded (opus_encode_frame_native).
+            // SILK DTX: keep CELT's delay buffer current and restart CELT on
+            // the next frame (`564b724`).
             if pn_bytes == 0 {
+                let ebuf = self.encoder_buffer;
+                let total = (self.delay_compensation + frame_size) * self.channels;
+                push_delay_history(
+                    &mut self.delay_buffer[..ebuf * self.channels],
+                    &mut self.buf_celt_pcm[..total],
+                    frame_size,
+                    self.channels,
+                );
+                self.prev_enc_mode = Some(OpusMode::SilkOnly);
+                self.prev_dtx = true;
+                self.range_final = 0;
                 return Ok(1);
             }
             self.silk_bw_switch = silk_can_switch;
@@ -3397,9 +3462,14 @@ impl OpusEncoder {
             self.celt_enc.set_bitrate(celt::OPUS_BITRATE_MAX);
         }
         if mode != OpusMode::SilkOnly {
-            // No prediction across frames with OPUS_SET_PREDICTION_DISABLED.
-            self.celt_enc
-                .set_prediction(if self.prediction_disabled { 0 } else { 2 });
+            // Disable inter-frame prediction on reduced dependency, first frame,
+            // or immediately after DTX (`7ccc716`).
+            let celt_pred = if self.prediction_disabled || self.first || self.prev_dtx {
+                0
+            } else {
+                2
+            };
+            self.celt_enc.set_prediction(celt_pred);
         }
 
         // Leaving CELT, the packet starts with a 5 ms CELT frame of all
@@ -3469,10 +3539,12 @@ impl OpusEncoder {
             let celt_input: &[f32] = {
                 let n = frame_size * ch;
                 self.buf_celt_input.resize(n, 0.0);
-                for i in 0..frame_size {
-                    for c in 0..ch {
-                        self.buf_celt_input[c * frame_size + i] = self.buf_celt_pcm[i * ch + c];
-                    }
+                if ch == 1 {
+                    self.buf_celt_input[..frame_size]
+                        .copy_from_slice(&self.buf_celt_pcm[..frame_size]);
+                } else {
+                    let (left, right) = self.buf_celt_input[..n].split_at_mut(frame_size);
+                    crate::simd_enc::deinterleave_stereo_f32(&self.buf_celt_pcm[..n], left, right);
                 }
                 state_ref(&self.buf_celt_input)
             };
@@ -3527,13 +3599,21 @@ impl OpusEncoder {
         self.rc.done();
 
         self.first = false;
+        self.prev_dtx = false;
         self.prev_framesize = frame_size;
         // libopus's own DTX (decide_dtx_mode), where its analysis ran or the
         // frame is digital silence: after 200 ms without activity the frame
         // is sent as its ToC alone, with one coded frame every 400 ms.
         if self.use_dtx && !self.silk_use_dtx {
             let frame_ms_q1 = (2000 * frame_size as i64 / self.sampling_rate as i64) as i32;
-            if decide_dtx_mode(activity != 0, &mut self.nb_no_activity_ms_q1, frame_ms_q1) {
+            if decide_dtx_mode(
+                activity != 0,
+                &mut self.nb_no_activity_ms_q1,
+                frame_ms_q1,
+                &mut self.in_dtx,
+            ) {
+                self.prev_dtx = true;
+                self.range_final = 0;
                 self.prev_enc_mode = Some(next_prev_mode);
                 self.prev_channels = self.stream_channels;
                 output[0] = toc;
@@ -3541,6 +3621,7 @@ impl OpusEncoder {
             }
         } else {
             self.nb_no_activity_ms_q1 = 0;
+            self.in_dtx = false;
         }
 
         // C opus_encoder.c:2578-2589 (1.6.1): "In the unlikely case that the
@@ -4904,6 +4985,10 @@ fn opus_packet_parse(data: &[u8]) -> Result<FixedVec<&[u8], OPUS_MAX_PACKET_FRAM
 
 /// libopus `smooth_fade` into `in1`: `in1 = w*in2 + (1-w)*in1` with the
 /// squared CELT window `w` rising over `overlap` samples.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus smooth_fade non-fused IEEE-754 mul+add"
+)]
 fn smooth_fade_into_in1(
     in2: &[f32],
     in1: &mut [f32],
@@ -4917,12 +5002,16 @@ fn smooth_fade_into_in1(
         for i in 0..overlap {
             let w = window[i * inc] * window[i * inc];
             let k = i * channels + c;
-            in1[k] = (1.0 - w).mul_add(in1[k], w * in2[k]);
+            in1[k] = (1.0 - w) * in1[k] + w * in2[k];
         }
     }
 }
 
 /// libopus `smooth_fade` into `in2`: `in2 = w*in2 + (1-w)*in1`.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus smooth_fade non-fused IEEE-754 mul+add"
+)]
 fn smooth_fade_into_in2(
     in1: &[f32],
     in2: &mut [f32],
@@ -4936,7 +5025,7 @@ fn smooth_fade_into_in2(
         for i in 0..overlap {
             let w = window[i * inc] * window[i * inc];
             let k = i * channels + c;
-            in2[k] = (1.0 - w).mul_add(in1[k], w * in2[k]);
+            in2[k] = (1.0 - w) * in1[k] + w * in2[k];
         }
     }
 }
@@ -5303,6 +5392,50 @@ mod tests {
             result.is_err(),
             "Audio/48kHz encoder with frame_size=48 should return Err"
         );
+    }
+
+    #[test]
+    fn dtx_tracks_in_dtx_and_resumes_cleanly() {
+        let mut enc = OpusEncoder::new(48000, 1, Application::Voip).unwrap();
+        enc.set_dtx(true);
+        enc.set_bitrate(24000).unwrap();
+        let speech: Vec<i16> = (0..960)
+            .map(|i| ((i as f32 * 0.08).sin() * 12000.0) as i16)
+            .collect();
+        let silence = vec![0i16; 960];
+        let mut pkt = [0u8; 4000];
+
+        assert!(!enc.in_dtx());
+        for _ in 0..5 {
+            let n = enc.encode_i16(&speech, 960, &mut pkt).unwrap();
+            assert!(n > 2);
+        }
+        assert!(!enc.in_dtx());
+
+        let mut entered_dtx = false;
+        let mut saw_dtx_packet = false;
+        for _ in 0..45 {
+            let n = enc.encode_i16(&silence, 960, &mut pkt).unwrap();
+            if enc.in_dtx() {
+                entered_dtx = true;
+            }
+            if n <= 2 {
+                saw_dtx_packet = true;
+            }
+        }
+        assert!(
+            entered_dtx,
+            "encoder should report in_dtx after sustained silence"
+        );
+        assert!(
+            saw_dtx_packet,
+            "encoder should emit 1-byte DTX packets during silence"
+        );
+
+        // Resume speech cleanly after DTX.
+        let n = enc.encode_i16(&speech, 960, &mut pkt).unwrap();
+        assert!(n > 2);
+        assert!(!enc.in_dtx());
     }
 }
 

@@ -72,6 +72,10 @@ pub const E_PROB_MODEL: [[[u8; 42]; 2]; 4] = [
 
 pub const SMALL_ENERGY_ICDF: [u8; 3] = [2, 1, 0];
 
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus quant_bands non-fused IEEE-754 mul+add"
+)]
 fn loss_distortion(
     e_bands: &[f32],
     old_e_bands: &[f32],
@@ -85,13 +89,17 @@ fn loss_distortion(
         let off = c * len;
         for i in start..end.min(len) {
             let d = e_bands[off + i] - old_e_bands[off + i];
-            dist = d.mul_add(d, dist);
+            dist += d * d;
         }
     }
     dist.min(200.0)
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus quant_coarse_energy_impl non-fused IEEE-754 mul+add"
+)]
 fn quant_coarse_energy_impl(
     m: &CeltMode,
     start: usize,
@@ -123,7 +131,7 @@ fn quant_coarse_energy_impl(
             let x = e_bands[c * m.nb_ebands + i];
             let old_e_val = old_e_bands[c * m.nb_ebands + i];
             let old_e = old_e_val.max(-9.0);
-            let f = f32::mul_add(coef, -old_e, x) - prev[c];
+            let f = x - coef * old_e - prev[c];
 
             let mut qi = ((f + 0.5).floor() as i32).clamp(-32767, 32767);
 
@@ -174,9 +182,9 @@ fn quant_coarse_energy_impl(
 
             let q = qi as f32;
             error[c * m.nb_ebands + i] = f - q;
-            let tmp = f32::mul_add(coef, old_e, prev[c]) + q;
+            let tmp = coef * old_e + prev[c] + q;
             old_e_bands[c * m.nb_ebands + i] = tmp;
-            prev[c] = f32::mul_add(beta, -q, prev[c] + q);
+            prev[c] = prev[c] + q - beta * q;
         }
     }
 
@@ -184,6 +192,10 @@ fn quant_coarse_energy_impl(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus quant_coarse_energy non-fused IEEE-754 mul+add"
+)]
 pub fn quant_coarse_energy_advanced(
     m: &CeltMode,
     start: usize,
@@ -298,7 +310,7 @@ pub fn quant_coarse_energy_advanced(
         *delayed_intra = new_distortion;
     } else {
         let pred2 = PRED_COEF[lm] * PRED_COEF[lm];
-        *delayed_intra = pred2.mul_add(*delayed_intra, new_distortion);
+        *delayed_intra = pred2 * (*delayed_intra) + new_distortion;
     }
 }
 
@@ -387,6 +399,10 @@ pub fn unquant_coarse_energy(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus quant_fine_energy non-fused IEEE-754 mul+add"
+)]
 pub fn quant_fine_energy(
     m: &CeltMode,
     start: usize,
@@ -408,8 +424,7 @@ pub fn quant_fine_energy(
             enc.enc_bits(q as u32, bits as u32);
             // C (quant_bands.c): offset = (q+.5)*(1<<(14-bits))*(1/16384) - .5;
             // (multiply-then-scale, not /2^bits; matters for byte-exactness)
-            let offset =
-                ((q as f32 + 0.5) * (1i32 << (14 - bits)) as f32).mul_add(1.0 / 16384.0, -0.5);
+            let offset = ((q as f32 + 0.5) * (1i32 << (14 - bits)) as f32) * (1.0 / 16384.0) - 0.5;
             old_e_bands[c * m.nb_ebands + i] += offset;
             error[c * m.nb_ebands + i] -= offset;
         }

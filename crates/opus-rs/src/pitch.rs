@@ -79,157 +79,140 @@ fn xcorr_lags(x: &[f32], y: &[f32], out: &mut [f32], arch: crate::Arch) {
     let sse = arch != crate::Arch::Scalar;
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if let Some(avx2) = arch.avx2() {
-        use fearless_simd::Simd;
-        return avx2.vectorize(|| xcorr_lags_avx2(avx2, x, y, out));
+        xcorr_lags_avx2(avx2, x, y, out);
+        return;
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if let Some(avx2) = crate::arch::cpu_avx2() {
-        use fearless_simd::Simd;
-        return match sse {
-            true => avx2.vectorize(|| xcorr_lags_blocks::<64, true>(x, y, out, arch)),
-            false => avx2.vectorize(|| xcorr_lags_blocks::<64, false>(x, y, out, arch)),
-        };
-    }
-    match sse {
-        true => xcorr_lags_blocks::<32, true>(x, y, out, arch),
-        false => xcorr_lags_blocks::<32, false>(x, y, out, arch),
-    }
+    crate::simd_enc::xcorr_lags_non_fma(x, y, out, sse);
 }
 
 /// libopus `celt_pitch_xcorr_avx2`: eight lags at a time
 /// ([`xcorr_kernel_avx`]); the last `max_pitch % 8` lags are
 /// `celt_inner_prod_sse`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[inline(always)]
+#[inline]
 fn xcorr_lags_avx2(simd: fearless_simd::Avx2, x: &[f32], y: &[f32], out: &mut [f32]) {
     let groups = out.len() & !7;
-    for g in (0..groups).step_by(8) {
-        out[g..g + 8].copy_from_slice(&xcorr_kernel_avx(simd, x, &y[g..]));
+    if groups > 0 {
+        xcorr_groups_avx(simd, x, y, &mut out[..groups]);
     }
-    for (k, o) in out.iter_mut().enumerate().skip(groups) {
-        *o = inner_prod(x, &y[k..], x.len(), crate::Arch::Avx2);
+    let rem = out.len() - groups;
+    if rem > 0 {
+        for (k, o) in out.iter_mut().enumerate().skip(groups) {
+            *o = inner_prod(x, &y[k..], x.len(), crate::Arch::Avx2);
+        }
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fearless_simd::kernel!(
-    /// libopus `xcorr_kernel_avx`: the inner products of `x` with
-    /// `y[k..k + x.len()]` for eight lags `k`, each from eight fused
-    /// multiply-add sums of every eighth product (the last partial block
-    /// with zeros in the missing lanes), added as
-    /// ((s0 + s4) + (s1 + s5)) + ((s2 + s6) + (s3 + s7)).
-    fn xcorr_kernel_avx(simd: Avx2, x: &[f32], y: &[f32]) -> [f32; 8] {
+    /// libopus `celt_pitch_xcorr_avx2` main loop: computes all whole groups of
+    /// 8 lags inside a single AVX2+FMA kernel to avoid per-group dispatch overhead.
+    fn xcorr_groups_avx(simd: Avx2, x: &[f32], y: &[f32], out: &mut [f32]) {
         #[cfg(target_arch = "x86")]
         use core::arch::x86::*;
         #[cfg(target_arch = "x86_64")]
         use core::arch::x86_64::*;
         use fearless_simd::{Avx2, f32x8, prelude::*};
+
         let len = x.len();
-        let y = &y[..len + 7];
+        let groups = out.len();
+        assert!(y.len() >= groups + len - 1, "xcorr_groups_avx y too short");
         let load = |v: &[f32]| -> __m256 { f32x8::from_slice(simd, &v[..8]).into() };
-        let mut acc = [_mm256_setzero_ps(); 8];
-        let mut i = 0;
-        while i + 8 <= len {
-            let x0 = load(&x[i..]);
-            let yw = &y[i..][..15];
-            for (k, acc) in acc.iter_mut().enumerate() {
-                *acc = _mm256_fmadd_ps(x0, load(&yw[k..]), *acc);
-            }
-            i += 8;
-        }
-        if i != len {
-            let r = len - i;
-            let mut xb = [0.0f32; 8];
-            xb[..r].copy_from_slice(&x[i..]);
-            let x0 = load(&xb);
-            for (k, acc) in acc.iter_mut().enumerate() {
-                let mut yb = [0.0f32; 8];
-                yb[..r].copy_from_slice(&y[i + k..i + k + r]);
-                *acc = _mm256_fmadd_ps(x0, load(&yb), *acc);
-            }
-        }
-        // [s0+s4 s1+s5 s2+s6 s3+s7] of lag k in the low half, of lag k + 4
-        // in the high half; two horizontal adds finish each sum.
         let fold = |a: __m256, b: __m256| {
             _mm256_add_ps(
                 _mm256_permute2f128_ps::<0x20>(a, b),
                 _mm256_permute2f128_ps::<0x31>(a, b),
             )
         };
-        let s = _mm256_hadd_ps(
-            _mm256_hadd_ps(fold(acc[0], acc[4]), fold(acc[1], acc[5])),
-            _mm256_hadd_ps(fold(acc[2], acc[6]), fold(acc[3], acc[7])),
-        );
-        let s: f32x8<Avx2> = s.simd_into(simd);
-        s.to_array()
+        let len8 = len & !7;
+        let rem = len - len8;
+        let mut xb_tail = [0.0f32; 8];
+        if rem != 0 {
+            xb_tail[..rem].copy_from_slice(&x[len8..]);
+        }
+        let x_tail_v = load(&xb_tail);
+
+        for g in (0..groups).step_by(8) {
+            let yg = &y[g..g + len + 7];
+            let mut acc0 = _mm256_setzero_ps();
+            let mut acc1 = _mm256_setzero_ps();
+            let mut acc2 = _mm256_setzero_ps();
+            let mut acc3 = _mm256_setzero_ps();
+            let mut acc4 = _mm256_setzero_ps();
+            let mut acc5 = _mm256_setzero_ps();
+            let mut acc6 = _mm256_setzero_ps();
+            let mut acc7 = _mm256_setzero_ps();
+            let mut i = 0;
+            while i < len8 {
+                let x0 = load(&x[i..]);
+                let yw = &yg[i..i + 15];
+                acc0 = _mm256_fmadd_ps(x0, load(&yw[0..]), acc0);
+                acc1 = _mm256_fmadd_ps(x0, load(&yw[1..]), acc1);
+                acc2 = _mm256_fmadd_ps(x0, load(&yw[2..]), acc2);
+                acc3 = _mm256_fmadd_ps(x0, load(&yw[3..]), acc3);
+                acc4 = _mm256_fmadd_ps(x0, load(&yw[4..]), acc4);
+                acc5 = _mm256_fmadd_ps(x0, load(&yw[5..]), acc5);
+                acc6 = _mm256_fmadd_ps(x0, load(&yw[6..]), acc6);
+                acc7 = _mm256_fmadd_ps(x0, load(&yw[7..]), acc7);
+                i += 8;
+            }
+            if rem != 0 {
+                let mut acc = [acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7];
+                for (k, a) in acc.iter_mut().enumerate() {
+                    let mut yb = [0.0f32; 8];
+                    yb[..rem].copy_from_slice(&yg[len8 + k..len8 + k + rem]);
+                    *a = _mm256_fmadd_ps(x_tail_v, load(&yb), *a);
+                }
+                [acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7] = acc;
+            }
+            let s = _mm256_hadd_ps(
+                _mm256_hadd_ps(fold(acc0, acc4), fold(acc1, acc5)),
+                _mm256_hadd_ps(fold(acc2, acc6), fold(acc3, acc7)),
+            );
+            let s: f32x8<Avx2> = s.simd_into(simd);
+            s.store_slice(&mut out[g..g + 8]);
+        }
     }
 );
 
-/// [`xcorr_lags`] in blocks of `B` lags, then the rest in one block each of
-/// 32, 16, 8 and 4 lags and the last few. Its helpers take no closures so
-/// they inline into the caller's target features.
+/// `K` inner products of `x[..n]` with the `ys`, interleaved so they run in
+/// parallel. At the scalar level each sums its products in order
+/// (`celt_inner_prod_c`). At the x86 levels each is libopus's
+/// `celt_inner_prod_sse` (`dual_inner_prod_sse` is two of them): four
+/// running sums of every fourth product, added as (s0 + s2) + (s1 + s3),
+/// then the last `n % 4` products in order.
 #[inline(always)]
-fn xcorr_lags_blocks<const B: usize, const SSE: bool>(
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
+fn inner_prods<const K: usize>(
     x: &[f32],
-    y: &[f32],
-    out: &mut [f32],
+    ys: [&[f32]; K],
+    n: usize,
     arch: crate::Arch,
-) {
-    let (blocks, mut rest) = out.as_chunks_mut::<B>();
-    let mut y = y;
-    for o in blocks {
-        y = xcorr_block::<B, SSE>(x, y, o);
+) -> [f32; K] {
+    if arch != crate::Arch::Scalar {
+        return crate::simd_enc::inner_prods_sse(x, ys, n);
     }
-    for size in [32, 16, 8, 4] {
-        if size < B && rest.len() >= size {
-            let (o, r) = rest.split_at_mut(size);
-            y = xcorr_block::<B, SSE>(x, y, o);
-            rest = r;
+    let x = &x[..n];
+    let ys = ys.map(|y| &y[..n]);
+    let mut acc = [0.0f32; K];
+    for j in 0..n {
+        let xj = x[j];
+        for k in 0..K {
+            acc[k] += xj * ys[k][j];
         }
     }
-    if SSE {
-        let n = x.len();
-        let ys = |k: usize| &y[k..];
-        match rest.len() {
-            1 => rest.copy_from_slice(&inner_prods(x, [ys(0)], n, arch)),
-            2 => rest.copy_from_slice(&inner_prods(x, [ys(0), ys(1)], n, arch)),
-            3 => rest.copy_from_slice(&inner_prods(x, [ys(0), ys(1), ys(2)], n, arch)),
-            _ => {}
-        }
-    } else if !rest.is_empty() {
-        xcorr_block::<B, SSE>(x, y, rest);
-    }
-}
-
-/// The lags of `out` from the start of `y`; returns `y` from the next lag.
-#[inline(always)]
-fn xcorr_block<'a, const B: usize, const SSE: bool>(
-    x: &[f32],
-    y: &'a [f32],
-    out: &mut [f32],
-) -> &'a [f32] {
-    let w = &y[..x.len() + out.len() - 1];
-    let o = out;
-    match o.len() {
-        1 => o.copy_from_slice(&xcorr_kernel::<1, SSE>(x, w, [0.0; 1])),
-        2 => o.copy_from_slice(&xcorr_kernel::<2, SSE>(x, w, [0.0; 2])),
-        3 => o.copy_from_slice(&xcorr_kernel::<3, SSE>(x, w, [0.0; 3])),
-        4 => o.copy_from_slice(&xcorr_kernel::<4, SSE>(x, w, [0.0; 4])),
-        8 => o.copy_from_slice(&xcorr_kernel::<8, SSE>(x, w, [0.0; 8])),
-        16 => o.copy_from_slice(&xcorr_kernel::<16, SSE>(x, w, [0.0; 16])),
-        32 => o.copy_from_slice(&xcorr_kernel::<32, SSE>(x, w, [0.0; 32])),
-        _ => o.copy_from_slice(&xcorr_kernel::<B, SSE>(x, w, [0.0; B])),
-    }
-    &y[o.len()..]
+    acc
 }
 
 /// libopus `xcorr_kernel`: `sum[k]` plus the products `x[j] * y[j + k]`.
-/// The scalar kernel adds them in order. The SSE kernel
-/// (`xcorr_kernel_sse`) adds the even-`j` products in order to `sum[k]`
-/// and the odd-`j` ones in order to a second sum from zero, then adds the
-/// two; lanes do not interact, so any number of lags give the four-lag
-/// kernel's values.
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub(crate) fn xcorr_kernel<const L: usize, const SSE: bool>(
     x: &[f32],
     y: &[f32],
@@ -241,7 +224,7 @@ pub(crate) fn xcorr_kernel<const L: usize, const SSE: bool>(
         for (&xj, w) in x.iter().zip(y.windows(L)) {
             let w: &[f32; L] = w.try_into().unwrap();
             for k in 0..L {
-                even[k] = f32::mul_add(xj, w[k], even[k]);
+                even[k] += xj * w[k];
             }
         }
         return even;
@@ -252,8 +235,8 @@ pub(crate) fn xcorr_kernel<const L: usize, const SSE: bool>(
         let w: &[f32; L] = (&y[2 * p..2 * p + L]).try_into().unwrap();
         let v: &[f32; L] = (&y[2 * p + 1..2 * p + 1 + L]).try_into().unwrap();
         for k in 0..L {
-            even[k] = f32::mul_add(xp[0], w[k], even[k]);
-            odd[k] = f32::mul_add(xp[1], v[k], odd[k]);
+            even[k] += xp[0] * w[k];
+            odd[k] += xp[1] * v[k];
         }
     }
     if let [xj] = rem {
@@ -269,75 +252,15 @@ pub(crate) fn xcorr_kernel<const L: usize, const SSE: bool>(
     even
 }
 
-/// `K` inner products of `x[..n]` with the `ys`, interleaved so they run in
-/// parallel. At the scalar level each sums its products in order
-/// (`celt_inner_prod_c`). At the x86 levels each is libopus's
-/// `celt_inner_prod_sse` (`dual_inner_prod_sse` is two of them): four
-/// running sums of every fourth product, added as (s0 + s2) + (s1 + s3),
-/// then the last `n % 4` products in order.
-#[inline(always)]
-fn inner_prods<const K: usize>(
-    x: &[f32],
-    ys: [&[f32]; K],
-    n: usize,
-    arch: crate::Arch,
-) -> [f32; K] {
-    let x = &x[..n];
-    let ys = ys.map(|y| &y[..n]);
-    let mut acc = [0.0f32; K];
-    let mut j = 0;
-    if arch != crate::Arch::Scalar {
-        let mut lanes = [[0.0f32; 4]; K];
-        j = n & !3;
-        for (b, xb) in x[..j].as_chunks::<4>().0.iter().enumerate() {
-            for k in 0..K {
-                let yb = &ys[k][4 * b..4 * b + 4];
-                for l in 0..4 {
-                    lanes[k][l] = f32::mul_add(xb[l], yb[l], lanes[k][l]);
-                }
-            }
-        }
-        for k in 0..K {
-            let s = lanes[k];
-            acc[k] = (s[0] + s[2]) + (s[1] + s[3]);
-        }
-    }
-    for j in j..n {
-        for k in 0..K {
-            acc[k] = x[j].mul_add(ys[k][j], acc[k]);
-        }
-    }
-    acc
-}
-
 fn celt_fir5(x: &mut [f32], num: &[f32], n: usize) {
-    let mut mem = [0.0f32; 5];
-
-    let num0 = num[0];
-    let num1 = num[1];
-    let num2 = num[2];
-    let num3 = num[3];
-    let num4 = num[4];
-
-    for sample in &mut x[..n] {
-        let orig = *sample;
-        let mut sum = orig;
-        sum = num0.mul_add(mem[0], sum);
-        sum = num1.mul_add(mem[1], sum);
-        sum = num2.mul_add(mem[2], sum);
-        sum = num3.mul_add(mem[3], sum);
-        sum = num4.mul_add(mem[4], sum);
-
-        mem[4] = mem[3];
-        mem[3] = mem[2];
-        mem[2] = mem[1];
-        mem[1] = mem[0];
-        mem[0] = orig;
-
-        *sample = sum;
-    }
+    let num: [f32; 5] = num[..5].try_into().unwrap();
+    crate::simd_enc::celt_fir5_enc(&mut x[..n], &num);
 }
 
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn pitch_downsample(
     x: &[&[f32]],
     x_lp: &mut [f32],
@@ -356,12 +279,18 @@ pub fn pitch_downsample(
     // factor * i + offset] that lie inside x_k.
     let lp = &mut x_lp[1..len];
     lp.fill(0.0);
-    for x_k in &x[..c] {
-        let windows = x_k[factor - offset..]
-            .windows(2 * offset + 1)
-            .step_by(factor);
-        for (o, w) in lp.iter_mut().zip(windows) {
-            *o += 0.5f32.mul_add(w[offset], 0.25f32.mul_add(w[2 * offset], 0.25 * w[0]));
+    if factor == 2 {
+        for x_k in &x[..c] {
+            crate::simd_enc::pitch_downsample_accum_f2(lp, x_k);
+        }
+    } else {
+        for x_k in &x[..c] {
+            let windows = x_k[factor - offset..]
+                .windows(2 * offset + 1)
+                .step_by(factor);
+            for (o, w) in lp.iter_mut().zip(windows) {
+                *o += 0.5 * w[offset] + 0.25 * w[0] + 0.25 * w[2 * offset];
+            }
         }
     }
 
@@ -374,6 +303,10 @@ pub fn pitch_downsample(
 /// LPC from the decimated autocorrelation, lag-windowed, with a zero added,
 /// applied as a 5-tap FIR so the pitch search sees a flat spectrum with a
 /// sharp correlation peak.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn whiten_downsampled(x_lp: &mut [f32], len: usize, arch: crate::Arch) {
     let mut ac = [0.0f32; 5];
     autocorr(&x_lp[0..len], &mut ac, None, 0, 4, len, arch);
@@ -384,7 +317,7 @@ fn whiten_downsampled(x_lp: &mut [f32], len: usize, arch: crate::Arch) {
     // Lag windowing.
     for (i, slot) in ac.iter_mut().enumerate().skip(1) {
         let f = 0.008 * (i as f32);
-        *slot = (*slot * f).mul_add(-f, *slot);
+        *slot -= *slot * f * f;
     }
 
     let mut lpc_coeffs = [0.0f32; 4];
@@ -400,9 +333,9 @@ fn whiten_downsampled(x_lp: &mut [f32], len: usize, arch: crate::Arch) {
     let c1 = 0.8f32;
     let lpc2 = [
         lpc_coeffs[0] + c1,
-        c1.mul_add(lpc_coeffs[0], lpc_coeffs[1]),
-        c1.mul_add(lpc_coeffs[1], lpc_coeffs[2]),
-        c1.mul_add(lpc_coeffs[2], lpc_coeffs[3]),
+        lpc_coeffs[1] + c1 * lpc_coeffs[0],
+        lpc_coeffs[2] + c1 * lpc_coeffs[1],
+        lpc_coeffs[3] + c1 * lpc_coeffs[2],
         c1 * lpc_coeffs[3],
     ];
 
@@ -410,6 +343,10 @@ fn whiten_downsampled(x_lp: &mut [f32], len: usize, arch: crate::Arch) {
 }
 
 #[inline]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn pitch_downsample_boundary(x: &[&[f32]], x_lp: &mut [f32], c: usize, offset: usize) {
     {
         let mut val = 0.0f32;
@@ -417,7 +354,7 @@ fn pitch_downsample_boundary(x: &[&[f32]], x_lp: &mut [f32], c: usize, offset: u
             let idx_offset = offset;
             let idx_0 = 0;
             if idx_offset < x_k.len() {
-                val += 0.5f32.mul_add(x_k[idx_0], 0.25 * x_k[idx_offset]);
+                val += 0.5 * x_k[idx_0] + 0.25 * x_k[idx_offset];
             }
         }
         x_lp[0] = val;
@@ -425,6 +362,10 @@ fn pitch_downsample_boundary(x: &[&[f32]], x_lp: &mut [f32], c: usize, offset: u
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+)]
 fn find_best_pitch(
     xcorr: &[f32],
     y: &[f32],
@@ -470,7 +411,7 @@ fn find_best_pitch(
                 }
             }
         }
-        syy += y[i].mul_add(-y[i], y[i + len] * y[i + len]);
+        syy += y[i + len] * y[i + len] - y[i] * y[i];
         if syy < 1.0 {
             syy = 1.0;
         }
@@ -615,8 +556,12 @@ fn fine_xcorr(
 }
 
 /// pitch.c:447-450 (float build).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn compute_pitch_gain(xy: f32, xx: f32, yy: f32) -> f32 {
-    xy / xx.mul_add(yy, 1.0).sqrt()
+    xy / (1.0 + xx * yy).sqrt()
 }
 
 static SECOND_CHECK: [usize; 16] = [0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2];
@@ -656,11 +601,13 @@ pub fn remove_doubling(
 
     yy_lookup[0] = xx;
     let mut yy_curr = xx;
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+    )]
     for i in 1..=max_period {
-        yy_curr = x[max_period + n - i].mul_add(
-            -x[max_period + n - i],
-            x[max_period - i].mul_add(x[max_period - i], yy_curr),
-        );
+        yy_curr = yy_curr + x[max_period - i] * x[max_period - i]
+            - x[max_period + n - i] * x[max_period + n - i];
         // pitch.c:486: the running sum stays unclamped.
         yy_lookup[i] = yy_curr.max(0.0);
     }
@@ -712,11 +659,19 @@ pub fn remove_doubling(
             cont = 0.5 * prev_gain;
         }
 
-        let mut thresh = 0.7f32.mul_add(g0, -cont).max(0.3);
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+        )]
+        let mut thresh = (0.7 * g0 - cont).max(0.3);
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+        )]
         if t1 < 3 * min_period {
-            thresh = 0.85f32.mul_add(g0, -cont).max(0.4);
+            thresh = (0.85 * g0 - cont).max(0.4);
         } else if t1 < 2 * min_period {
-            thresh = 0.9f32.mul_add(g0, -cont).max(0.5);
+            thresh = (0.9 * g0 - cont).max(0.5);
         }
 
         if g1 > thresh {

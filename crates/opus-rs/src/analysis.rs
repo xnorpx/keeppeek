@@ -102,6 +102,10 @@ impl AnalysisPcm<'_> {
     /// libopus `downmix_float` / `downmix_int` with `c1 = 0`, `c2 = -2`: the
     /// sum of all channels of `y.len()` samples from `offset`, in the 16-bit
     /// scale; float input is capped at +6 dBFS.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus downmix_float non-fused IEEE-754 mul+add"
+    )]
     fn downmix(&self, y: &mut [f32], offset: usize, channels: usize) {
         let n = y.len();
         match *self {
@@ -111,7 +115,7 @@ impl AnalysisPcm<'_> {
                 }
                 for c in 1..channels {
                     for j in 0..n {
-                        y[j] = f32::mul_add(x[(j + offset) * channels + c], 32768.0, y[j]);
+                        y[j] += x[(j + offset) * channels + c] * 32768.0;
                     }
                 }
                 for v in y.iter_mut() {
@@ -137,7 +141,7 @@ impl AnalysisPcm<'_> {
                 }
                 for c in 1..channels {
                     for j in 0..n {
-                        y[j] = (x[(j + offset) * channels + c] as f32).mul_add(1.0 / 256.0, y[j]);
+                        y[j] += (x[(j + offset) * channels + c] as f32) * (1.0 / 256.0);
                     }
                 }
             }
@@ -146,7 +150,12 @@ impl AnalysisPcm<'_> {
 }
 
 /// libopus `fast_atan2f`.
+#[cfg(test)]
 #[inline]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus fast_atan2f non-fused IEEE-754 mul+add"
+)]
 fn fast_atan2f(y: f32, x: f32) -> f32 {
     const CA: f32 = 0.431_579_74;
     const CB: f32 = 0.678484; // libopus 0.67848403f
@@ -159,16 +168,17 @@ fn fast_atan2f(y: f32, x: f32) -> f32 {
         return 0.0;
     }
     if x2 < y2 {
-        let den = CB.mul_add(x2, y2) * CC.mul_add(x2, y2);
-        -x * y * CA.mul_add(x2, y2) / den + if y < 0.0 { -CE } else { CE }
+        let den = (y2 + CB * x2) * (y2 + CC * x2);
+        -x * y * (y2 + CA * x2) / den + if y < 0.0 { -CE } else { CE }
     } else {
-        let den = CB.mul_add(y2, x2) * CC.mul_add(y2, x2);
-        x * y * CA.mul_add(y2, x2) / den + if y < 0.0 { -CE } else { CE }
+        let den = (x2 + CB * y2) * (x2 + CC * y2);
+        x * y * (x2 + CA * y2) / den + if y < 0.0 { -CE } else { CE }
             - if x * y < 0.0 { -CE } else { CE }
     }
 }
 
 /// libopus `float2int`: round to the nearest integer, ties to even.
+#[cfg(test)]
 #[inline]
 fn float2int(x: f32) -> i32 {
     // Below 2^51 in magnitude, x + 1.5 * 2^52 lands where the f64 spacing
@@ -227,7 +237,7 @@ fn resampler_down2_hp(s: &mut [f32; 3], out: &mut [f32], input: &[f32]) -> f32 {
         out32_hp += x;
         s[2] = -in32 + x;
 
-        hp_ener = out32_hp.mul_add(out32_hp, hp_ener);
+        hp_ener += out32_hp * out32_hp;
         out[k] = 0.5 * out32;
     }
     hp_ener
@@ -375,6 +385,10 @@ impl TonalityAnalysisState {
     /// libopus `tonality_analysis`: add `len` samples (at the API rate) from
     /// `offset` of the frame and, once 20 ms at 24 kHz are buffered past the
     /// window's overlap, analyse them into the next `info` slot.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus tonality_analysis non-fused IEEE-754 mul+add"
+    )]
     fn tonality_analysis(
         &mut self,
         kfft: &KissFftState,
@@ -386,10 +400,6 @@ impl TonalityAnalysisState {
     ) {
         const N: usize = 480;
         const N2: usize = 240;
-        let pi4 = (core::f64::consts::PI
-            * core::f64::consts::PI
-            * core::f64::consts::PI
-            * core::f64::consts::PI) as f32;
 
         if !self.initialized {
             self.mem_fill = 240;
@@ -464,40 +474,17 @@ impl TonalityAnalysisState {
         }
 
         let mut tonality2 = [0.0f32; 240];
-        for i in 1..N2 {
-            let x1r = out[i].r + out[N - i].r;
-            let x1i = out[i].i - out[N - i].i;
-            let x2r = out[i].i + out[N - i].i;
-            let x2i = out[N - i].r - out[i].r;
-
-            let angle = (0.5 / core::f64::consts::PI) as f32 * fast_atan2f(x1i, x1r);
-            let d_angle = angle - self.angle[i];
-            let d2_angle = d_angle - self.d_angle[i];
-
-            let angle2 = (0.5 / core::f64::consts::PI) as f32 * fast_atan2f(x2i, x2r);
-            let d_angle2 = angle2 - angle;
-            let d2_angle2 = d_angle2 - d_angle;
-
-            let mut mod1 = d2_angle - float2int(d2_angle) as f32;
-            noisiness[i] = mod1.abs();
-            mod1 *= mod1;
-            mod1 *= mod1;
-
-            let mut mod2 = d2_angle2 - float2int(d2_angle2) as f32;
-            noisiness[i] += mod2.abs();
-            mod2 *= mod2;
-            mod2 *= mod2;
-
-            let avg_mod = 0.25 * 2.0f32.mul_add(mod2, self.d2_angle[i] + mod1);
-            // An extra delay of two frames in the detection.
-            tonality[i] = 1.0 / (40.0 * 16.0 * pi4).mul_add(avg_mod, 1.0) - 0.015;
-            // No delay, but less reliable.
-            tonality2[i] = 1.0 / (40.0 * 16.0 * pi4).mul_add(mod2, 1.0) - 0.015;
-
-            self.angle[i] = angle2;
-            self.d_angle[i] = d_angle2;
-            self.d2_angle[i] = mod2;
-        }
+        let mut bin_e_buf = [0.0f32; 240];
+        crate::simd_enc::tonality_bins_pass(
+            &out,
+            &mut self.angle,
+            &mut self.d_angle,
+            &mut self.d2_angle,
+            &mut tonality,
+            &mut tonality2,
+            &mut noisiness,
+            &mut bin_e_buf,
+        );
         for i in 2..N2 - 1 {
             let tt = min32(tonality2[i], max32(tonality2[i - 1], tonality2[i + 1]));
             tonality[i] = 0.9 * max32(tonality[i], tt - 0.1);
@@ -519,23 +506,13 @@ impl TonalityAnalysisState {
         let mut log_e = [0.0f32; NB_TBANDS];
         let mut band_tonality = [0.0f32; NB_TBANDS];
         let mut slope = 0.0f32;
-        let bin_e = |i: usize| {
-            f32::mul_add(
-                out[N - i].i,
-                out[N - i].i,
-                f32::mul_add(
-                    out[i].i,
-                    out[i].i,
-                    f32::mul_add(out[N - i].r, out[N - i].r, out[i].r * out[i].r),
-                ),
-            )
-        };
+        let bin_e = |i: usize| bin_e_buf[i];
         let scale_ener = |e: f32| (1.0 / 32768.0 / 32768.0) * e;
         // The energy of the very first band is special because of DC.
         {
             let x1r = 2.0 * out[0].r;
             let x2r = 2.0 * out[0].i;
-            let mut e = f32::mul_add(x2r, x2r, x1r * x1r);
+            let mut e = x1r * x1r + x2r * x2r;
             for i in 1..4 {
                 e += bin_e(i);
             }
@@ -549,8 +526,8 @@ impl TonalityAnalysisState {
             for i in TBANDS[b]..TBANDS[b + 1] {
                 let be = scale_ener(bin_e(i));
                 e += be;
-                t_e = f32::mul_add(be, max32(0.0, tonality[i]), t_e);
-                n_e = f32::mul_add(be * 2.0, 0.5 - noisiness[i], n_e);
+                t_e += be * max32(0.0, tonality[i]);
+                n_e += be * 2.0 * (0.5 - noisiness[i]);
             }
             // Extreme band energies could cause NaNs later.
             #[allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -605,9 +582,9 @@ impl TonalityAnalysisState {
             }
             max_frame_tonality = max32(
                 max_frame_tonality,
-                0.03f32.mul_add((b as i32 - NB_TBANDS as i32) as f32, 1.0) * frame_tonality,
+                (1.0 + 0.03 * (b as i32 - NB_TBANDS as i32) as f32) * frame_tonality,
             );
-            slope = f32::mul_add(band_tonality[b], (b as i32 - 8) as f32, slope);
+            slope += band_tonality[b] * (b as i32 - 8) as f32;
             self.prev_band_tonality[b] = band_tonality[b];
         }
 
@@ -635,7 +612,7 @@ impl TonalityAnalysisState {
             let boost = max32(0.0, leakage_to[b] - band_log2[b])
                 + max32(0.0, band_log2[b] - (leakage_from[b] + LEAKAGE_OFFSET));
             self.info[info_pos].leak_boost[b] =
-                255.min(64.0f64.mul_add(f64::from(boost), 0.5).floor() as i32) as u8;
+                255.min((0.5 + 64.0 * f64::from(boost)).floor() as i32) as u8;
         }
 
         let mut spec_variability = 0.0f32;
@@ -645,7 +622,7 @@ impl TonalityAnalysisState {
                 let mut dist = 0.0f32;
                 for k in 0..NB_TBANDS {
                     let tmp = self.log_e[i][k] - self.log_e[j][k];
-                    dist = tmp.mul_add(tmp, dist);
+                    dist += tmp * tmp;
                 }
                 if j != i {
                     mindist = min32(mindist, dist);
@@ -749,14 +726,14 @@ impl TonalityAnalysisState {
         for i in 0..8 {
             let mut sum = 0.0f32;
             for b in 0..16 {
-                sum = DCT_TABLE[i * 16 + b].mul_add(log_e[b], sum);
+                sum += DCT_TABLE[i * 16 + b] * log_e[b];
             }
             bfcc[i] = sum;
         }
         for i in 0..8 {
             let mut sum = 0.0f32;
             for b in 0..16 {
-                sum = (DCT_TABLE[i * 16 + b] * 0.5).mul_add(self.high_e[b] + self.low_e[b], sum);
+                sum += DCT_TABLE[i * 16 + b] * 0.5 * (self.high_e[b] + self.low_e[b]);
             }
             mid_e[i] = sum;
         }
@@ -767,7 +744,7 @@ impl TonalityAnalysisState {
             relative_e = 0.5;
         }
         frame_noisiness /= NB_TBANDS as f32;
-        let activity = (1.0 - frame_noisiness).mul_add(relative_e, frame_noisiness);
+        let activity = frame_noisiness + (1.0 - frame_noisiness) * relative_e;
         self.info[info_pos].activity = activity;
         frame_tonality = max_frame_tonality / (NB_TBANDS - NB_TONAL_SKIP_BANDS) as f32;
         frame_tonality = max32(frame_tonality, self.prev_tonality * 0.8);
@@ -783,30 +760,25 @@ impl TonalityAnalysisState {
         let mut features = [0.0f32; 25];
         let mem = &mut self.mem;
         for i in 0..4 {
-            features[i] = 1.4349f32.mul_add(
-                -self.cmean[i],
-                0.69693f32.mul_add(
-                    mem[i + 8],
-                    0.49195f32.mul_add(mem[i] + mem[i + 16], -0.12299 * (bfcc[i] + mem[i + 24])),
-                ),
-            );
+            features[i] = -0.12299 * (bfcc[i] + mem[i + 24])
+                + 0.49195 * (mem[i] + mem[i + 16])
+                + 0.69693 * mem[i + 8]
+                - 1.4349 * self.cmean[i];
         }
         for (cmean, &b) in self.cmean.iter_mut().zip(bfcc.iter()).take(4) {
-            *cmean = alpha.mul_add(b, (1.0 - alpha) * *cmean);
+            *cmean = (1.0 - alpha) * *cmean + alpha * b;
         }
         for i in 0..4 {
-            features[4 + i] =
-                0.31623f32.mul_add(mem[i] - mem[i + 16], 0.63246 * (bfcc[i] - mem[i + 24]));
+            features[4 + i] = 0.63246 * (bfcc[i] - mem[i + 24]) + 0.31623 * (mem[i] - mem[i + 16]);
         }
         for i in 0..3 {
-            features[8 + i] = 0.53452f32.mul_add(
-                -mem[i + 8],
-                0.26726f32.mul_add(-(mem[i] + mem[i + 16]), 0.53452 * (bfcc[i] + mem[i + 24])),
-            );
+            features[8 + i] = 0.53452 * (bfcc[i] + mem[i + 24])
+                - 0.26726 * (mem[i] + mem[i + 16])
+                - 0.53452 * mem[i + 8];
         }
         if self.count > 5 {
             for (std_val, &feat) in self.std.iter_mut().zip(features.iter()).take(9) {
-                *std_val = (alpha * feat).mul_add(feat, (1.0 - alpha) * *std_val);
+                *std_val = (1.0 - alpha) * *std_val + alpha * feat * feat;
             }
         }
         for i in 0..4 {
@@ -843,6 +815,10 @@ impl TonalityAnalysisState {
     /// libopus `tonality_get_info`: the analysis of the frame of `len`
     /// samples being coded, with the tonality, bandwidth and music
     /// probabilities of the neighbouring analysis frames folded in.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus tonality_get_info non-fused IEEE-754 mul+add"
+    )]
     pub(crate) fn get_info(&mut self, len: usize) -> AnalysisInfo {
         let det = DETECT_SIZE as isize;
         let write_pos = self.write_pos as isize;
@@ -955,15 +931,15 @@ impl TonalityAnalysisState {
             }
             let pos_vad = self.info[vpos as usize].activity_probability;
             prob_min = min32(
-                TRANSITION_PENALTY.mul_add(-(vad_prob - pos_vad), prob_avg) / prob_count,
+                (prob_avg - TRANSITION_PENALTY * (vad_prob - pos_vad)) / prob_count,
                 prob_min,
             );
             prob_max = max32(
-                TRANSITION_PENALTY.mul_add(vad_prob - pos_vad, prob_avg) / prob_count,
+                (prob_avg + TRANSITION_PENALTY * (vad_prob - pos_vad)) / prob_count,
                 prob_max,
             );
             prob_count += max32(0.1, pos_vad);
-            prob_avg = max32(0.1, pos_vad).mul_add(self.info[mpos as usize].music_prob, prob_avg);
+            prob_avg += max32(0.1, pos_vad) * self.info[mpos as usize].music_prob;
         }
         info_out.music_prob = prob_avg / prob_count;
         prob_min = min32(prob_avg / prob_count, prob_min);
@@ -986,14 +962,10 @@ impl TonalityAnalysisState {
                 pmax = max32(pmax, self.info[pos as usize].music_prob);
             }
             // Bias against switching on active audio.
-            pmin = max32(0.0, 0.1f32.mul_add(-vad_prob, pmin));
-            pmax = min32(1.0, 0.1f32.mul_add(vad_prob, pmax));
-            prob_min = 0.1f32
-                .mul_add(-(curr_lookahead as f32), 1.0)
-                .mul_add(pmin - prob_min, prob_min);
-            prob_max = 0.1f32
-                .mul_add(-(curr_lookahead as f32), 1.0)
-                .mul_add(pmax - prob_max, prob_max);
+            pmin = max32(0.0, pmin - 0.1 * vad_prob);
+            pmax = min32(1.0, pmax + 0.1 * vad_prob);
+            prob_min = prob_min + (1.0 - 0.1 * (curr_lookahead as f32)) * (pmin - prob_min);
+            prob_max = prob_max + (1.0 - 0.1 * (curr_lookahead as f32)) * (pmax - prob_max);
         }
         info_out.music_prob_min = prob_min;
         info_out.music_prob_max = prob_max;

@@ -85,7 +85,7 @@ pub fn silk_find_pitch_lags_fix(
 
     silk_bwexpander(&mut a_q12, pitch_lpc_order, 64881);
 
-    silk_lpc_analysis_filter(res, x, &a_q12, buf_len, pitch_lpc_order, 0);
+    crate::silk::simd_enc::silk_lpc_analysis_filter_i16(res, x, &a_q12, buf_len, pitch_lpc_order);
 
     if ps_enc.s_cmn.indices.signal_type != TYPE_NO_VOICE_ACTIVITY as i8
         && ps_enc.s_cmn.first_frame_after_reset == 0
@@ -206,7 +206,7 @@ pub fn silk_pitch_analysis_core(
     let mut target_ptr_idx = SF_LENGTH_4KHZ << 2;
     for k in 0..(nb_subfr >> 1) {
         let basis_ptr_idx = target_ptr_idx - MIN_LAG_4KHZ;
-        silk_pitch_xcorr(
+        crate::silk::simd_enc::silk_pitch_xcorr_i16(
             &frame_4khz[target_ptr_idx..],
             &frame_4khz[(target_ptr_idx - MAX_LAG_4KHZ)..],
             &mut xcorr32,
@@ -338,7 +338,7 @@ pub fn silk_pitch_analysis_core(
             let max_d = d_comp_indices[length_d_comp - 1] as usize;
             let lag_span = max_d - min_d + 1;
 
-            silk_pitch_xcorr(
+            crate::silk::simd_enc::silk_pitch_xcorr_i16(
                 &frame_8khz[target_ptr_8khz_idx..],
                 &frame_8khz[target_ptr_8khz_idx - max_d..],
                 &mut xcorr_comp[..lag_span],
@@ -642,7 +642,7 @@ fn silk_p_ana_calc_corr_st3(
         let lag_high = lag_range_ptr_curr[1] as i32;
         let lag_counter_total = (lag_high - lag_low + 1) as usize;
         assert!(lag_counter_total <= SCRATCH_SIZE);
-        silk_pitch_xcorr(
+        crate::silk::simd_enc::silk_pitch_xcorr_i16(
             &frame[target_ptr_idx..],
             &frame[(target_ptr_idx as i32 - start_lag as i32 - lag_high) as usize..],
             &mut xcorr32,

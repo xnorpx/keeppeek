@@ -149,12 +149,7 @@ pub fn silk_stereo_lr_to_ms(
 
     // Convert to basic mid/side signals. The mid overwrites the left input.
     let mut side = [0i16; MAX_FRAME_LENGTH + 2];
-    for n in 0..fl + 2 {
-        let sum = x1[n] as i32 + x2[n] as i32;
-        let diff = x1[n] as i32 - x2[n] as i32;
-        x1[n] = silk_rshift_round(sum, 1) as i16;
-        side[n] = silk_sat16(silk_rshift_round(diff, 1)) as i16;
-    }
+    crate::silk::simd_enc::silk_stereo_lr_to_ms_basic(x1, x2, &mut side[..fl + 2]);
     let mid = x1;
     let side = &mut side[..fl + 2];
 
@@ -169,20 +164,8 @@ pub fn silk_stereo_lr_to_ms(
     let mut hp_mid = [0i16; MAX_FRAME_LENGTH];
     let mut lp_side = [0i16; MAX_FRAME_LENGTH];
     let mut hp_side = [0i16; MAX_FRAME_LENGTH];
-    for n in 0..fl {
-        let sum = silk_rshift_round(
-            silk_add_lshift32(mid[n] as i32 + mid[n + 2] as i32, mid[n + 1] as i32, 1),
-            2,
-        );
-        lp_mid[n] = sum as i16;
-        hp_mid[n] = (mid[n + 1] as i32 - sum) as i16;
-        let sum = silk_rshift_round(
-            silk_add_lshift32(side[n] as i32 + side[n + 2] as i32, side[n + 1] as i32, 1),
-            2,
-        );
-        lp_side[n] = sum as i16;
-        hp_side[n] = (side[n + 1] as i32 - sum) as i16;
-    }
+    crate::silk::simd_enc::silk_stereo_lphp_split(mid, &mut lp_mid[..fl], &mut hp_mid[..fl]);
+    crate::silk::simd_enc::silk_stereo_lphp_split(side, &mut lp_side[..fl], &mut hp_side[..fl]);
 
     // Find energies and predictors.
     let is_10ms_frame = fl as i32 == 10 * fs_khz;

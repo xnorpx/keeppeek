@@ -16,25 +16,33 @@ const MIN_QGAIN_DB: i32 = 2;
 
 /// The gain that gives the warped filter `coefs` a zero mean log frequency
 /// response on a non-warped frequency scale.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn warped_gain(coefs: &[f32], lambda: f32) -> f32 {
     let lambda = -lambda;
     let order = coefs.len();
     let mut gain = coefs[order - 1];
     for &c in coefs[..order - 1].iter().rev() {
-        gain = lambda.mul_add(gain, c);
+        gain = c + lambda * gain;
     }
-    1.0 / lambda.mul_add(-gain, 1.0)
+    1.0 / (1.0 - lambda * gain)
 }
 
 /// Converts warped coefficients to monic pseudo-warped ones, limiting their
 /// largest magnitude to `limit` by bandwidth expansion of the true ones.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn warped_true2monic_coefs(coefs: &mut [f32], lambda: f32, limit: f32) {
     let order = coefs.len();
     let to_monic = |coefs: &mut [f32]| {
         for i in (1..order).rev() {
-            coefs[i - 1] = lambda.mul_add(-coefs[i], coefs[i - 1]);
+            coefs[i - 1] -= lambda * coefs[i];
         }
-        let gain = lambda.mul_add(-lambda, 1.0) / lambda.mul_add(coefs[0], 1.0);
+        let gain = (1.0 - lambda * lambda) / (1.0 + lambda * coefs[0]);
         for c in coefs.iter_mut() {
             *c *= gain;
         }
@@ -48,14 +56,14 @@ fn warped_true2monic_coefs(coefs: &mut [f32], lambda: f32, limit: f32) {
         }
         // Back to true warped coefficients.
         for i in 1..order {
-            coefs[i - 1] = lambda.mul_add(coefs[i], coefs[i - 1]);
+            coefs[i - 1] += lambda * coefs[i];
         }
         gain = 1.0 / gain;
         for c in coefs.iter_mut() {
             *c *= gain;
         }
-        let chirp = 0.99
-            - 0.1f32.mul_add(iter as f32, 0.8) * (maxabs - limit) / (maxabs * (ind + 1) as f32);
+        let chirp =
+            0.99 - (0.8 + 0.1 * iter as f32) * (maxabs - limit) / (maxabs * (ind + 1) as f32);
         silk_bwexpander_flp(coefs, chirp);
         gain = to_monic(coefs);
     }
@@ -63,14 +71,18 @@ fn warped_true2monic_coefs(coefs: &mut [f32], lambda: f32, limit: f32) {
 
 /// Limits the largest magnitude of `coefs` to `limit` by bandwidth
 /// expansion.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn limit_coefs(coefs: &mut [f32], limit: f32) {
     for iter in 0..10 {
         let (ind, maxabs) = max_abs(coefs);
         if maxabs <= limit {
             return;
         }
-        let chirp = 0.99
-            - 0.1f32.mul_add(iter as f32, 0.8) * (maxabs - limit) / (maxabs * (ind + 1) as f32);
+        let chirp =
+            0.99 - (0.8 + 0.1 * iter as f32) * (maxabs - limit) / (maxabs * (ind + 1) as f32);
         silk_bwexpander_flp(coefs, chirp);
     }
 }
@@ -94,6 +106,10 @@ fn max_abs(coefs: &[f32]) -> (usize, f32) {
 /// quantization offset type of an unvoiced frame. `pitch_res` is the pitch
 /// analysis residual of the frame; `x` the input from `la_shape` samples
 /// before the frame (`x - la_shape` in libopus).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn silk_noise_shape_analysis_flp(
     ps_enc: &mut SilkEncoderState,
     ctrl: &mut SilkEncoderControlFlp,
@@ -114,17 +130,15 @@ pub fn silk_noise_shape_analysis_flp(
     ctrl.coding_quality = silk_sigmoid(0.25 * (snr_adj_db - 20.0));
     if cmn.use_cbr == 0 {
         // Less coding SNR during low speech activity.
-        let b = (cmn.speech_activity_q8 as f32).mul_add(-(1.0 / 256.0), 1.0);
-        snr_adj_db =
-            (BG_SNR_DECR_dB * ctrl.coding_quality * 0.5f32.mul_add(ctrl.input_quality, 0.5) * b)
-                .mul_add(-b, snr_adj_db);
+        let b = 1.0 - cmn.speech_activity_q8 as f32 * (1.0 / 256.0);
+        snr_adj_db -=
+            BG_SNR_DECR_dB * ctrl.coding_quality * (0.5 + 0.5 * ctrl.input_quality) * b * b;
     }
     if signal_type == TYPE_VOICED {
-        snr_adj_db = HARM_SNR_INCR_dB.mul_add(ps_enc.ltp_corr, snr_adj_db);
+        snr_adj_db += HARM_SNR_INCR_dB * ps_enc.ltp_corr;
     } else {
-        snr_adj_db = (-0.4 * cmn.snr_db_q7 as f32)
-            .mul_add(1.0 / 128.0, 6.0)
-            .mul_add(1.0 - ctrl.input_quality, snr_adj_db);
+        snr_adj_db +=
+            (-0.4 * cmn.snr_db_q7 as f32 * (1.0 / 128.0) + 6.0) * (1.0 - ctrl.input_quality);
     }
 
     // Sparseness: the quantization offset of unvoiced frames.
@@ -154,9 +168,9 @@ pub fn silk_noise_shape_analysis_flp(
 
     // More bandwidth expansion for signals with high prediction gain.
     let strength = FIND_PITCH_WHITE_NOISE_FRACTION * ctrl.pred_gain;
-    let bw_exp = BANDWIDTH_EXPANSION / strength.mul_add(strength, 1.0);
+    let bw_exp = BANDWIDTH_EXPANSION / (1.0 + strength * strength);
     // More warping moves quantization noise up in frequency.
-    let warping = 0.01f32.mul_add(ctrl.coding_quality, cmn.warping_q16 as f32 / 65536.0);
+    let warping = cmn.warping_q16 as f32 / 65536.0 + 0.01 * ctrl.coding_quality;
 
     // Noise shaping AR filters and gains.
     let shape_win_length = cmn.shape_win_length as usize;
@@ -182,7 +196,7 @@ pub fn silk_noise_shape_analysis_flp(
             silk_autocorrelation_flp(&mut auto_corr[..shaping_order + 1], win, cmn.arch);
         }
         // White noise as a fraction of the energy.
-        auto_corr[0] += f32::mul_add(auto_corr[0], SHAPE_WHITE_NOISE_FRACTION, 1.0);
+        auto_corr[0] += auto_corr[0] * SHAPE_WHITE_NOISE_FRACTION + 1.0;
 
         let nrg = silk_schur_flp(&mut rc, &auto_corr, shaping_order);
         let ar = &mut ctrl.ar[k * MAX_SHAPE_LPC_ORDER..k * MAX_SHAPE_LPC_ORDER + shaping_order];
@@ -209,10 +223,9 @@ pub fn silk_noise_shape_analysis_flp(
 
     // Low-frequency shaping and noise tilt; less for noisy inputs.
     let mut strength = LOW_FREQ_SHAPING
-        * LOW_QUALITY_LOW_FREQ_SHAPING_DECR.mul_add(
-            (cmn.input_quality_bands_q15[0] as f32).mul_add(1.0 / 32768.0, -1.0),
-            1.0,
-        );
+        * (1.0
+            + LOW_QUALITY_LOW_FREQ_SHAPING_DECR
+                * (cmn.input_quality_bands_q15[0] as f32 * (1.0 / 32768.0) - 1.0));
     strength *= cmn.speech_activity_q8 as f32 * (1.0 / 256.0);
 
     let tilt = if signal_type == TYPE_VOICED {
@@ -221,14 +234,17 @@ pub fn silk_noise_shape_analysis_flp(
         for k in 0..nb_subfr {
             let b = 0.2 / fs_khz as f32 + 3.0 / ctrl.pitch_l[k] as f32;
             ctrl.lf_ma_shp[k] = -1.0 + b;
-            ctrl.lf_ar_shp[k] = b.mul_add(-strength, 1.0 - b);
+            ctrl.lf_ar_shp[k] = 1.0 - b - b * strength;
         }
-        ((1.0 - HP_NOISE_COEF) * HARM_HP_NOISE_COEF * cmn.speech_activity_q8 as f32)
-            .mul_add(-(1.0 / 256.0), -HP_NOISE_COEF)
+        -HP_NOISE_COEF
+            - (1.0 - HP_NOISE_COEF)
+                * HARM_HP_NOISE_COEF
+                * cmn.speech_activity_q8 as f32
+                * (1.0 / 256.0)
     } else {
         let b = 1.3 / fs_khz as f32;
         ctrl.lf_ma_shp[0] = -1.0 + b;
-        ctrl.lf_ar_shp[0] = (b * strength).mul_add(-0.6, 1.0 - b);
+        ctrl.lf_ar_shp[0] = 1.0 - b - b * strength * 0.6;
         for k in 1..nb_subfr {
             ctrl.lf_ma_shp[k] = ctrl.lf_ma_shp[0];
             ctrl.lf_ar_shp[k] = ctrl.lf_ar_shp[0];
@@ -241,10 +257,8 @@ pub fn silk_noise_shape_analysis_flp(
         // More for high bitrates or noisy input, less for less periodic
         // signals.
         let mut g = HARMONIC_SHAPING;
-        g = HIGH_RATE_OR_LOW_QUALITY_HARMONIC_SHAPING.mul_add(
-            (1.0 - ctrl.coding_quality).mul_add(-ctrl.input_quality, 1.0),
-            g,
-        );
+        g += HIGH_RATE_OR_LOW_QUALITY_HARMONIC_SHAPING
+            * (1.0 - (1.0 - ctrl.coding_quality) * ctrl.input_quality);
         g * f64::from(ps_enc.ltp_corr).sqrt() as f32
     } else {
         0.0
@@ -253,12 +267,10 @@ pub fn silk_noise_shape_analysis_flp(
     // Smoothing over subframes.
     let shape = &mut ps_enc.s_shape;
     for k in 0..nb_subfr {
-        shape.harm_shape_gain_smth = SUBFR_SMTH_COEF.mul_add(
-            harm_shape_gain - shape.harm_shape_gain_smth,
-            shape.harm_shape_gain_smth,
-        );
+        shape.harm_shape_gain_smth +=
+            SUBFR_SMTH_COEF * (harm_shape_gain - shape.harm_shape_gain_smth);
         ctrl.harm_shape_gain[k] = shape.harm_shape_gain_smth;
-        shape.tilt_smth = SUBFR_SMTH_COEF.mul_add(tilt - shape.tilt_smth, shape.tilt_smth);
+        shape.tilt_smth += SUBFR_SMTH_COEF * (tilt - shape.tilt_smth);
         ctrl.tilt[k] = shape.tilt_smth;
     }
 }

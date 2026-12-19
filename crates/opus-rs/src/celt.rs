@@ -254,6 +254,10 @@ impl Default for AnalysisInfo {
 /// long MDCT or `1 << lm` short ones, interleaved, their average for a mono
 /// stream of stereo input, scaled for the upsampling.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus compute_mdcts non-fused IEEE-754 mul+add"
+)]
 fn compute_mdcts(
     mode: &CeltMode,
     short_blocks: bool,
@@ -287,7 +291,7 @@ fn compute_mdcts(
     }
     if cc == 2 && channels == 1 {
         for i in 0..frame_size {
-            freq[i] = 0.5f32.mul_add(freq[frame_size + i], 0.5 * freq[i]);
+            freq[i] = 0.5 * freq[i] + 0.5 * freq[frame_size + i];
         }
     }
     upsample_scale_zero(freq, frame_size, upsample, channels);
@@ -338,6 +342,10 @@ fn patch_transient_decision(
 /// the channels in step, so the serial chains overlap. `tmp[c * len / 2..]`
 /// gets channel c's threshold; returns each channel's energy sum and peak.
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus transient_analysis non-fused IEEE-754 mul+add"
+)]
 fn transient_thresholds<const C: usize>(
     input: &[f32],
     len: usize,
@@ -356,7 +364,7 @@ fn transient_thresholds<const C: usize>(
                 let x = input[c * len + 2 * i + k];
                 let [mem0, mem1] = hp[c];
                 *y = mem0 + x;
-                hp[c] = [0.5f32.mul_add(mem1, mem0 - x), x - mem0];
+                hp[c] = [(mem0 - x) + 0.5 * mem1, x - mem0];
             }
             // The first 12 outputs are cleared: the filter has no memory.
             if i < 6 {
@@ -364,9 +372,9 @@ fn transient_thresholds<const C: usize>(
             }
             // C float build: PSHR32 is an identity, so x2 is the plain sum of
             // squares and mean += x2.
-            let x2 = f32::mul_add(y[1], y[1], y[0] * y[0]);
+            let x2 = y[0] * y[0] + y[1] * y[1];
             out[c].0 += x2;
-            fwd[c] = (1.0 - forward_decay).mul_add(fwd[c], x2);
+            fwd[c] = x2 + (1.0 - forward_decay) * fwd[c];
             tmp[c * len2 + i] = forward_decay * fwd[c];
         }
     }
@@ -374,7 +382,7 @@ fn transient_thresholds<const C: usize>(
     for i in (0..len2).rev() {
         for c in 0..C {
             let t = &mut tmp[c * len2 + i];
-            bwd[c] = 0.875f32.mul_add(bwd[c], *t);
+            bwd[c] = *t + 0.875 * bwd[c];
             *t = 0.125 * bwd[c];
             if *t > out[c].1 {
                 out[c].1 = *t;
@@ -470,6 +478,10 @@ const MAX_TF_TMP: usize = 176;
 const MAX_TF_LEVELS: usize = 4;
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus tf_analysis non-fused IEEE-754 mul+add"
+)]
 fn tf_analysis(
     mode: &CeltMode,
     len: usize,
@@ -517,7 +529,7 @@ fn tf_analysis(
                 *sum += level[j].abs();
             }
         }
-        let l1 = |sum: f32, lm: i32| ((lm as f32) * bias).mul_add(sum, sum);
+        let l1 = |sum: f32, lm: i32| sum + (lm as f32) * bias * sum;
 
         let mut best_l1 = l1(sums[0], if is_transient { lm } else { 0 });
         let mut best_level = 0;
@@ -802,26 +814,8 @@ fn comb_filter_const(
 ) {
     let y = &mut y[y_idx..y_idx + n];
     let xs = &x[x_idx..x_idx + n];
-    // x[x_idx + i - t + k - 2] is xk[i].
     let past = &x[x_idx - t - 2..x_idx - t + 2 + n];
-    let (x4, x3, x2, x1, x0) = (
-        &past[..n],
-        &past[1..n + 1],
-        &past[2..n + 2],
-        &past[3..n + 3],
-        &past[4..n + 4],
-    );
-    let sse = sse_groups(n, arch);
-    for i in 0..n {
-        y[i] = comb_tap(
-            i < sse,
-            xs[i],
-            [x0[i], x1[i], x2[i], x3[i], x4[i]],
-            g10,
-            g11,
-            g12,
-        );
-    }
+    crate::simd_enc::comb_filter_const_enc(y, xs, past, g10, g11, g12, arch != crate::Arch::Scalar);
 }
 
 /// The samples of a constant comb filter of `n` samples that libopus's
@@ -890,44 +884,23 @@ fn comb_filter(
     let g11 = g1 * PREFILTER_GAINS[tapset1 as usize][1];
     let g12 = g1 * PREFILTER_GAINS[tapset1 as usize][2];
 
-    let mut x1 = x[x_idx - t1 + 1];
-    let mut x2 = x[x_idx - t1];
-    let mut x3 = x[x_idx - t1 - 1];
-    let mut x4 = x[x_idx - t1 - 2];
-
-    let mut inner_overlap = overlap;
-    if g0 == g1 && t0 == t1 && tapset0 == tapset1 {
-        inner_overlap = 0;
-    }
-
-    let mut i = 0;
-    while i < inner_overlap && i < n {
-        let x0 = x[x_idx + i - t1 + 2];
-        let f = window[i] * window[i];
-        // celt.c:283-289: each gain is scaled by the window before use.
-        y[y_idx + i] = (f * g12).mul_add(
-            x0 + x4,
-            (f * g11).mul_add(
-                x1 + x3,
-                (f * g10).mul_add(
-                    x2,
-                    ((1.0 - f) * g02).mul_add(
-                        x[x_idx + i - t0 + 2] + x[x_idx + i - t0 - 2],
-                        ((1.0 - f) * g01).mul_add(
-                            x[x_idx + i - t0 + 1] + x[x_idx + i - t0 - 1],
-                            ((1.0 - f) * g00).mul_add(x[x_idx + i - t0], x[x_idx + i]),
-                        ),
-                    ),
-                ),
-            ),
+    let inner_overlap = if g0 == g1 && t0 == t1 && tapset0 == tapset1 {
+        0
+    } else {
+        overlap.min(n)
+    };
+    if inner_overlap > 0 {
+        crate::simd_enc::comb_filter_crossfade_enc(
+            &mut y[y_idx..y_idx + inner_overlap],
+            &x[x_idx..x_idx + inner_overlap],
+            &x[x_idx - t0 - 2..x_idx - t0 + 2 + inner_overlap],
+            &x[x_idx - t1 - 2..x_idx - t1 + 2 + inner_overlap],
+            &window[..inner_overlap],
+            [g00, g01, g02],
+            [g10, g11, g12],
         );
-
-        x4 = x3;
-        x3 = x2;
-        x2 = x1;
-        x1 = x0;
-        i += 1;
     }
+    let i = inner_overlap;
 
     if i < n {
         if g1 == 0.0 {
@@ -1253,12 +1226,16 @@ fn run_prefilter(
         *slot = sum_abs(&in_buf[start..start + frame_size]);
     }
 
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus run_prefilter non-fused IEEE-754 mul+add"
+    )]
     let cancel_pitch = if channels == 2 {
         // Stereo (celt_encoder.c:1555-1563): cancel if one channel gets
         // significantly worse, or neither gets significantly better.
         let thresh = [
-            0.01f32.mul_add(before[1], 0.25 * gain1 * before[0]),
-            0.01f32.mul_add(before[0], 0.25 * gain1 * before[1]),
+            0.25 * gain1 * before[0] + 0.01 * before[1],
+            0.25 * gain1 * before[1] + 0.01 * before[0],
         ];
         after[0] - before[0] > thresh[0]
             || after[1] - before[1] > thresh[1]
@@ -1481,6 +1458,10 @@ const fn hysteresis_decision(val: i32, thresholds: &[i32], hysteresis: &[i32], p
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus alloc_trim_analysis non-fused IEEE-754 mul+add"
+)]
 fn alloc_trim_analysis(
     mode: &CeltMode,
     x: &[f32],
@@ -1502,7 +1483,7 @@ fn alloc_trim_analysis(
         trim = 4.0;
     } else if equiv_rate < 80000 {
         let frac = (equiv_rate - 64000) >> 10;
-        trim = f32::mul_add(1.0 / 16.0, frac as f32, 4.0);
+        trim = 4.0 + (1.0 / 16.0) * (frac as f32);
     }
 
     if channels == 2 {
@@ -1522,8 +1503,8 @@ fn alloc_trim_analysis(
         }
         min_xc = min_xc.min(1.0);
 
-        let log_xc = celt_log2(sum.mul_add(-sum, 1.001));
-        let log_xc2 = (log_xc * 0.5).max(celt_log2(min_xc.mul_add(-min_xc, 1.001)));
+        let log_xc = celt_log2(1.001 - sum * sum);
+        let log_xc2 = (log_xc * 0.5).max(celt_log2(1.001 - min_xc * min_xc));
 
         trim += (-4.0f32).max(0.75 * log_xc);
         *stereo_saving = (*stereo_saving + 0.25).min(-0.5 * log_xc2);
@@ -1532,14 +1513,13 @@ fn alloc_trim_analysis(
     let mut diff = 0.0f32;
     for c in 0..channels {
         for i in 0..end - 1 {
-            diff = band_log_e[c * mode.nb_ebands + i]
-                .mul_add((2 + 2 * i as i32 - end as i32) as f32, diff);
+            diff += band_log_e[c * mode.nb_ebands + i] * (2 + 2 * i as i32 - end as i32) as f32;
         }
     }
     diff /= (channels * (end - 1)) as f32;
     trim -= (-2.0f32).max(2.0f32.min((diff + 1.0) / 6.0));
     trim -= surround_trim;
-    trim = 2.0f32.mul_add(-tf_estimate, trim);
+    trim -= 2.0 * tf_estimate;
     // A tilt of the tonality towards high frequencies lowers the trim.
     if analysis.valid {
         trim -= (-2.0f32).max(2.0f32.min(2.0 * (analysis.tonality_slope + 0.05)));
@@ -1571,25 +1551,22 @@ fn median5(v: &[f32]) -> f32 {
 /// and otherwise gives the same result in any order, so eight running
 /// maxima equal the sequential fold.
 fn max_abs(x: &[f32], init: f32) -> f32 {
-    let mut m = [init; 8];
-    let (blocks, rest) = x.as_chunks::<8>();
-    for b in blocks {
-        for (m, v) in m.iter_mut().zip(b) {
-            *m = m.max(v.abs());
-        }
-    }
-    rest.iter().chain(&m).fold(init, |m, v| m.max(v.abs()))
+    crate::simd_enc::max_abs_f32(x, init)
 }
 
 const TONE_LAGS: [usize; 8] = [0, 1, 2, 4, 8, 16, 32, 64];
 
 /// Adds x[i]*x[i+TONE_LAGS[j]] to acc[j] for i in start..end, j < K.
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus tone_lpc non-fused IEEE-754 mul+add"
+)]
 fn tone_sums<const K: usize>(acc: &mut [f32; 8], x: &[f32], start: usize, end: usize) {
     for i in start..end {
         let w = &x[i..=i + TONE_LAGS[K - 1]];
         for j in 0..K {
-            acc[j] = w[0].mul_add(w[TONE_LAGS[j]], acc[j]);
+            acc[j] += w[0] * w[TONE_LAGS[j]];
         }
     }
 }
@@ -1612,7 +1589,7 @@ fn tone_correlations(x: &[f32], nd: usize) -> [[f32; 3]; 6] {
             2 => tone_sums::<5>(&mut acc, x, start, end),
             3 => tone_sums::<6>(&mut acc, x, start, end),
             4 => tone_sums::<7>(&mut acc, x, start, end),
-            _ => tone_sums::<8>(&mut acc, x, start, end),
+            _ => crate::simd_enc::tone_sums_8(&mut acc, x, start, end),
         }
         r[t] = [acc[0], acc[t + 1], acc[t + 2]];
         start = end;
@@ -1622,6 +1599,10 @@ fn tone_correlations(x: &[f32], nd: usize) -> [[f32; 3]; 6] {
 
 // Port of celt_encoder.c tone_lpc / tone_detect (float path, no FIXED_POINT shifts).
 // `r` holds the first loop's r00, r01, r02 (tone_correlations).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus tone_lpc non-fused IEEE-754 mul+sub"
+)]
 fn tone_lpc(x: &[f32], len: usize, delay: usize, r: [f32; 3], lpc: &mut [f32; 2]) -> bool {
     // returns true on fail
     if len <= 2 * delay {
@@ -1632,17 +1613,17 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, r: [f32; 3], lpc: &mut [f32; 2]
     let mut r12: f32;
     let mut edges = 0.0f32;
     for i in 0..delay {
-        edges += x[i].mul_add(-x[i], x[len + i - 2 * delay] * x[len + i - 2 * delay]);
+        edges += x[len + i - 2 * delay] * x[len + i - 2 * delay] - x[i] * x[i];
     }
     r11 = r00 + edges;
     edges = 0.0;
     for i in 0..delay {
-        edges += x[i + delay].mul_add(-x[i + delay], x[len + i - delay] * x[len + i - delay]);
+        edges += x[len + i - delay] * x[len + i - delay] - x[i + delay] * x[i + delay];
     }
     let r22: f32 = r11 + edges;
     edges = 0.0;
     for i in 0..delay {
-        edges += x[i].mul_add(-x[i + delay], x[len + i - 2 * delay] * x[len + i - delay]);
+        edges += x[len + i - 2 * delay] * x[len + i - delay] - x[i] * x[i + delay];
     }
     r12 = r01 + edges;
     // Reverse and sum to get backward contribution (float: simple sums)
@@ -1652,13 +1633,14 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, r: [f32; 3], lpc: &mut [f32; 2]
     r11 = rr11;
     r02 = rr02;
     r12 = rr12;
-    let den = f32::mul_add(r01, -r01, r00 * r11);
+    let r01_sq = r01 * r01;
+    let den = r00 * r11 - r01_sq;
     if den < 0.001 * (r00 * r11) {
         return true;
     }
     // celt_encoder.c:1349-1356: the limits apply where the quotient
     // reaches 1 or 2.
-    let num1 = f32::mul_add(r01, -r12, r02 * r11);
+    let num1 = r02 * r11 - r01 * r12;
     lpc[1] = if num1 >= den {
         1.0
     } else if num1 <= -den {
@@ -1666,7 +1648,7 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, r: [f32; 3], lpc: &mut [f32; 2]
     } else {
         num1 / den
     };
-    let num0 = f32::mul_add(r02, -r01, r00 * r12);
+    let num0 = r00 * r12 - r02 * r01;
     lpc[0] = if 0.5 * num0 >= den {
         1.999999
     } else if 0.5 * num0 <= -den {
@@ -1680,8 +1662,12 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, r: [f32; 3], lpc: &mut [f32; 2]
 /// Whether 1 - lpc[0] z^-1 - lpc[1] z^-2 has complex roots: the float
 /// square plus the double product QCONST32(3.999999,29)*lpc[1] below 0,
 /// summed in double (celt_encoder.c:1383).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus tone_detect non-fused IEEE-754 mul+add"
+)]
 fn tone_has_complex_roots(lpc: [f32; 2]) -> bool {
-    3.999999f64.mul_add(f64::from(lpc[1]), f64::from(lpc[0] * lpc[0])) < 0.0
+    f64::from(lpc[0] * lpc[0]) + 3.999999f64 * f64::from(lpc[1]) < 0.0
 }
 
 /// The tone's frequency, acos(.5f*lpc[0])/delay (celt_encoder.c:1394):
@@ -1732,6 +1718,10 @@ fn tone_detect(in_buf: &[f32], cc: usize, n: usize, fs: i32) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus dynalloc_analysis non-fused IEEE-754 mul+add"
+)]
 fn dynalloc_analysis_simple(
     mode: &CeltMode,
     band_log_e: &[f32],
@@ -1762,10 +1752,8 @@ fn dynalloc_analysis_simple(
     let mut noise_floor = [0.0f32; CELT_NB_EBANDS];
     let mut max_depth = -31.9f32;
     for (i, slot) in noise_floor[..end].iter_mut().enumerate() {
-        *slot = (0.0062 * (i + 5) as f32).mul_add(
-            (i + 5) as f32,
-            0.0625f32.mul_add(mode.log_n[i] as f32, 0.5) + (9 - lsb_depth) as f32 - mode.e_means[i],
-        );
+        *slot = (0.0625 * (mode.log_n[i] as f32) + 0.5) + (9 - lsb_depth) as f32 - mode.e_means[i]
+            + 0.0062 * ((i + 5) as f32) * ((i + 5) as f32);
     }
     for c in 0..channels {
         for i in 0..end {
@@ -1872,7 +1860,7 @@ fn dynalloc_analysis_simple(
     // C 1184-1191: importance = floor(0.5+13*exp2(min(follower,4)))
     for i in start..end {
         let v = follower[i].min(4.0);
-        importance[i] = 13.0f32.mul_add(celt_exp2(v), 0.5).floor() as i32;
+        importance[i] = (13.0 * celt_exp2(v) + 0.5).floor() as i32;
     }
     if (!vbr || constrained_vbr) && !is_transient {
         for i in start..end {
@@ -1921,7 +1909,7 @@ fn dynalloc_analysis_simple(
     if analysis.valid {
         // C 1226-1230: leak_boost
         for i in start..end.min(19) {
-            follower[i] = f32::mul_add(1.0 / 64.0, analysis.leak_boost[i] as f32, follower[i]);
+            follower[i] += (1.0 / 64.0) * (analysis.leak_boost[i] as f32);
         }
     }
     // At high rates the first band gets up to 1.5 more (celt_encoder.c:1232).
@@ -2272,6 +2260,10 @@ impl CeltEncoder {
         self.analysis = *analysis;
     }
 
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus celt_encode_with_ec non-fused IEEE-754 mul+add"
+    )]
     fn encode_impl(
         &mut self,
         pcm: &[f32],
@@ -2371,12 +2363,8 @@ impl CeltEncoder {
                 }
             };
             if upsample == 1 {
-                for (y, &v) in syn.iter_mut().zip(input) {
-                    let x = scale(v);
-                    *y = x - m;
-                    m = x * coef;
-                }
-                self.preemph_mem[c] = m;
+                self.preemph_mem[c] =
+                    crate::simd_enc::celt_preemphasis_enc(syn, input, coef, m, need_clip);
                 continue;
             }
             for (chunk, &v) in syn.chunks_mut(upsample).zip(input) {
@@ -2649,8 +2637,7 @@ impl CeltEncoder {
             crate::bands::amp2log2(mode, eff_end, end, band_e2, band_log_e2, channels);
             for c in 0..channels {
                 for i in 0..end {
-                    band_log_e2[c * nb_ebands + i] =
-                        (lm as f32).mul_add(0.5, band_log_e2[c * nb_ebands + i]);
+                    band_log_e2[c * nb_ebands + i] += 0.5 * (lm as f32);
                 }
             }
         }
@@ -2690,9 +2677,9 @@ impl CeltEncoder {
                         m *= 0.5;
                     }
                     let width = (e_bands[i + 1] - e_bands[i]) as i32;
-                    mask_avg = f32::mul_add(m, width as f32, mask_avg);
+                    mask_avg += m * width as f32;
                     count += width;
-                    diff = f32::mul_add(m, (1 + 2 * i as i32 - mask_end as i32) as f32, diff);
+                    diff += m * (1 + 2 * i as i32 - mask_end as i32) as f32;
                 }
             }
             mask_avg /= count as f32;
@@ -2710,7 +2697,7 @@ impl CeltEncoder {
             }
             let mut count_dynalloc = 0;
             for i in 0..mask_end {
-                let lin = f32::mul_add(diff, (i as i32 - midband as i32) as f32, mask_avg);
+                let lin = mask_avg + diff * (i as i32 - midband as i32) as f32;
                 let mut unmask = if channels == 2 {
                     mask[i].max(mask[nb_ebands + i])
                 } else {
@@ -2757,7 +2744,7 @@ impl CeltEncoder {
             }
             frame_avg /= (end - start_band) as f32;
             let temporal_vbr = (frame_avg - self.spec_avg).clamp(-1.5, 3.0);
-            self.spec_avg = 0.02f32.mul_add(temporal_vbr, self.spec_avg);
+            self.spec_avg += 0.02 * temporal_vbr;
             temporal_vbr
         };
 
@@ -2785,8 +2772,7 @@ impl CeltEncoder {
             band_log_e2.copy_from_slice(band_log_e);
             for c in 0..channels {
                 for i in 0..end {
-                    band_log_e2[c * nb_ebands + i] =
-                        (lm as f32).mul_add(0.5, band_log_e2[c * nb_ebands + i]);
+                    band_log_e2[c * nb_ebands + i] += 0.5 * (lm as f32);
                 }
             }
             have_band_log_e2 = true;
@@ -2911,7 +2897,7 @@ impl CeltEncoder {
             for i in start_band..end {
                 let k = i + c * nb_ebands;
                 if (band_log_e[k] - self.old_band_e[k]).abs() < 2.0 {
-                    band_log_e[k] = 0.25f32.mul_add(-self.energy_error[k], band_log_e[k]);
+                    band_log_e[k] -= 0.25 * self.energy_error[k];
                 }
             }
         }

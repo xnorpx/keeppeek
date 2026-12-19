@@ -40,7 +40,13 @@ pub fn silk_find_pitch_lags_flp(
     let mut auto_corr = [0.0f32; MAX_FIND_PITCH_LPC_ORDER + 1];
     silk_autocorrelation_flp(&mut auto_corr[..order + 1], &wsig[..win_length], cmn.arch);
     // White noise as a fraction of the energy.
-    auto_corr[0] += f32::mul_add(auto_corr[0], FIND_PITCH_WHITE_NOISE_FRACTION, 1.0);
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+    )]
+    {
+        auto_corr[0] += auto_corr[0] * FIND_PITCH_WHITE_NOISE_FRACTION + 1.0;
+    }
 
     let mut refl_coef = [0.0f32; MAX_FIND_PITCH_LPC_ORDER];
     let res_nrg = silk_schur_flp(&mut refl_coef, &auto_corr, order);
@@ -55,11 +61,18 @@ pub fn silk_find_pitch_lags_flp(
     if i32::from(cmn.indices.signal_type) != TYPE_NO_VOICE_ACTIVITY
         && cmn.first_frame_after_reset == 0
     {
-        let mut thrhld = 0.6f32;
-        thrhld = 0.004f32.mul_add(-(order as f32), thrhld);
-        thrhld = (0.1 * cmn.speech_activity_q8 as f32).mul_add(-(1.0 / 256.0), thrhld);
-        thrhld = 0.15f32.mul_add(-((cmn.prev_signal_type >> 1) as f32), thrhld);
-        thrhld = (0.1 * cmn.input_tilt_q15 as f32).mul_add(-(1.0 / 32768.0), thrhld);
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+        )]
+        let thrhld = {
+            let mut t = 0.6f32;
+            t -= 0.004 * order as f32;
+            t -= 0.1 * cmn.speech_activity_q8 as f32 * (1.0 / 256.0);
+            t -= 0.15 * (cmn.prev_signal_type >> 1) as f32;
+            t -= 0.1 * cmn.input_tilt_q15 as f32 * (1.0 / 32768.0);
+            t
+        };
 
         let est = silk_pitch_analysis_core_flp(
             res,

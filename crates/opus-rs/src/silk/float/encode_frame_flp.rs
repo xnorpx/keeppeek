@@ -25,9 +25,12 @@ fn insert_frame(ps_enc: &mut SilkEncoderState, frame: &[i16]) {
     let start = ps_enc.s_cmn.ltp_mem_length as usize + LA_SHAPE_MS * ps_enc.s_cmn.fs_khz as usize;
     let x = &mut ps_enc.s_cmn.x_buf[start..start + frame_length];
     silk_short2float_array(x, &frame[..frame_length]);
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+    )]
     for i in 0..8 {
-        x[i * (frame_length >> 3)] =
-            ((1 - (i as i32 & 2)) as f32).mul_add(1e-6, x[i * (frame_length >> 3)]);
+        x[i * (frame_length >> 3)] += (1 - (i as i32 & 2)) as f32 * 1e-6;
     }
 }
 

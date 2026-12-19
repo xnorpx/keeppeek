@@ -153,11 +153,10 @@ pub fn silk_vad_get_sa_q8(ps_enc: &mut SilkEncoderState, p_in: &[i16], _n_in: us
 
         let mut sum_squared: i32 = 0;
         for s in 0..VAD_INTERNAL_SUBFRAMES {
-            sum_squared = 0;
-            for i in 0..dec_subframe_length {
-                let x_tmp = (x[x_offset[b] + i + dec_subframe_offset] >> 3) as i32;
-                sum_squared = silk_smlabb(sum_squared, x_tmp, x_tmp);
-            }
+            let start = x_offset[b] + dec_subframe_offset;
+            sum_squared = crate::silk::simd_enc::silk_vad_subframe_energy(
+                &x[start..start + dec_subframe_length],
+            );
 
             if s < VAD_INTERNAL_SUBFRAMES - 1 {
                 x_nrg[b] = silk_add_pos_sat32(x_nrg[b], sum_squared);

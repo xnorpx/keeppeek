@@ -100,6 +100,10 @@ fn hp_cutoff_with<T: Copy>(
 ///
 /// `B_Q28`/`A_Q28` are Q28 coefficients; the state `S` is 2 elements per
 /// channel (stride pass). Output is written with the same `stride` as the input.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn silk_biquad_res_float(
     input: &[f32],
     b_q28: &[i32; 3],
@@ -118,9 +122,9 @@ fn silk_biquad_res_float(
 
     for k in 0..len {
         let inval = input[k * stride];
-        let vout = b0.mul_add(inval, s[0]);
-        s[0] = b1.mul_add(inval, vout.mul_add(-a0, s[1]));
-        s[1] = b2.mul_add(inval, -vout * a1) + 1e-30;
+        let vout = s[0] + b0 * inval;
+        s[0] = s[1] - vout * a0 + b1 * inval;
+        s[1] = -vout * a1 + b2 * inval + 1e-30;
         output[k * stride] = vout;
     }
 }
@@ -181,6 +185,10 @@ pub fn hp_cutoff_float(
 /// DC-reject first-order high-pass filter (C `dc_reject()` float path,
 /// opus_encoder.c:507). `VERY_SMALL` matches `arch.h` float builds (1e-30f).
 /// Used for the CELT/hybrid input when the application is not VOIP.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn dc_reject_float(
     input: &[f32],
     cutoff_hz: i32,
@@ -195,24 +203,25 @@ pub fn dc_reject_float(
     let mut m0 = hp_mem[0];
     if channels == 2 {
         let mut m2 = hp_mem[2];
-        for i in 0..len {
-            let x0 = input[2 * i];
-            let x1 = input[2 * i + 1];
-            let out0 = x0 - m0;
-            let out1 = x1 - m2;
-            m0 = coef2.mul_add(m0, coef.mul_add(x0, 1e-30));
-            m2 = coef2.mul_add(m2, coef.mul_add(x1, 1e-30));
-            output[2 * i] = out0;
-            output[2 * i + 1] = out1;
+        for (inp, out) in input[..2 * len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(output[..2 * len].as_chunks_mut::<2>().0)
+        {
+            let x0 = inp[0];
+            let x1 = inp[1];
+            out[0] = x0 - m0;
+            out[1] = x1 - m2;
+            m0 = coef * x0 + 1e-30 + coef2 * m0;
+            m2 = coef * x1 + 1e-30 + coef2 * m2;
         }
         hp_mem[0] = m0;
         hp_mem[2] = m2;
     } else {
-        for i in 0..len {
-            let x = input[i];
-            let y = x - m0;
-            m0 = coef2.mul_add(m0, coef.mul_add(x, 1e-30));
-            output[i] = y;
+        for (&x, y) in input[..len].iter().zip(&mut output[..len]) {
+            *y = x - m0;
+            m0 = coef * x + 1e-30 + coef2 * m0;
         }
         hp_mem[0] = m0;
     }

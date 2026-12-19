@@ -94,11 +94,15 @@ pub fn silk_find_pred_coefs_flp(
     }
 
     // Limit on the total predictive coding gain.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+    )]
     let min_inv_gain = if ps_enc.s_cmn.first_frame_after_reset != 0 {
         1.0 / MAX_PREDICTION_POWER_GAIN_AFTER_RESET
     } else {
         let g = f64::from(ctrl.ltp_red_cod_gain / 3.0).exp2() as f32 / MAX_PREDICTION_POWER_GAIN;
-        g / 0.75f32.mul_add(ctrl.coding_quality, 0.25)
+        g / (0.25 + 0.75 * ctrl.coding_quality)
     };
 
     let mut nlsf_q15 = [0i16; MAX_LPC_ORDER];
@@ -146,6 +150,10 @@ pub fn silk_ltp_scale_ctrl_flp(
 /// libopus `silk_process_gains_FLP`: gain reduction for high LTP gains, a
 /// soft limit on the residual, the quantized gains, the quantization offset
 /// of voiced frames and the rate-distortion trade-off `lambda`.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn silk_process_gains_flp(
     ps_enc: &mut SilkEncoderState,
     ctrl: &mut SilkEncoderControlFlp,
@@ -157,19 +165,19 @@ pub fn silk_process_gains_flp(
 
     // Lower gains for a high LTP coding gain.
     if voiced {
-        let s = 0.5f32.mul_add(-silk_sigmoid(0.25 * (ctrl.ltp_red_cod_gain - 12.0)), 1.0);
+        let s = 1.0 - 0.5 * silk_sigmoid(0.25 * (ctrl.ltp_red_cod_gain - 12.0));
         for g in &mut ctrl.gains[..nb_subfr] {
             *g *= s;
         }
     }
 
     // Soft limit on the ratio of residual energy and squared gains.
-    let inv_max_sqr_val =
-        (f64::from(0.33f32 * (cmn.snr_db_q7 as f32).mul_add(-(1.0 / 128.0), 21.0)).exp2()
-            / f64::from(cmn.subfr_length)) as f32;
+    let inv_max_sqr_val = (f64::from(0.33f32 * (21.0 - cmn.snr_db_q7 as f32 * (1.0 / 128.0)))
+        .exp2()
+        / f64::from(cmn.subfr_length)) as f32;
     for k in 0..nb_subfr {
         let gain = ctrl.gains[k];
-        let gain = f64::from(ctrl.res_nrg[k].mul_add(inv_max_sqr_val, gain * gain)).sqrt() as f32;
+        let gain = f64::from(ctrl.res_nrg[k] * inv_max_sqr_val + gain * gain).sqrt() as f32;
         ctrl.gains[k] = gain.min(32767.0);
     }
 
@@ -193,9 +201,7 @@ pub fn silk_process_gains_flp(
     // A larger offset for voiced frames with a low LTP gain or a high tilt.
     if voiced {
         cmn.indices.quant_offset_type = i8::from(
-            (cmn.input_tilt_q15 as f32)
-                .mul_add(1.0 / 32768.0, ctrl.ltp_red_cod_gain)
-                .partial_cmp(&1.0)
+            (ctrl.ltp_red_cod_gain + cmn.input_tilt_q15 as f32 * (1.0 / 32768.0)).partial_cmp(&1.0)
                 != Some(core::cmp::Ordering::Greater),
         );
     }
@@ -204,18 +210,10 @@ pub fn silk_process_gains_flp(
         SILK_QUANTIZATION_OFFSETS_Q10[(cmn.indices.signal_type >> 1) as usize]
             [cmn.indices.quant_offset_type as usize],
     ) / 1024.0;
-    ctrl.lambda = LAMBDA_QUANT_OFFSET.mul_add(
-        quant_offset,
-        LAMBDA_CODING_QUALITY.mul_add(
-            ctrl.coding_quality,
-            LAMBDA_INPUT_QUALITY.mul_add(
-                ctrl.input_quality,
-                (LAMBDA_SPEECH_ACT * cmn.speech_activity_q8 as f32).mul_add(
-                    1.0 / 256.0,
-                    LAMBDA_DELAYED_DECISIONS
-                        .mul_add(cmn.n_states_delayed_decision as f32, LAMBDA_OFFSET),
-                ),
-            ),
-        ),
-    );
+    ctrl.lambda = LAMBDA_OFFSET
+        + LAMBDA_DELAYED_DECISIONS * cmn.n_states_delayed_decision as f32
+        + LAMBDA_SPEECH_ACT * cmn.speech_activity_q8 as f32 * (1.0 / 256.0)
+        + LAMBDA_INPUT_QUALITY * ctrl.input_quality
+        + LAMBDA_CODING_QUALITY * ctrl.coding_quality
+        + LAMBDA_QUANT_OFFSET * quant_offset;
 }

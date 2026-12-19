@@ -71,7 +71,13 @@ pub fn silk_find_lpc_fix(
             let mut a_tmp_q12 = [0i16; MAX_LPC_ORDER];
             silk_nlsf2a(&mut a_tmp_q12, &nlsf0_q15, d);
 
-            silk_lpc_analysis_filter(&mut lpc_res, x, &a_tmp_q12, lpc_res_len, d, 0);
+            crate::silk::simd_enc::silk_lpc_analysis_filter_i16(
+                &mut lpc_res,
+                x,
+                &a_tmp_q12,
+                lpc_res_len,
+                d,
+            );
 
             let mut res_nrg0: i32 = 0;
             let mut rshift0: i32 = 0;
@@ -153,13 +159,12 @@ pub fn silk_residual_energy_fix(
     let mut lpc_res = [0i16; (MAX_NB_SUBFR / 2) * (MAX_LPC_ORDER + MAX_SUB_FRAME_LENGTH)];
 
     for i in 0..(nb_subfr as usize >> 1) {
-        silk_lpc_analysis_filter(
+        crate::silk::simd_enc::silk_lpc_analysis_filter_i16(
             &mut lpc_res,
             &x[x_ptr_idx..],
             &a_q12[i],
             (MAX_NB_SUBFR >> 1) * offset,
             lpc_order as usize,
-            0,
         );
 
         let mut lpc_res_idx = lpc_order as usize;
@@ -221,11 +226,7 @@ pub fn silk_burg_modified_fix(
     // Autocorrelations, added over subframes. The noise corresponds to at
     // least a unit pulse.
     let total_len = subfr_length * nb_subfr;
-    let mut c0_64: i64 = 1;
-    for &sample in &x[..total_len] {
-        let s = sample as i64;
-        c0_64 += s * s;
-    }
+    let c0_64: i64 = 1 + crate::silk::simd_enc::silk_sum_sqr_i64(&x[..total_len]);
 
     let lz = silk_clz64(c0_64);
     let rshifts = (32 + 1 + N_BITS_HEAD_ROOM - lz).clamp(MIN_RSHIFTS, MAX_RSHIFTS);
@@ -243,11 +244,11 @@ pub fn silk_burg_modified_fix(
         for s in 0..nb_subfr {
             let x_ptr = s * subfr_length;
             for n in 1..=d {
-                let mut sum: i64 = 0;
                 let lim = subfr_length - n;
-                for i in 0..lim {
-                    sum += (x[x_ptr + i] as i64) * (x[x_ptr + i + n] as i64);
-                }
+                let sum = crate::silk::simd_enc::silk_inner_prod16_i64(
+                    &x[x_ptr..x_ptr + lim],
+                    &x[x_ptr + n..x_ptr + n + lim],
+                );
                 c_first_row[n - 1] =
                     c_first_row[n - 1].wrapping_add(silk_rshift64(sum, rshifts) as i32);
             }
@@ -258,7 +259,13 @@ pub fn silk_burg_modified_fix(
             let x_ptr = s * subfr_length;
             let fast_n = subfr_length - d;
 
-            silk_pitch_xcorr(&x[x_ptr..], &x[x_ptr + 1..], &mut xcorr[..d], fast_n, d);
+            crate::silk::simd_enc::silk_pitch_xcorr_i16(
+                &x[x_ptr..],
+                &x[x_ptr + 1..],
+                &mut xcorr[..d],
+                fast_n,
+                d,
+            );
 
             for n in 1..=d {
                 let mut tail: i32 = 0;

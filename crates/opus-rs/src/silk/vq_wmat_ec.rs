@@ -32,9 +32,32 @@ pub fn silk_vq_wmat_ec(
     *ind = 0;
 
     let l = l as usize;
-    let rows = cb_q7[..l].iter().zip(&cb_gain_q7[..l]).zip(&cl_q5[..l]);
-    for (k, ((cb_row, &gain_tmp_q7), &cl_q5)) in rows.enumerate() {
-        let gain_tmp_q7 = gain_tmp_q7 as i32;
+    let mut k = 0;
+    while k + 4 <= l {
+        let rows4: &[[i8; LTP_ORDER]; 4] = cb_q7[k..k + 4].try_into().unwrap();
+        let sums = crate::silk::simd_enc::silk_vq_wmat_ec_quad_errors(&neg_xx_q24, xx, rows4);
+        for (j, &sum1_q15) in sums.iter().enumerate() {
+            if sum1_q15 >= 0 {
+                let idx = k + j;
+                let gain_tmp_q7 = cb_gain_q7[idx] as i32;
+                let penalty = silk_lshift((gain_tmp_q7 - max_gain_q7).max(0), 11);
+                let bits_res_q8 =
+                    silk_smulbb(subfr_len, silk_lin2log(sum1_q15 + penalty) - (15 << 7));
+                let bits_tot_q8 = bits_res_q8 + ((cl_q5[idx] as i32) << (3 - 1));
+                if bits_tot_q8 <= *rate_dist_q7 {
+                    *rate_dist_q7 = bits_tot_q8;
+                    *res_nrg_q15 = sum1_q15 + penalty;
+                    *ind = idx as i8;
+                    *gain_q7_out = gain_tmp_q7;
+                }
+            }
+        }
+        k += 4;
+    }
+    for idx in k..l {
+        let cb_row = &cb_q7[idx];
+        let gain_tmp_q7 = cb_gain_q7[idx] as i32;
+        let cl_q5 = cl_q5[idx];
 
         sum1_q15 = 32801;
 
@@ -77,7 +100,7 @@ pub fn silk_vq_wmat_ec(
             if bits_tot_q8 <= *rate_dist_q7 {
                 *rate_dist_q7 = bits_tot_q8;
                 *res_nrg_q15 = sum1_q15 + penalty;
-                *ind = k as i8;
+                *ind = idx as i8;
                 *gain_q7_out = gain_tmp_q7;
             }
         }
