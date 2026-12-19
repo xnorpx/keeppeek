@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a5ffce06.js";
+            window.path_to_searchindex_js = "searchindex-1c9bcaad.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-41edea56.js"></script>
+        <script src="toc-76de8363.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -2447,7 +2447,7 @@ snapshots = true
 </table>
 </div>
 <h2 id="reference-python-example"><a class="header" href="#reference-python-example">Reference Python example</a></h2>
-<p><a href="https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service"><code>examples/object_detection_service/</code></a> is a minimal Python reference service for interoperability demos and CI. It is <strong>not</strong> a production detector product.</p>
+<p><a href="https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service"><code>examples/object_detection_service/</code></a> is a minimal Python reference service for interoperability demos and CI. It is <strong>not</strong> a production detector product. To forward sampled FFmpeg JPEGs to CodeProject.AI Server or Blue Onyx instead of local Ultralytics weights, see <a href="#codeprojectai-and-blue-onyx-adapter">CodeProject.AI and Blue Onyx adapter</a>.</p>
 <ul>
 <li><strong>Prerequisites:</strong> Python <code>3.12+</code> installed directly into the interpreter (do not use virtual environments), <code>ffmpeg</code> on <code>PATH</code>, an active H.264 or H.265 source, and a server advertising <code>keeppeek.event-publication.v1</code>.</li>
 <li><strong>Bindings:</strong> Run <code>generate_protos.py</code> to generate MIT-licensed bindings from <code>api/webrtc.proto</code>. Never copy wire types by hand.</li>
@@ -2489,6 +2489,125 @@ snapshots = true
 </table>
 </div>
 <p>Start client development with the MIT-licensed <a href="https://github.com/xnorpx/keeppeek/tree/main/api">public API</a> and the <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/computer-vision.md">computer-vision scenario</a>. Verify live <code>ServerCapabilities</code> before assuming a build enables a given scenario workload.</p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="codeprojectai-and-blue-onyx-adapter"><a class="header" href="#codeprojectai-and-blue-onyx-adapter">CodeProject.AI and Blue Onyx adapter</a></h1>
+<p>Connect an existing CodeProject.AI Server or Blue Onyx instance to KeepPeek without installing local Python ML runtimes. The adapter subscribes to a live KeepPeek WebRTC stream and converts every Nth decoded frame to JPEG with FFmpeg. It posts each JPEG to <code>/v1/vision/detection</code> and publishes <code>person</code> and <code>vehicle</code> events back to KeepPeek.</p>
+<p>Model hosting stays in CodeProject.AI or Blue Onyx, and camera recording stays in KeepPeek. For the general external-analysis contract and latency model, see <a href="#external-analysis">External analysis</a>.</p>
+<h2 id="how-the-adapter-works"><a class="header" href="#how-the-adapter-works">How the adapter works</a></h2>
+<ol>
+<li>The adapter authenticates to KeepPeek and subscribes to an RTP <code>H.264</code> or <code>H.265</code> video stream (use <code>sub</code> for lower decode load).</li>
+<li>A single persistent <code>ffmpeg</code> process decodes the stream and converts every Nth decoded frame (<code>--frame-step</code>) directly to JPEG.</li>
+<li>The adapter posts each sampled JPEG as <code>multipart/form-data</code> (<code>image</code> and <code>min_confidence</code>) to CodeProject.AI or Blue Onyx.</li>
+<li>Normalized <code>person</code> and <code>vehicle</code> bounding boxes publish back to KeepPeek as metadata-only events over <code>keeppeek.event-publication.v1</code>.</li>
+</ol>
+<p>When the detector host falls behind the camera frame rate, the adapter drops the oldest pending JPEG instead of growing a backlog. Recording and live viewing in KeepPeek continue unaffected if the adapter or detector restarts.</p>
+<h2 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h2>
+<ul>
+<li><strong>Python <code>3.12</code> or newer</strong> installed directly into the interpreter. Do not create a Python virtual environment.</li>
+<li><strong>FFmpeg</strong> on <code>PATH</code>. Run <code>ffmpeg -version</code> to check the installation before starting the adapter.</li>
+<li><strong>KeepPeek</strong> with an online <code>H.264</code> or <code>H.265</code> camera and a dedicated <strong>Administrator</strong> access key from <strong>Settings → Access</strong> (<a href="#authentication-and-access-control">Authentication and access control</a>).</li>
+<li><strong>CodeProject.AI Server or Blue Onyx</strong> reachable over HTTP or HTTPS (both default to port <code>32168</code>).</li>
+</ul>
+<h2 id="1-install-dependencies-and-generate-bindings"><a class="header" href="#1-install-dependencies-and-generate-bindings">1. Install dependencies and generate bindings</a></h2>
+<p>Run these commands from <a href="https://github.com/xnorpx/keeppeek/tree/main/examples/object_detection_service"><code>examples/object_detection_service</code></a>. The adapter uses <code>requirements-conformance.txt</code> and does not need Ultralytics or PyTorch. Add <code>--break-system-packages</code> on externally managed Homebrew or Debian Python interpreters.</p>
+<p>macOS or Linux:</p>
+<pre><code class="language-sh">cd examples/object_detection_service
+python3.12 -m pip install -r requirements-conformance.txt
+python3.12 generate_protos.py
+</code></pre>
+<p>Windows PowerShell:</p>
+<pre><code class="language-powershell">cd examples\object_detection_service
+python -m pip install -r requirements-conformance.txt
+python .\generate_protos.py
+</code></pre>
+<p><code>generate_protos.py</code> builds MIT-licensed Python protobuf bindings from <code>api/webrtc.proto</code> into <code>generated/webrtc_pb2.py</code> and <code>generated/webrtc_pb2.pyi</code>.</p>
+<h2 id="2-supply-your-keeppeek-access-key"><a class="header" href="#2-supply-your-keeppeek-access-key">2. Supply your KeepPeek access key</a></h2>
+<p>Store only the Administrator access-key UUID in an owner-only file, or export <code>KEEPPEEK_ACCESS_KEY</code>. Never pass access keys in command arguments, URLs, or committed files. <code>KEEPPEEK_ACCESS_KEY</code> takes precedence over <code>KEEPPEEK_ACCESS_KEY_FILE</code>.</p>
+<p>macOS or Linux:</p>
+<pre><code class="language-sh">chmod 600 "$HOME/.config/keeppeek/adapter-access-key"
+export KEEPPEEK_ACCESS_KEY_FILE="$HOME/.config/keeppeek/adapter-access-key"
+</code></pre>
+<p>Windows PowerShell (restrict the file ACL to your user account):</p>
+<pre><code class="language-powershell">$env:KEEPPEEK_ACCESS_KEY_FILE = "$HOME\.keeppeek\adapter-access-key"
+</code></pre>
+<h2 id="3-run-the-adapter"><a class="header" href="#3-run-the-adapter">3. Run the adapter</a></h2>
+<p>Copy the camera’s stable <code>source_id</code> from camera details (<code>/camera</code>). Both Blue Onyx and CodeProject.AI listen on <code>http://127.0.0.1:32168/v1/vision/detection</code> by default.</p>
+<h3 id="standard-endpoint-blue-onyx-or-codeprojectai"><a class="header" href="#standard-endpoint-blue-onyx-or-codeprojectai">Standard endpoint (Blue Onyx or CodeProject.AI)</a></h3>
+<p>macOS or Linux:</p>
+<pre><code class="language-sh">export KEEPPEEK_URL="http://127.0.0.1:8081"
+export KEEPPEEK_SOURCE_ID="front-door"
+export KEEPPEEK_DETECTOR_URL="http://127.0.0.1:32168"
+python3.12 cpai_blue_onyx_adapter.py --stream sub --frame-step 15
+</code></pre>
+<p>Windows PowerShell:</p>
+<pre><code class="language-powershell">$env:KEEPPEEK_URL = "http://127.0.0.1:8081"
+$env:KEEPPEEK_SOURCE_ID = "front-door"
+$env:KEEPPEEK_DETECTOR_URL = "http://127.0.0.1:32168"
+python .\cpai_blue_onyx_adapter.py --stream sub --frame-step 15
+</code></pre>
+<p>When <code>--detector-url</code> has no path, the adapter appends <code>/v1/vision/detection</code>. Pass a full URL such as <code>http://192.168.1.50:32168/detect</code> to target a different path.</p>
+<h3 id="codeprojectai-custom-models"><a class="header" href="#codeprojectai-custom-models">CodeProject.AI custom models</a></h3>
+<p>Pass <code>--custom-model</code> with a base <code>--detector-url</code> to post to <code>/v1/vision/custom/&lt;model&gt;</code> (for example <code>ipcam-general</code> or <code>ipcam-combined</code>):</p>
+<pre><code class="language-sh">python3.12 cpai_blue_onyx_adapter.py \
+  --source-id driveway \
+  --stream sub \
+  --detector-url http://127.0.0.1:32168 \
+  --custom-model ipcam-general \
+  --frame-step 10
+</code></pre>
+<p>Run one adapter process per camera when monitoring multiple cameras.</p>
+<h2 id="configuration-options"><a class="header" href="#configuration-options">Configuration options</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>CLI flag</th><th>Environment variable</th><th>Default</th><th>Purpose</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--url</code></td><td><code>KEEPPEEK_URL</code></td><td><code>http://127.0.0.1:8081</code></td><td>KeepPeek HTTP or HTTPS server URL</td></tr>
+<tr><td><code>--source-id</code></td><td><code>KEEPPEEK_SOURCE_ID</code></td><td>Required</td><td>Stable KeepPeek camera <code>source_id</code></td></tr>
+<tr><td><code>--stream</code></td><td><code>KEEPPEEK_STREAM</code></td><td><code>auto</code></td><td>Stream variant: <code>auto</code> (low quality), <code>sub</code>, or <code>main</code></td></tr>
+<tr><td><code>--detector-url</code></td><td><code>KEEPPEEK_DETECTOR_URL</code></td><td><code>http://127.0.0.1:32168</code></td><td>CodeProject.AI or Blue Onyx base URL or full endpoint URL</td></tr>
+<tr><td><code>--custom-model</code></td><td><code>KEEPPEEK_CUSTOM_MODEL</code></td><td>Empty</td><td>CodeProject.AI custom model name under <code>/v1/vision/custom/&lt;name&gt;</code></td></tr>
+<tr><td><code>--frame-step</code></td><td><code>KEEPPEEK_FRAME_STEP</code></td><td><code>15</code></td><td>Convert every Nth decoded frame to JPEG (<code>1</code>–<code>3600</code>)</td></tr>
+<tr><td><code>--jpeg-quality</code></td><td><code>KEEPPEEK_JPEG_QUALITY</code></td><td><code>4</code></td><td>FFmpeg MJPEG quality scale (<code>2</code> highest quality, <code>31</code> smallest)</td></tr>
+<tr><td><code>--confidence</code></td><td><code>KEEPPEEK_CONFIDENCE</code></td><td><code>0.5</code></td><td>Minimum detection confidence (<code>0.0</code>–<code>1.0</code>)</td></tr>
+<tr><td><code>--cooldown-seconds</code></td><td><code>KEEPPEEK_COOLDOWN_SECONDS</code></td><td><code>5</code></td><td>Minimum seconds between published events per object class</td></tr>
+<tr><td><code>--detector-timeout-seconds</code></td><td><code>KEEPPEEK_DETECTOR_TIMEOUT_SECONDS</code></td><td><code>10</code></td><td>HTTP timeout per detector request (<code>0.1</code>–<code>120</code> seconds)</td></tr>
+<tr><td><code>--reconnect-delay-seconds</code></td><td><code>KEEPPEEK_RECONNECT_DELAY_SECONDS</code></td><td><code>2</code></td><td>Wait interval before reconnecting after a lost KeepPeek session</td></tr>
+<tr><td><code>--access-key-file</code></td><td><code>KEEPPEEK_ACCESS_KEY_FILE</code></td><td>None</td><td>Owner-only file containing the KeepPeek Administrator access-key UUID</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="sampling-cadence-label-mapping-and-limits"><a class="header" href="#sampling-cadence-label-mapping-and-limits">Sampling cadence, label mapping, and limits</a></h2>
+<ul>
+<li><strong>Choosing <code>--frame-step</code>:</strong> On a <code>15 fps</code> <code>sub</code> stream, <code>--frame-step 15</code> sends about <code>1</code> JPEG per second, and <code>--frame-step 5</code> sends about <code>3</code> JPEGs per second. Raise <code>--frame-step</code> or switch to <code>--stream sub</code> if CPU or GPU load climbs.</li>
+<li><strong>Label mapping:</strong> KeepPeek external publication currently accepts <code>person</code> and <code>vehicle</code> events. The adapter maps <code>person</code> and <code>people</code> to <code>person</code>, and maps <code>bicycle</code>, <code>bus</code>, <code>car</code>, <code>motorbike</code>, <code>motorcycle</code>, <code>pickup</code>, <code>suv</code>, <code>truck</code>, <code>van</code>, and <code>vehicle</code> to <code>vehicle</code>. The adapter skips all other detector labels.</li>
+<li><strong>Per-class cooldown:</strong> For each sampled JPEG, the adapter keeps the highest-confidence detection per class and suppresses duplicates for <code>--cooldown-seconds</code>.</li>
+<li><strong>Bounded memory:</strong> The adapter caps the encoded stream queue at <code>64</code> frames / <code>8 MiB</code> and the pending JPEG queue at <code>1</code> frame / <code>8 MiB</code>. It caps the publication queue at <code>16</code> events / <code>16 KiB</code>, and caps each detector HTTP response at <code>1 MiB</code> and <code>256</code> predictions.</li>
+</ul>
+<h2 id="check-detections-in-keeppeek"><a class="header" href="#check-detections-in-keeppeek">Check detections in KeepPeek</a></h2>
+<p>After an eligible frame triggers a detection, adapter logs show:</p>
+<pre><code class="language-text">INFO subscribed source_id=front-door stream=sub codec=h264
+INFO forwarding every 15 decoded frame(s) to http://127.0.0.1:32168/v1/vision/detection
+INFO published detection event_id=&lt;uuid&gt; class=person confidence=0.912
+</code></pre>
+<p>Open <strong>Events</strong> (<code>/events</code>), select the camera and UTC date, and inspect the <code>person</code> or <code>vehicle</code> detection and bounding box. Select <strong>Open at this moment</strong> to jump to the matching footage in <strong>Keep</strong> (<code>/keep</code>).</p>
+<h2 id="troubleshooting-4"><a class="header" href="#troubleshooting-4">Troubleshooting</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Symptom</th><th>What to check</th></tr>
+</thead>
+<tbody>
+<tr><td><code>vision API request failed</code> or timeout</td><td>Check that CodeProject.AI or Blue Onyx is running on <code>--detector-url</code> and reachable from the adapter host.</td></tr>
+<tr><td><code>HTTP 404</code> from CodeProject.AI</td><td>Check that you enabled the Object Detection module and that <code>--custom-model</code> matches an installed custom model name.</td></tr>
+<tr><td><code>HTTP 401</code> or <code>403</code> from KeepPeek</td><td>Check that <code>KEEPPEEK_ACCESS_KEY</code> or <code>KEEPPEEK_ACCESS_KEY_FILE</code> holds an active <strong>Administrator</strong> access key.</td></tr>
+<tr><td><code>ffmpeg was not found on PATH</code></td><td>Install FFmpeg (<code>brew install ffmpeg</code>, <code>apt install ffmpeg</code>, or <code>winget install Gyan.FFmpeg</code>) and open a new shell.</td></tr>
+<tr><td>Detections lag behind live video</td><td>Increase <code>--frame-step</code>, switch to <code>--stream sub</code>, or check detector inference time (<code>inferenceMs</code>) in CodeProject.AI / Blue Onyx.</td></tr>
+<tr><td>No events appear for dogs or packages</td><td>KeepPeek external publication accepts <code>person</code> and <code>vehicle</code> today. The adapter skips other labels.</td></tr>
+</tbody>
+</table>
+</div>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="notifications-and-integrations"><a class="header" href="#notifications-and-integrations">Notifications and integrations</a></h1>
 <p>Route camera detections and recorder health outages to your browser, Pushover, webhooks, bounded mobile push signaling, or an MQTT 5 broker. Administrators configure rules and brokers in <strong>Settings</strong> (<code>/settings#notifications</code> and <code>/settings#integrations</code>).</p>
@@ -2603,7 +2722,7 @@ snapshots = true
 <li><strong>Observability:</strong> Settings and Prometheus (<code>/metrics</code> <code>keeppeek_mqtt_forwarder_*</code>) expose state, redacted errors, pending items/bytes, retries, duplicates, last received/delivered times, and oldest unacknowledged work.</li>
 </ul>
 <p>For Home Assistant, the <a href="#home-assistant-card">direct camera card</a> renders live video only. Configure MQTT topics and deduplication independently in Home Assistant automations (see <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code> in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>).</p>
-<h2 id="troubleshooting-4"><a class="header" href="#troubleshooting-4">Troubleshooting</a></h2>
+<h2 id="troubleshooting-5"><a class="header" href="#troubleshooting-5">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3205,7 +3324,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <li><strong>Fail-closed privacy and snapshot limits:</strong> <code>get_camera_snapshot</code> and <code>get_event_snapshot</code> require <code>[mcp].allow_snapshots = true</code>, camera view permission, <code>snapshot_min_interval_seconds</code>, and inactive camera privacy (<code>[privacy]</code> schedules and runtime profiles). Both tools fail closed if KeepPeek cannot confirm privacy state.</li>
 <li><strong>Concurrency and payload caps:</strong> Simultaneous calls cap at <code>max_concurrent_requests</code>, enforce <code>request_timeout_seconds</code>, and reject responses above <code>max_response_bytes</code>. Automated assistants cannot starve camera ingest, recording, or live playback.</li>
 </ul>
-<h2 id="troubleshooting-5"><a class="header" href="#troubleshooting-5">Troubleshooting</a></h2>
+<h2 id="troubleshooting-6"><a class="header" href="#troubleshooting-6">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -4819,7 +4938,7 @@ keeppeek config --server http://localhost:8081 apply keeppeek-config.zip --confi
 <h1 id="export-and-import-configuration"><a class="header" href="#export-and-import-configuration">Export and import configuration</a></h1>
 <p>Transfer KeepPeek settings between hosts or restore a configuration snapshot with <strong>Settings</strong>, the <code>keeppeek config</code> CLI, or HTTP. Both operations require <strong>Administrator</strong> access. Each export creates an unencrypted ZIP containing only <code>config.toml</code> and <code>secrets.toml</code>, never recordings or databases.</p>
 <p>For the backup lifecycle diagram, restart durability matrix, activation and rollback rules, and private-file hardening, see <a href="#backup-and-restore">Backup and restore</a>.</p>
-<h2 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h2>
+<h2 id="prerequisites-1"><a class="header" href="#prerequisites-1">Prerequisites</a></h2>
 <ul>
 <li>Connect as an <strong>Administrator</strong> (see <a href="#authentication-and-access-control">Authentication and access control</a>).</li>
 <li>Export the target recorder’s current configuration ZIP first to keep an exact rollback bundle.</li>
