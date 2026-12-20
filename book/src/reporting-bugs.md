@@ -8,6 +8,7 @@ Inspect live logs, export scrubbed diagnostics bundles, use Administrator in-app
 | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
 | Existing KeepPeek behavior reproducibly fails  | [Bug report](https://github.com/xnorpx/keeppeek/issues/new?template=bug.yml)          |
 | Setup help, troubleshooting, or usage guidance | [Q&A](https://github.com/xnorpx/keeppeek/discussions/categories/q-a)                  |
+| Live community chat and camera troubleshooting | [KeepPeek Discord](https://discord.gg/sNxh3qJweK)                                     |
 | New behavior or a feature proposal             | [Suggestions](https://github.com/xnorpx/keeppeek/discussions/categories/suggestions)  |
 | A security vulnerability                       | [Private security report](https://github.com/xnorpx/keeppeek/security/advisories/new) |
 

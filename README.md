@@ -3,6 +3,12 @@
 </div>
 
 <div align="center">
+
+[![Videos][videos-badge]][videos-url] [![Docs][docs-badge]][docs-url] [![Website][website-badge]][website-url] [![Discord][discord-badge]][discord-url]
+
+</div>
+
+<div align="center">
 	<a href="https://xnorpx.github.io/keeppeek/">
 		<img
 			src="assets/readme_hero.jpg"
@@ -13,8 +19,6 @@
 	<br>
 	<sub><em>Note: The camera feed images shown inside this UI rendering are AI-generated.</em></sub>
 </div>
-
-**[▶ Watch the introduction video](https://xnorpx.github.io/keeppeek/)** · [More walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
 
 > **Status:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes
 > in minor releases.
@@ -41,6 +45,8 @@ MP4 files with zero video transcoding.
 - **[Examples & Starter Configs](examples/README.md)** — Ready-to-run `config.toml` packs, Docker
   Compose, `systemd`, reverse proxies, integrations, and the reference Python AI detector.
 - **[Public API (`api/`)](api/README.md)** — MIT-licensed WebRTC, protobuf, and HTTP contracts.
+- **[Discord Community](https://discord.gg/sNxh3qJweK)** — Chat about setup, camera brands, MCP
+  camera debugging, integrations, and development.
 - **[Releases](https://github.com/xnorpx/keeppeek/releases)** — Prebuilt binaries and checksums.
 
 ## License
@@ -59,3 +65,12 @@ multi-client plugins can distribute them directly. Forked crates under [`crates/
 retain their original upstream licenses. See the
 [licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full
 details.
+
+[videos-badge]: https://img.shields.io/badge/%E2%96%B6_Videos-C2410C?style=flat-square
+[videos-url]: https://xnorpx.github.io/keeppeek/demo-videos.html
+[docs-badge]: https://img.shields.io/badge/Docs-0F766E?style=flat-square&logo=mdbook&logoColor=white
+[docs-url]: https://xnorpx.github.io/keeppeek/
+[website-badge]: https://img.shields.io/badge/keeppeek.app-B45309?style=flat-square
+[website-url]: https://keeppeek.app
+[discord-badge]: https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white
+[discord-url]: https://discord.gg/sNxh3qJweK

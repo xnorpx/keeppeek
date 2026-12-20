@@ -99,6 +99,7 @@ autobins = false
 license = "AGPL-3.0-only"
 authors = ["xnorpx <xnorpx@outlook.com>"]
 description = "Local-first network video recorder and WebRTC media gateway for IP cameras"
+homepage = "https://keeppeek.app"
 repository = "https://github.com/xnorpx/keeppeek"
 documentation = "https://xnorpx.github.io/keeppeek/"
 readme = "README.md"
