@@ -64,8 +64,8 @@ describe('Board 34 light-theme Dashboard story', () => {
 		await expect.element(page.getByText('Last report 04:23', { exact: true })).toBeVisible();
 		expect(container.textContent).not.toContain('SUB · 11FPS');
 
-		expect(getComputedStyle(tiles[0]).backgroundColor).toBe('rgb(10, 11, 12)');
-		expect(getComputedStyle(tiles[2]).backgroundColor).toBe('rgb(248, 244, 236)');
+		expect(getComputedStyle(tiles[0]).backgroundColor).toBe('rgb(4, 5, 7)');
+		expect(getComputedStyle(tiles[2]).backgroundColor).toBe('rgb(246, 247, 249)');
 		await document.fonts.ready;
 		expect(
 			(await document.fonts.check('600 16px Archivo')) &&
