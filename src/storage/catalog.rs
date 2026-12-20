@@ -696,6 +696,45 @@ enum Command {
     Shutdown,
 }
 
+#[derive(Debug, Clone)]
+pub struct RecordingSegmentQuery {
+    pub source_id: String,
+    pub logical_stream_id: Option<String>,
+    pub stream_ids: Vec<String>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub after_started_at_ms: Option<i64>,
+    pub after_id: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordingSegmentRecord {
+    pub recording_id: String,
+    pub stream_id: String,
+    pub source_id: Option<String>,
+    pub logical_stream_id: Option<String>,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+    pub path: String,
+    pub init_offset: u64,
+    pub init_len: u64,
+    pub file_bytes: u64,
+    pub finalized: bool,
+    pub protected: bool,
+    pub pinned: bool,
+    pub cleanup_pending: bool,
+    pub archive_state: Option<String>,
+    pub archive_target_id: Option<String>,
+    pub local_evicted: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordingSegmentPage {
+    pub segments: Vec<RecordingSegmentRecord>,
+    pub next_cursor: Option<(i64, String)>,
+}
+
 enum SearchCommand {
     Maintenance(maintenance::ReadRequest),
     Analytics(analytics::ReadCommand),
@@ -761,6 +800,10 @@ enum SearchCommand {
         targets_ms: Vec<i64>,
         tolerance_ms: i64,
         reply: SyncSender<anyhow::Result<CatalogTimelapseLookup>>,
+    },
+    ListRecordingSegments {
+        query: RecordingSegmentQuery,
+        reply: SyncSender<anyhow::Result<RecordingSegmentPage>>,
     },
     Shutdown,
 }
@@ -1374,6 +1417,27 @@ impl RecordingCatalogHandle {
                 tolerance_ms,
                 reply,
             })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    pub fn list_recording_segments(
+        &self,
+        query: RecordingSegmentQuery,
+    ) -> anyhow::Result<RecordingSegmentPage> {
+        anyhow::ensure!(
+            query.start_ms < query.end_ms,
+            "segment query start_ms must precede end_ms"
+        );
+        anyhow::ensure!(
+            (1..=100).contains(&query.limit),
+            "segment query limit must be between 1 and 100"
+        );
+        let (reply, response) = mpsc::sync_channel(1);
+        self.search_tx
+            .send(SearchCommand::ListRecordingSegments { query, reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -2959,6 +3023,12 @@ fn run_search_catalog(
                     end_ms,
                     &targets_ms,
                     tolerance_ms,
+                )));
+            }
+            SearchCommand::ListRecordingSegments { query, reply } => {
+                let _ = reply.send(pollster::block_on(query_recording_segments(
+                    &connection,
+                    &query,
                 )));
             }
             SearchCommand::Stats { reply } => {
@@ -5983,6 +6053,131 @@ async fn find_candidate_for_target(
         }
     }
     Ok(chosen)
+}
+
+async fn query_recording_segments(
+    connection: &turso::Connection,
+    query: &RecordingSegmentQuery,
+) -> anyhow::Result<RecordingSegmentPage> {
+    let mut sql = String::from(
+        "SELECT r.id, r.stream_id, r.source_id, r.logical_stream_id,
+                r.started_at_ms, r.ended_at_ms, r.path, r.init_offset, r.init_len,
+                r.file_bytes, r.finalized, r.protected, r.cleanup_pending,
+                EXISTS (
+                    SELECT 1 FROM retention_bookmarks AS b
+                    WHERE b.source_id = COALESCE(r.source_id, ?1)
+                      AND (b.stream_id IS NULL OR b.stream_id = '' OR b.stream_id = r.logical_stream_id)
+                      AND b.start_ms < COALESCE(r.ended_at_ms, r.started_at_ms + 1)
+                      AND b.end_ms > r.started_at_ms
+                ) AS pinned,
+                (SELECT ar.state FROM archive_replicas AS ar
+                 WHERE ar.kind = 'recording' AND ar.recording_id = r.id
+                 ORDER BY ar.rowid DESC LIMIT 1) AS archive_state,
+                (SELECT ar.target_id FROM archive_replicas AS ar
+                 WHERE ar.kind = 'recording' AND ar.recording_id = r.id
+                 ORDER BY ar.rowid DESC LIMIT 1) AS archive_target_id,
+                EXISTS (
+                    SELECT 1 FROM archive_replicas AS ar
+                    WHERE ar.kind = 'recording' AND ar.recording_id = r.id AND ar.local_evicted != 0
+                ) AS local_evicted
+         FROM recording_files AS r
+         WHERE r.started_at_ms < ?2
+           AND COALESCE(r.ended_at_ms, r.started_at_ms + 1) >= ?3",
+    );
+    let mut params = vec![
+        turso::Value::Text(query.source_id.clone()),
+        turso::Value::Integer(query.end_ms),
+        turso::Value::Integer(query.start_ms),
+    ];
+    append_segment_scope_filter(&mut sql, &mut params, query);
+    if let (Some(after_ms), Some(after_id)) = (query.after_started_at_ms, query.after_id.as_deref())
+    {
+        let p_ms = params.len() + 1;
+        let p_id = params.len() + 2;
+        sql.push_str(&format!(
+            " AND (r.started_at_ms > ?{p_ms} OR (r.started_at_ms = ?{p_ms} AND r.id > ?{p_id}))"
+        ));
+        params.push(turso::Value::Integer(after_ms));
+        params.push(turso::Value::Text(after_id.to_owned()));
+    }
+    let fetch_limit = i64::try_from(query.limit.saturating_add(1)).unwrap_or(101);
+    let p_limit = params.len() + 1;
+    sql.push_str(&format!(
+        " ORDER BY r.started_at_ms ASC, r.id ASC LIMIT ?{p_limit}"
+    ));
+    params.push(turso::Value::Integer(fetch_limit));
+    let mut rows = connection
+        .query(&sql, turso::params_from_iter(params))
+        .await?;
+    let mut segments = Vec::with_capacity(query.limit.saturating_add(1));
+    while let Some(row) = rows.next().await? {
+        segments.push(recording_segment_from_row(&row)?);
+    }
+    let has_more = segments.len() > query.limit;
+    if has_more {
+        segments.truncate(query.limit);
+    }
+    let next_cursor = has_more
+        .then(|| {
+            segments
+                .last()
+                .map(|seg| (seg.started_at_ms, seg.recording_id.clone()))
+        })
+        .flatten();
+    Ok(RecordingSegmentPage {
+        segments,
+        next_cursor,
+    })
+}
+
+fn append_segment_scope_filter(
+    sql: &mut String,
+    params: &mut Vec<turso::Value>,
+    query: &RecordingSegmentQuery,
+) {
+    let mut clauses = Vec::new();
+    if !query.stream_ids.is_empty() {
+        let mut placeholders = Vec::with_capacity(query.stream_ids.len());
+        for stream_id in &query.stream_ids {
+            placeholders.push(format!("?{}", params.len() + 1));
+            params.push(turso::Value::Text(stream_id.clone()));
+        }
+        clauses.push(format!("r.stream_id IN ({})", placeholders.join(", ")));
+    }
+    let p_src = params.len() + 1;
+    params.push(turso::Value::Text(query.source_id.clone()));
+    if let Some(logical) = query.logical_stream_id.as_deref() {
+        let p_log = params.len() + 1;
+        params.push(turso::Value::Text(logical.to_owned()));
+        clauses.push(format!(
+            "(r.source_id = ?{p_src} AND r.logical_stream_id = ?{p_log})"
+        ));
+    } else {
+        clauses.push(format!("r.source_id = ?{p_src}"));
+    }
+    sql.push_str(&format!(" AND ({})", clauses.join(" OR ")));
+}
+
+fn recording_segment_from_row(row: &turso::Row) -> anyhow::Result<RecordingSegmentRecord> {
+    Ok(RecordingSegmentRecord {
+        recording_id: row.get(0)?,
+        stream_id: row.get(1)?,
+        source_id: row.get(2)?,
+        logical_stream_id: row.get(3)?,
+        started_at_ms: row.get(4)?,
+        ended_at_ms: row.get(5)?,
+        path: row.get(6)?,
+        init_offset: u64::try_from(row.get::<i64>(7)?.max(0)).unwrap_or(0),
+        init_len: u64::try_from(row.get::<i64>(8)?.max(0)).unwrap_or(0),
+        file_bytes: u64::try_from(row.get::<i64>(9)?.max(0)).unwrap_or(0),
+        finalized: row.get::<i64>(10)? != 0,
+        protected: row.get::<i64>(11)? != 0,
+        cleanup_pending: row.get::<i64>(12)? != 0,
+        pinned: row.get::<i64>(13)? != 0,
+        archive_state: row.get(14)?,
+        archive_target_id: row.get(15)?,
+        local_evicted: row.get::<i64>(16)? != 0,
+    })
 }
 
 async fn timelapse_lookup_candidates(

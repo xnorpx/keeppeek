@@ -124,6 +124,20 @@ impl Store {
             .collect())
     }
 
+    /// Returns whether any active grant currently references `job_id`.
+    pub fn has_active_grant_for_export(
+        &mut self,
+        job_id: &str,
+        clock: Clock,
+    ) -> Result<bool, Error> {
+        self.tick(clock)?;
+        Ok(self
+            .database
+            .all()?
+            .into_iter()
+            .any(|record| record.active(clock.unix_ms) && record.intent.binding.job_id == job_id))
+    }
+
     /// The caller authorizes revocation for this grant's creator before invoking this method.
     pub fn revoke(
         &mut self,

@@ -233,3 +233,53 @@ pub(in crate::server) fn snapshot(state: &ServerState) -> anyhow::Result<Vec<u8>
     validate_export_history_snapshot(&bytes)?;
     Ok(bytes)
 }
+
+/// Permanently deletes a non-running, unshared export owned by `requester_id`.
+pub(in crate::server) fn delete_export_job(
+    state: &ServerState,
+    requester_id: &str,
+    job_id: &str,
+) -> Result<proto::ExportJob, ControlCommandError> {
+    if super::super::sharing::has_active_grant_for_export(state, job_id)? {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "export job has an active guest share grant; revoke shares before deleting",
+        ));
+    }
+    let mut jobs = state
+        .export_jobs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let record = jobs
+        .get(job_id)
+        .filter(|record| record.requester_id == requester_id)
+        .ok_or_else(|| {
+            ControlCommandError::new(proto::ErrorCode::NotFound, 404, "export job was not found")
+        })?;
+    if record.job.status == proto::ExportJobStatus::Running as i32 {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "cancel a running export before deleting it",
+        ));
+    }
+    let removed = record.clone();
+    if let Err(error) = cleanup_export_attempt_artifacts(state, job_id, &removed.artifact_id) {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            format!("export cleanup could not be admitted: {error}"),
+        ));
+    }
+    jobs.remove(job_id);
+    if let Err(error) = persist(state, &jobs) {
+        jobs.insert(job_id.to_owned(), removed);
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Unavailable,
+            503,
+            format!("unable to persist export deletion: {error}"),
+        ));
+    }
+    Ok(removed.job)
+}

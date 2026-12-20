@@ -371,3 +371,183 @@ fn downloaded(state: &ServerState, snapshot: &ExportJobRecord) -> Result<(), Con
     super::history::persist(state, &jobs).map_err(unavailable)?;
     Ok(())
 }
+
+/// Bounded chunk read from a ready export media or timelapse manifest artifact.
+#[derive(Debug, Clone)]
+pub(in crate::server) struct ExportChunk {
+    pub(in crate::server) export_id: String,
+    pub(in crate::server) camera_id: String,
+    pub(in crate::server) artifact: &'static str,
+    pub(in crate::server) file_name: String,
+    pub(in crate::server) sha256: String,
+    pub(in crate::server) total_bytes: u64,
+    pub(in crate::server) offset: u64,
+    pub(in crate::server) bytes_read: usize,
+    pub(in crate::server) next_offset: u64,
+    pub(in crate::server) eof: bool,
+    pub(in crate::server) bytes: Vec<u8>,
+}
+
+/// Reads one bounded byte range from a ready export without loading the entire file into memory.
+pub(in crate::server) fn read_export_chunk(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    job_id: &str,
+    artifact: proto::ExportArtifactKind,
+    offset: u64,
+    length: usize,
+) -> Result<ExportChunk, ControlCommandError> {
+    let requester = principal.id();
+    let record = snapshot(state, &requester, job_id)?;
+    require_principal_camera(state, Some(principal), &record.job.source_id)?;
+    let permit = derived_media_permit(state, &record.job.source_id, 409)?;
+    let (artifact_label, file_name, sha256, total_bytes, bytes) = match artifact {
+        proto::ExportArtifactKind::Manifest => read_manifest_chunk(state, &record, offset, length)?,
+        _ => read_media_chunk(state, &record, offset, length)?,
+    };
+    if permit.deliver(|| ()).is_none() {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            409,
+            "camera privacy changed during export chunk read",
+        ));
+    }
+    let bytes_read = bytes.len();
+    let next_offset = offset.saturating_add(bytes_read as u64);
+    let eof = next_offset >= total_bytes;
+    Ok(ExportChunk {
+        export_id: record.job.job_id,
+        camera_id: record.job.source_id,
+        artifact: artifact_label,
+        file_name,
+        sha256,
+        total_bytes,
+        offset,
+        bytes_read,
+        next_offset,
+        eof,
+        bytes,
+    })
+}
+
+fn read_media_chunk(
+    state: &ServerState,
+    record: &ExportJobRecord,
+    offset: u64,
+    length: usize,
+) -> Result<(&'static str, String, String, u64, Vec<u8>), ControlCommandError> {
+    let file_name = record
+        .job
+        .file_name
+        .as_deref()
+        .filter(|name| safe_export_path_component(name))
+        .ok_or_else(|| unavailable("ready export has an invalid file name"))?
+        .to_owned();
+    let sha256 = record
+        .job
+        .sha256
+        .clone()
+        .ok_or_else(|| unavailable("ready export has no checksum"))?;
+    let (total_bytes, bytes) =
+        if owned(state.catalog.as_ref(), &record.artifact_id).map_err(unavailable)? {
+            let catalog = state
+                .catalog
+                .as_ref()
+                .ok_or_else(|| unavailable("export catalog unavailable"))?;
+            let (location, _lease) = catalog
+                .leased_export(&record.artifact_id)
+                .map_err(unavailable)?
+                .ok_or_else(|| unavailable("export location unavailable"))?;
+            let manager = state
+                .storage_config
+                .volume_runtime
+                .as_ref()
+                .ok_or_else(|| unavailable("export volume unavailable"))?;
+            let mut file = manager.open_owned(&location).map_err(unavailable)?;
+            seek_and_read_chunk(file.file_mut(), location.bytes, offset, length)?
+        } else {
+            let path = record
+                .path
+                .as_ref()
+                .ok_or_else(|| unavailable("ready export has no file"))?;
+            let mut file = File::open(path).map_err(unavailable)?;
+            let total = file.metadata().map_err(unavailable)?.len();
+            seek_and_read_chunk(&mut file, total, offset, length)?
+        };
+    Ok(("media", file_name, sha256, total_bytes, bytes))
+}
+
+fn read_manifest_chunk(
+    state: &ServerState,
+    record: &ExportJobRecord,
+    offset: u64,
+    length: usize,
+) -> Result<(&'static str, String, String, u64, Vec<u8>), ControlCommandError> {
+    let summary = record.job.timelapse.as_ref().ok_or_else(|| {
+        ControlCommandError::new(
+            proto::ErrorCode::NotFound,
+            404,
+            "export job has no timelapse manifest",
+        )
+    })?;
+    let file_name = summary
+        .manifest_file_name
+        .as_deref()
+        .filter(|name| safe_export_path_component(name))
+        .ok_or_else(|| unavailable("ready timelapse manifest name is invalid"))?
+        .to_owned();
+    let sha256 = summary
+        .manifest_sha256
+        .clone()
+        .ok_or_else(|| unavailable("ready timelapse manifest has no checksum"))?;
+    let manifest_id = super::timelapse::manifest_object_id(&record.artifact_id);
+    let (total_bytes, bytes) =
+        if owned(state.catalog.as_ref(), &manifest_id).map_err(unavailable)? {
+            let catalog = state
+                .catalog
+                .as_ref()
+                .ok_or_else(|| unavailable("export catalog unavailable"))?;
+            let (location, _lease) = catalog
+                .leased_export(&manifest_id)
+                .map_err(unavailable)?
+                .ok_or_else(|| unavailable("timelapse manifest location unavailable"))?;
+            let manager = state
+                .storage_config
+                .volume_runtime
+                .as_ref()
+                .ok_or_else(|| unavailable("export volume unavailable"))?;
+            let mut file = manager.open_owned(&location).map_err(unavailable)?;
+            seek_and_read_chunk(file.file_mut(), location.bytes, offset, length)?
+        } else {
+            let path = export_attempt_directory(state, &record.job.job_id, &record.artifact_id)
+                .join(&file_name);
+            let mut file = File::open(&path).map_err(unavailable)?;
+            let total = file.metadata().map_err(unavailable)?.len();
+            seek_and_read_chunk(&mut file, total, offset, length)?
+        };
+    Ok(("manifest", file_name, sha256, total_bytes, bytes))
+}
+
+fn seek_and_read_chunk(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    total_bytes: u64,
+    offset: u64,
+    length: usize,
+) -> Result<(u64, Vec<u8>), ControlCommandError> {
+    if offset > total_bytes {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "export chunk offset exceeds file length",
+        ));
+    }
+    let remaining = total_bytes.saturating_sub(offset);
+    let to_read = usize::try_from(remaining.min(length as u64)).unwrap_or(length);
+    if to_read == 0 {
+        return Ok((total_bytes, Vec::new()));
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(unavailable)?;
+    let mut buffer = vec![0u8; to_read];
+    file.read_exact(&mut buffer).map_err(unavailable)?;
+    Ok((total_bytes, buffer))
+}

@@ -126,6 +126,7 @@ mod mcp_device_settings;
 mod mcp_diagnostics;
 mod mcp_events;
 mod mcp_homekit;
+mod mcp_media;
 mod mcp_schemas;
 mod mcp_secret_handoff;
 mod mcp_snapshot;

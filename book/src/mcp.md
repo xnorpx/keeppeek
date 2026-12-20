@@ -265,39 +265,42 @@ http://127.0.0.1:<port>/mcp/secret-entry?token=<256-bit-single-use-token>
 
 KeepPeek also exposes three read-only MCP resources via `resources/list` and `resources/read`: `keeppeek://health`, `keeppeek://config/summary` (Administrator), and `keeppeek://logs/recent` (Administrator). All pass through `SecretRedactor`.
 
-### Read-only, dry-run, onboarding, and secret-handoff tools (27)
+### Read-only, dry-run, onboarding, and secret-handoff tools (30)
 
 These tools never change persisted KeepPeek configuration or on-camera hardware settings. `plan_configuration_change` always runs as a dry-run preview and stays available when `allow_writes = false`.
 
-| Tool                         | Minimum role  | Purpose                                                                                                                              |
-| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                                         |
-| `search_events`              | User          | Search stored events with object-class, zone, confidence, origin, workflow, and HMAC-sealed pagination filters (max 100 per page).   |
-| `get_activity_summary`       | User          | Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons over permitted cameras. |
-| `list_saved_searches`        | User          | List owner-scoped saved event searches from `[saved_event_searches]`.                                                                |
-| `get_recording_coverage`     | User          | Inspect paginated recorded intervals and coverage gaps for permitted cameras over a bounded time window (`page_token` supported).    |
-| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                                       |
-| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                                   |
-| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                                        |
-| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                                    |
-| `plan_configuration_change`  | Administrator | Test a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                                      |
-| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                                  |
-| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                                       |
-| `get_homekit_status`         | Administrator | Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).                   |
-| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                                            |
-| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.                   |
-| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5), returning refs only.                   |
-| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.                           |
-| `get_secret_entry_status`    | Administrator | Read whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).                        |
-| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                                  |
-| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                                                 |
-| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                                    |
-| `get_metrics_snapshot`       | Administrator | Read parsed server, camera, and storage Prometheus metrics as structured JSON (`generated_at_ms`).                                   |
-| `inspect_camera_pipeline`    | Administrator | Read live camera ingest backend, stream, health, and profile summary without enabling `[mcp].allow_camera_debugging`.                |
-| `get_access_audit`           | Administrator | Inspect redacted access, credential, and MCP audit log entries.                                                                      |
-| `list_operational_events`    | Administrator | List bounded system and camera operational events without raw credentials.                                                           |
-| `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                                |
-| `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                                           |
+| Tool                         | Minimum role  | Purpose                                                                                                                                                |
+| ---------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `get_server_health`          | User          | Recorder status, stream health, and disk pressure (filtered to permitted cameras for Users).                                                           |
+| `search_events`              | User          | Search stored events with object-class, zone, confidence, origin, workflow, and HMAC-sealed pagination filters (max 100 per page).                     |
+| `get_activity_summary`       | User          | Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons over permitted cameras.                   |
+| `list_saved_searches`        | User          | List owner-scoped saved event searches from `[saved_event_searches]`.                                                                                  |
+| `get_recording_coverage`     | User          | Inspect paginated recorded intervals and coverage gaps for permitted cameras over a bounded time window (`page_token` supported).                      |
+| `list_recording_segments`    | User          | List paginated catalog recording segments for one permitted camera with size, active/finalized, protected, pinned, archive, and optional codec fields. |
+| `list_exports`               | User          | List media export jobs owned by the caller across permitted cameras.                                                                                   |
+| `get_export_status`          | User          | Inspect status, progress, file name, and SHA-256 provenance for one owned export job.                                                                  |
+| `search_logs`                | Administrator | Query redacted server logs filtered by level, target, camera, time, and limit.                                                                         |
+| `get_logging_settings`       | Administrator | Inspect active logging destination and diagnostic filter settings.                                                                                     |
+| `get_configuration`          | Administrator | Read current configuration with `{secret:KEY}` references preserved and raw secrets redacted.                                                          |
+| `list_secret_keys`           | Administrator | Return sorted key names from `secrets.toml` without ever returning secret values.                                                                      |
+| `plan_configuration_change`  | Administrator | Test a proposed configuration change and return `plan_id`, revision, redacted diff, and impact.                                                        |
+| `get_storage_status`         | Administrator | Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.                                                    |
+| `get_notification_status`    | Administrator | Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.                                                         |
+| `get_homekit_status`         | Administrator | Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).                                     |
+| `discover_cameras`           | Administrator | Run a bounded LAN camera discovery probe.                                                                                                              |
+| `search_camera_catalog`      | Administrator | Search KeepPeek's embedded camera catalog (`limit` `1..=25`) and attach credential-free RTSP `stream_hints` by IP.                                     |
+| `probe_camera_streams`       | Administrator | Probe ONVIF/RTSP streams using single `{secret:KEY}` refs or `credential_candidates` (max 5), returning refs only.                                     |
+| `request_secret_entry`       | Administrator | Create a single-use loopback `/mcp/secret-entry` handoff URL and CLI instructions for missing secret keys.                                             |
+| `get_secret_entry_status`    | Administrator | Read whether a secret-entry handoff is `pending`, `completed`, `expired`, or `failed` (never returns values).                                          |
+| `get_camera_device_settings` | Administrator | Read live on-camera hardware settings and supported/unsupported sections for one configured camera.                                                    |
+| `get_runtime_configuration`  | Administrator | Read runtime storage, retention, and listener settings and revision.                                                                                   |
+| `list_runtime_profiles`      | Administrator | List saved runtime profiles and active selection.                                                                                                      |
+| `get_metrics_snapshot`       | Administrator | Read parsed server, camera, and storage Prometheus metrics as structured JSON (`generated_at_ms`).                                                     |
+| `inspect_camera_pipeline`    | Administrator | Read live camera ingest backend, stream, health, and profile summary without enabling `[mcp].allow_camera_debugging`.                                  |
+| `get_access_audit`           | Administrator | Inspect redacted access, credential, and MCP audit log entries.                                                                                        |
+| `list_operational_events`    | Administrator | List bounded system and camera operational events without raw credentials.                                                                             |
+| `get_restore_status`         | Administrator | Read active `POST /config/apply` restore journal status if available.                                                                                  |
+| `get_privacy_status`         | Administrator | Inspect per-camera privacy schedule and temporary override state without exposing secrets.                                                             |
 
 ### Opt-in KeepPeek configuration and device control write tools (8)
 
@@ -314,16 +317,29 @@ Configuration and live camera control write tools require `[mcp].allow_writes = 
 | `control_camera_ptz`           | Administrator | Inspect PTZ capabilities/presets (`status`, `list_presets`) or drive movement (`move`, `stop`, `goto_preset`) with non-blocking stop timer.       |
 | `restart_camera_ingress`       | Administrator | Request an immediate restart of one camera's live ingest worker.                                                                                  |
 
-### Opt-in data management, hardware write, snapshot, debug, and governance tools (6)
+### Opt-in data management, hardware write, snapshot, debug, and governance tools (13)
 
 | Tool                            | Minimum role  | Gate & purpose                                                                                                                                                                                                          |
 | ------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `manage_saved_searches`         | Administrator | Create, update, or remove owner-scoped saved searches when `[mcp].allow_data_management = true`, within `data_camera_ids` scope, and without `--read-only`.                                                             |
+| `create_clip_export`            | Administrator | Start a standalone MP4 clip export for a camera window when `[mcp].allow_data_management = true`, within `data_camera_ids` scope, and without `--read-only`.                                                            |
+| `create_timelapse_export`       | Administrator | Preview (`preview_only: true`) or build a silent timelapse MP4 export when `[mcp].allow_data_management = true` and within `data_camera_ids` scope (`preview_only: false` also requires writable MCP).                  |
+| `cancel_export`                 | Administrator | Cancel a running owned export job when `[mcp].allow_data_management = true`, within `data_camera_ids` scope, and without `--read-only`.                                                                                 |
+| `delete_export`                 | Administrator | Remove a completed, failed, or cancelled unshared export job when `[mcp].allow_data_management = true`, within `data_camera_ids` scope, and without `--read-only`.                                                      |
+| `read_export_chunk`             | Administrator | Read bounded base64 byte chunks (`1..=131072` B) of a ready export MP4 or timelapse manifest when `[mcp].allow_data_management = true` and within `data_camera_ids` scope. Used by `keeppeek mcp pull-export`.          |
 | `update_camera_device_settings` | Administrator | Defaults to `dry_run: true` (redacted diff). Live writes (`dry_run: false`) need `[mcp].allow_camera_device_writes = true` and no `--read-only`. Always rejects firmware, reboot, network, and password writes (`403`). |
 | `get_camera_snapshot`           | User          | Capture one privacy-gated, downscaled JPEG frame for a permitted camera when `[mcp].allow_snapshots = true`.                                                                                                            |
+| `get_timeline_frame`            | User          | Extract one privacy-gated, downscaled JPEG frame from recorded `main` or `sub` footage near `timestamp_ms` when `[mcp].allow_snapshots = true`.                                                                         |
+| `sample_timeline_frames`        | User          | Sample up to `[mcp].max_timeline_sample_frames` evenly spaced recorded JPEG frames over a 24-hour max window when `[mcp].allow_snapshots = true`.                                                                       |
 | `get_event_snapshot`            | User          | Return one privacy-gated, single-frame JPEG still for an authorized event when `[mcp].allow_snapshots = true`.                                                                                                          |
 | `camera_debugging`              | Administrator | Developer packet/bitstream capture and sanitized repro-fixture export when `[mcp].allow_camera_debugging = true`. See [MCP debugging guide](https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md).        |
 | `disable_mcp_access`            | Administrator | Self-disable governance tool (`{"confirm": true}`). Persists `[mcp].enabled = false` and turns `/mcp` off live even when `allow_writes = false`.                                                                        |
+
+To download a completed clip or timelapse export with streaming SHA-256 verification without exceeding JSON-RPC payload caps, run:
+
+```sh
+keeppeek mcp --server <URL> pull-export <EXPORT_ID> --output <PATH> [--artifact media|manifest]
+```
 
 ## Multi-candidate stream probing and on-camera hardware support
 

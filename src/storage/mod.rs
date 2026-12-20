@@ -52,7 +52,8 @@ const fn recording_metadata_rotation_due(usage: mp4::FragmentedMetadataUsage) ->
 pub use catalog::{
     CatalogEventKeyframeLink, CatalogFragment, CatalogKeyframe, CatalogMediaFragment,
     CatalogMediaObjectLocation, CatalogRecording, CatalogTimelapseFragment, CatalogTimelapseLookup,
-    EventKeyframeLocation, RecordingCatalog, RecordingCatalogHandle,
+    EventKeyframeLocation, RecordingCatalog, RecordingCatalogHandle, RecordingSegmentPage,
+    RecordingSegmentQuery, RecordingSegmentRecord,
 };
 pub use demand::{RecordingDemand, RecordingDemandGuard};
 pub(crate) use engine::RecordingConfiguration;

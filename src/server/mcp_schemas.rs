@@ -22,6 +22,7 @@ pub(super) fn tool_definitions(is_admin: bool) -> Vec<ToolDefinition> {
     tools.extend(admin_camera_debug_tool_definitions());
     tools.extend(admin_config_write_tool_definitions());
     tools.extend(admin_management_write_tool_definitions());
+    tools.extend(admin_data_management_tool_definitions());
     tools
 }
 
@@ -83,6 +84,51 @@ fn user_tool_definitions() -> Vec<ToolDefinition> {
                         "type": "string",
                         "enum": ["auto", "live", "isapi", "dahua", "onvif", "reolink", "latest_event"]
                     }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_timeline_frame",
+            "Extract one privacy-gated, downscaled JPEG frame from recorded main or sub footage near timestamp_ms when [mcp].allow_snapshots is true.",
+            timeline_frame_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "sample_timeline_frames",
+            "Sample up to [mcp].max_timeline_sample_frames downscaled JPEG frames evenly across a recorded window when [mcp].allow_snapshots is true.",
+            sample_timeline_frames_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "list_recording_segments",
+            "List paginated recorded catalog segments for one permitted camera with timestamps, byte sizes, finalized, protected, pinned, archive, and optional codec metadata.",
+            recording_segments_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "list_exports",
+            "List media export jobs owned by the caller across permitted cameras.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "status": { "type": "string", "enum": ["running", "ready", "failed", "cancelled", "expired"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "get_export_status",
+            "Inspect status, progress, file name, and SHA-256 provenance for one owned export job.",
+            json!({
+                "type": "object",
+                "required": ["export_id"],
+                "properties": {
+                    "export_id": { "type": "string", "minLength": 1, "maxLength": 128 }
                 },
                 "additionalProperties": false
             }),
@@ -1271,6 +1317,156 @@ fn manage_homekit_schema() -> Value {
             },
             "camera": { "type": "string", "minLength": 1 },
             "confirm": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn timeline_frame_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["camera_id", "timestamp_ms"],
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "timestamp_ms": { "type": "integer", "minimum": 0 },
+            "stream": { "type": "string", "enum": ["main", "sub"] },
+            "tolerance_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+            "prefer_keyframe": { "type": "boolean" },
+            "max_dimension": { "type": "integer", "minimum": 160, "maximum": 1920 },
+            "max_bytes": { "type": "integer", "minimum": 16384, "maximum": 1048576 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn sample_timeline_frames_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["camera_id", "start_ms", "end_ms"],
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "start_ms": { "type": "integer", "minimum": 0 },
+            "end_ms": { "type": "integer", "minimum": 1 },
+            "count": { "type": "integer", "minimum": 1, "maximum": 16 },
+            "stream": { "type": "string", "enum": ["main", "sub"] },
+            "tolerance_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+            "prefer_keyframe": { "type": "boolean" },
+            "max_dimension": { "type": "integer", "minimum": 160, "maximum": 1920 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn recording_segments_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["camera_id"],
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "stream": { "type": "string", "enum": ["main", "sub"] },
+            "start_ms": { "type": "integer", "minimum": 0 },
+            "end_ms": { "type": "integer", "minimum": 1 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "include_codec_info": { "type": "boolean", "description": "Probe MP4 init headers for codec and resolution (requires limit <= 20)." },
+            "page_token": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn admin_data_management_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        tool_def(
+            "create_clip_export",
+            "Create a standalone MP4 clip export for a bounded recording window. Requires Administrator role, [mcp].allow_data_management = true, data_camera_ids scope, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["camera_id", "start_ms", "end_ms"],
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "start_ms": { "type": "integer", "minimum": 0 },
+                    "end_ms": { "type": "integer", "minimum": 1 },
+                    "stream": { "type": "string", "enum": ["main", "sub"] },
+                    "allow_partial": { "type": "boolean" },
+                    "burn_in_timestamp": { "type": "boolean" },
+                    "export_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
+            "create_timelapse_export",
+            "Preview (preview_only: true) or create a silent timelapse MP4 export. Requires Administrator role, [mcp].allow_data_management = true, and data_camera_ids scope.",
+            timelapse_export_schema(),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
+            "cancel_export",
+            "Cancel a running export job owned by the caller. Requires Administrator role, [mcp].allow_data_management = true, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["export_id"],
+                "properties": {
+                    "export_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(false, true),
+        ),
+        tool_def(
+            "delete_export",
+            "Delete a non-running, unshared export job and its stored artifacts. Requires Administrator role, [mcp].allow_data_management = true, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["export_id"],
+                "properties": {
+                    "export_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "read_export_chunk",
+            "Read a bounded base64 byte chunk (1..=131072 B) from a ready export media or timelapse manifest file with SHA-256 provenance. Requires Administrator role and [mcp].allow_data_management = true.",
+            json!({
+                "type": "object",
+                "required": ["export_id"],
+                "properties": {
+                    "export_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "artifact": { "type": "string", "enum": ["media", "manifest"] },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "length": { "type": "integer", "minimum": 1, "maximum": 131072 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+    ]
+}
+
+fn timelapse_export_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["camera_id", "start_ms", "end_ms"],
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "start_ms": { "type": "integer", "minimum": 0 },
+            "end_ms": { "type": "integer", "minimum": 1 },
+            "stream": { "type": "string", "enum": ["main", "sub"] },
+            "interval_ms": { "type": "integer", "minimum": 1000 },
+            "target_sample_count": { "type": "integer", "minimum": 1, "maximum": 3600 },
+            "tolerance_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+            "output_fps": { "type": "integer", "minimum": 1, "maximum": 60 },
+            "max_width": { "type": "integer", "minimum": 160, "maximum": 3840 },
+            "max_height": { "type": "integer", "minimum": 120, "maximum": 2160 },
+            "timestamp_overlay": { "type": "boolean" },
+            "allow_partial": { "type": "boolean" },
+            "preview_only": { "type": "boolean" },
+            "confirmed_expensive": { "type": "boolean" },
+            "expected_source_fingerprint": { "type": "string", "maxLength": 128 },
+            "export_id": { "type": "string", "minLength": 1, "maxLength": 128 }
         },
         "additionalProperties": false
     })
