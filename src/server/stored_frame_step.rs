@@ -907,8 +907,14 @@ fn step_until(
                 active,
                 queued,
             },
-            c.recording_stream_id.clone(),
-            c.fallback_recording_stream_id.clone(),
+            c.active_recording_stream_id.clone(),
+            if !c.splice_fallback {
+                None
+            } else if c.active_recording_stream_id == c.recording_stream_id {
+                c.fallback_recording_stream_id.clone()
+            } else {
+                Some(c.recording_stream_id.clone())
+            },
             c.frames.confirmed_anchor(request.anchor.as_ref()),
             CursorBounds {
                 origin: c.fragment_time_ms,

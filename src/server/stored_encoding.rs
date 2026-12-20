@@ -161,6 +161,7 @@ pub(super) fn encode(
         content_type: encoder
             .content_type
             .unwrap_or_else(|| "video/mp4".to_owned()),
+        active_recording_stream_id: String::new(),
         fragment_time_ms: time_ms,
         delivered_through_ms: delivered,
         messages: encoder.messages,

@@ -33,6 +33,7 @@ struct Snapshot {
     source_id: String,
     stream_id: String,
     recording_stream_id: String,
+    active_recording_stream_id: String,
     fallback_recording_stream_id: Option<String>,
     splice_fallback: bool,
     requested_time_ms: i64,
@@ -257,7 +258,12 @@ fn initial_cursor(
         source_id: open.source_id,
         requested_stream_id: open.stream_id,
         stream_id: resolved.stream_id,
-        recording_stream_id: resolved.recording_stream_id,
+        recording_stream_id: resolved.recording_stream_id.clone(),
+        active_recording_stream_id: if batch.active_recording_stream_id.is_empty() {
+            resolved.recording_stream_id
+        } else {
+            batch.active_recording_stream_id
+        },
         fallback_recording_stream_id: resolved.fallback_recording_stream_id,
         splice_fallback: resolved.splice_fallback,
         requested_time_ms: options.time_ms,
@@ -366,6 +372,7 @@ impl Snapshot {
             source_id: cursor.source_id.clone(),
             stream_id: cursor.stream_id.clone(),
             recording_stream_id: cursor.recording_stream_id.clone(),
+            active_recording_stream_id: cursor.active_recording_stream_id.clone(),
             fallback_recording_stream_id: cursor.fallback_recording_stream_id.clone(),
             splice_fallback: cursor.splice_fallback,
             requested_time_ms: cursor.requested_time_ms,
@@ -510,7 +517,12 @@ pub(super) fn update(
     let preview_changes = update.recorded_audio_preview.is_some();
     let reload = starts_playback || preview_changes;
     let batch = if reload {
-        if preview_changes {
+        // Rotate on preview change or when re-entering playback after earlier playback fragments
+        // were already emitted in this generation (PLAYBACK -> SCRUB -> PLAYBACK without a seek),
+        // so sequence numbers always restart at 1 on a fresh SourceBuffer.
+        if preview_changes
+            || (starts_playback && before.identifiers != StoredMediaIdentifiers::default())
+        {
             next.rotate()?;
         }
         Some(batch(
@@ -618,6 +630,9 @@ fn commit(
         if reset {
             cursor.archive = batch.archive;
             cursor.content_type = batch.content_type;
+            if !batch.active_recording_stream_id.is_empty() {
+                cursor.active_recording_stream_id = batch.active_recording_stream_id;
+            }
             cursor.fragment_time_ms = batch.fragment_time_ms;
             if let Some(evidence) = batch.audio_timing {
                 recorded_audio::observe(&mut cursor.recorded_audio, evidence);
@@ -705,13 +720,19 @@ fn continuation(
 ) -> Result<Option<StoredMediaBatch>, ControlCommandError> {
     if snapshot.timing.applied_offset_ms == 0 {
         let mut request = snapshot.request(id);
+        if !snapshot.splice_fallback {
+            // Keep one SourceBuffer generation bound to its opened recording stream when
+            // main and sub have different track layouts (for example audio vs video-only).
+            request.recording_stream_id = &snapshot.active_recording_stream_id;
+            request.fallback_recording_stream_id = None;
+        }
         request.requested_time_ms = snapshot.delivered_through_ms;
         return stored_media_continuation_batch(state, request, end);
     }
     let catalog = state.catalog.as_ref().ok_or_else(missing)?;
     let (fragments, _leases) = catalog
         .leased_media_fragments_in_range_bounded(
-            &snapshot.recording_stream_id,
+            &snapshot.active_recording_stream_id,
             snapshot.delivered_through_ms,
             end,
             32,
@@ -720,7 +741,9 @@ fn continuation(
     let Some(selected) = fragments.first() else {
         return Ok(None);
     };
-    let request = snapshot.request(id);
+    let mut request = snapshot.request(id);
+    request.recording_stream_id = &snapshot.active_recording_stream_id;
+    request.fallback_recording_stream_id = None;
     recorded_audio_media::batch(
         state,
         &request,

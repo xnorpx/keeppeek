@@ -1034,8 +1034,12 @@ In `PLAYBACK` mode, KeepPeek sends an initial bounded window and accepts client-
 `playing` is true. `playback_rate` controls presentation but does not enlarge the recorded-time
 window. `SCRUB` must be paused. When `stored-media-keyframe-preview.v1` is advertised, each
 successful SCRUB open or seek produces exactly one independently decodable `StoredMediaKeyFrame`
-on `reliable-data`. `SetStoredMediaPlayback` can switch that same cursor to `PLAYBACK`; KeepPeek
-then emits fMP4 for the current generation without changing `stored_media_id`. Older servers omit
+on `stored-media-scrub` (when `keeppeek.stored-media-channels.v1` is negotiated) or `reliable-data`.
+`SetStoredMediaPlayback` can switch that same cursor to `PLAYBACK`; KeepPeek emits fMP4 without
+changing `stored_media_id` (preserving the current generation after a `SCRUB` open/seek, or rotating
+to a new generation when returning from `PLAYBACK -> SCRUB -> PLAYBACK` without an intervening seek).
+`StepStoredFrame` addresses a paused `PLAYBACK` cursor using the non-empty logical `stream_id`
+selected at open (`"main"`, `"sub"`, `"auto"`, or `"recorded"`). Older servers omit
 the capability and retain the one-fragment fMP4 scrub fallback.
 
 `StoredMediaKeyFrame` repeats its decoder-ready `MediaDataConfiguration` on every chunk and carries

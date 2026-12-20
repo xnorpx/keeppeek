@@ -5213,7 +5213,13 @@ export class StoredMediaPlayback {
 		if (this.#latestKeyFrame && this.#latestKeyFrame.generation < this.#generation) {
 			this.#latestKeyFrame = null;
 		}
-		if (this.#unorderedDelivery) {
+		if (this.#mode === StoredMediaMode.SCRUB) {
+			if (!generationChanged) {
+				this.#completed = [];
+				this.#completedInits.clear();
+				this.#completedFragments.clear();
+			}
+		} else if (this.#unorderedDelivery) {
 			for (const object of this.#completed) {
 				this.stageOrderedObject(object);
 			}
@@ -5734,6 +5740,7 @@ export class StoredMediaPlayback {
 			sourceBufferContentType: accumulator.sourceBufferContentType,
 			catalogStartMs: accumulator.catalogStartMs
 		};
+		if (this.#generation !== 0n && generation < this.#generation) return;
 		if (this.#generation === 0n || this.#mode === StoredMediaMode.SCRUB) {
 			// Early media arriving before open configure() or during SCRUB -> PLAYBACK promotion
 			// must wait for configure() so replaceMediaSource() does not drop it.
@@ -5774,6 +5781,13 @@ export class StoredMediaPlayback {
 
 	private stageOrderedObject(completed: CompletedStoredObject): void {
 		if (completed.sequence === undefined) {
+			if (
+				this.#emittedInitId !== null &&
+				completed.initializationId !== undefined &&
+				completed.initializationId <= this.#emittedInitId
+			) {
+				return;
+			}
 			if (this.#completedInits.size >= StoredMediaPlayback.maxBufferedOrderedInits) {
 				this.fail('Stored media initialization reorder buffer overflowed.');
 				return;
@@ -5796,7 +5810,7 @@ export class StoredMediaPlayback {
 			if (
 				item.generation === this.#generation &&
 				item.initializationId !== undefined &&
-				item.initializationId < emittedInitId
+				item.initializationId <= emittedInitId
 			) {
 				this.#completedInits.delete(key);
 			}

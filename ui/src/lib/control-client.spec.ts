@@ -5206,6 +5206,177 @@ describe('ControlClient', () => {
 		playback.dispose();
 	});
 
+	it('prunes consumed initializations so unordered STORED_MEDIA calls endOfStream and resumes after PLAYBACK -> SCRUB -> PLAYBACK', () => {
+		const appended: Uint8Array[] = [];
+		let endOfStreamCalls = 0;
+		class FakeSourceBuffer extends EventTarget {
+			updating = false;
+			mode: AppendMode = 'segments';
+			buffered = {
+				length: 0,
+				start: () => 0,
+				end: () => 0
+			} as unknown as TimeRanges;
+			appendBuffer(data: BufferSource): void {
+				const bytes =
+					data instanceof ArrayBuffer
+						? new Uint8Array(data)
+						: new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+				appended.push(bytes.slice());
+				this.dispatchEvent(new Event('updateend'));
+			}
+		}
+		class FakeMediaSource extends EventTarget {
+			static isTypeSupported(): boolean {
+				return true;
+			}
+			readyState: ReadyState = 'open';
+			duration = Number.NaN;
+			addSourceBuffer(): SourceBuffer {
+				return new FakeSourceBuffer() as unknown as SourceBuffer;
+			}
+			endOfStream(): void {
+				endOfStreamCalls += 1;
+				this.readyState = 'ended';
+			}
+		}
+		vi.stubGlobal('MediaSource', FakeMediaSource);
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unordered-eos');
+		vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+		const anchorMs = Date.UTC(2026, 7, 20, 12);
+		const makeState = (
+			generation: bigint,
+			mode: StoredMediaMode,
+			status: StoredMediaStatus,
+			channel: DataChannelKind
+		) =>
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'unordered-eos',
+				status,
+				generation,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				endTime: timestampFromDate(new Date(anchorMs + 2_000)),
+				mode,
+				playing: mode === StoredMediaMode.PLAYBACK,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: channel,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(10_000)
+				})
+			});
+		const playback = new StoredMediaPlayback(
+			'unordered-eos',
+			'front-door',
+			'auto',
+			vi.fn(async () =>
+				makeState(
+					1n,
+					StoredMediaMode.PLAYBACK,
+					StoredMediaStatus.ACTIVE,
+					DataChannelKind.STORED_MEDIA
+				)
+			),
+			vi.fn(async () =>
+				makeState(
+					1n,
+					StoredMediaMode.PLAYBACK,
+					StoredMediaStatus.ACTIVE,
+					DataChannelKind.STORED_MEDIA
+				)
+			),
+			vi.fn(async () =>
+				makeState(
+					1n,
+					StoredMediaMode.PLAYBACK,
+					StoredMediaStatus.ACTIVE,
+					DataChannelKind.STORED_MEDIA
+				)
+			),
+			vi.fn(async () => {})
+		);
+		playback.configure(
+			makeState(1n, StoredMediaMode.PLAYBACK, StoredMediaStatus.ENDED, DataChannelKind.STORED_MEDIA)
+		);
+		playback.receiveInitialization(
+			create(StoredMediaInitializationSchema, {
+				storedMediaId: 'unordered-eos',
+				generation: 1n,
+				initializationId: 1n,
+				contentType: 'video/mp4; codecs="avc1.42E01E"',
+				chunkCount: 1,
+				payload: new Uint8Array([1])
+			})
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-eos',
+				generation: 1n,
+				initializationId: 1n,
+				sequence: 1n,
+				startTime: timestampFromDate(new Date(anchorMs)),
+				duration: durationFromMs(2_000),
+				chunkCount: 1,
+				payload: new Uint8Array([2])
+			})
+		);
+		expect(endOfStreamCalls).toBe(1);
+
+		// Enter SCRUB, receive a stale generation-1 fragment while scrubbing, then resume PLAYBACK
+		// on rotated generation 2 starting cleanly at sequence 1.
+		playback.configure(
+			makeState(
+				1n,
+				StoredMediaMode.SCRUB,
+				StoredMediaStatus.ACTIVE,
+				DataChannelKind.STORED_MEDIA_SCRUB
+			)
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-eos',
+				generation: 1n,
+				initializationId: 1n,
+				sequence: 2n,
+				startTime: timestampFromDate(new Date(anchorMs + 2_000)),
+				duration: durationFromMs(2_000),
+				chunkCount: 1,
+				payload: new Uint8Array([99])
+			})
+		);
+		playback.receiveInitialization(
+			create(StoredMediaInitializationSchema, {
+				storedMediaId: 'unordered-eos',
+				generation: 2n,
+				initializationId: 1n,
+				contentType: 'video/mp4; codecs="avc1.42E01E"',
+				chunkCount: 1,
+				payload: new Uint8Array([3])
+			})
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-eos',
+				generation: 2n,
+				initializationId: 1n,
+				sequence: 1n,
+				startTime: timestampFromDate(new Date(anchorMs)),
+				duration: durationFromMs(2_000),
+				chunkCount: 1,
+				payload: new Uint8Array([4])
+			})
+		);
+		playback.configure(
+			makeState(2n, StoredMediaMode.PLAYBACK, StoredMediaStatus.ENDED, DataChannelKind.STORED_MEDIA)
+		);
+		expect(playback.error).toBeNull();
+		expect(appended.map((chunk) => Array.from(chunk))).toEqual([[1], [2], [3], [4]]);
+		expect(endOfStreamCalls).toBe(2);
+		playback.dispose();
+	});
+
 	it('fetches inline and DataChannel-chunked camera still snapshots over protobuf control', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		api.createSession.mockResolvedValueOnce({

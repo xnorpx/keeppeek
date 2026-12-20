@@ -4061,6 +4061,7 @@ struct StoredMediaBatch {
     audio_timing: Option<crate::storage::playback::AudioTimingEvidence>,
     archive: bool,
     content_type: String,
+    active_recording_stream_id: String,
     fragment_time_ms: i64,
     delivered_through_ms: i64,
     messages: Vec<OutboundDataMessage>,
@@ -5035,15 +5036,16 @@ fn stored_media_batch(
         .end_time_ms
         .map_or(buffer_end, |end_time_ms| end_time_ms.min(buffer_end));
     let query_end = delivery_end.max(lookup_end);
-    let (mut fragments, _fragment_leases) = leased_stored_media_fragments(
-        catalog,
-        request.recording_stream_id,
-        request.fallback_recording_stream_id,
-        request.splice_fallback,
-        Some(request.requested_time_ms),
-        request.requested_time_ms,
-        query_end,
-    )?;
+    let (mut fragments, _fragment_leases, active_recording_stream_id) =
+        leased_stored_media_fragments(
+            catalog,
+            request.recording_stream_id,
+            request.fallback_recording_stream_id,
+            request.splice_fallback,
+            Some(request.requested_time_ms),
+            request.requested_time_ms,
+            query_end,
+        )?;
     let selected = fragments
         .iter()
         .filter(|fragment| fragment.start_ms < lookup_end)
@@ -5062,14 +5064,16 @@ fn stored_media_batch(
     if fragments.is_empty() {
         fragments.push(selected.clone());
     }
-    encode_stored_media_fragments(
+    let mut batch = encode_stored_media_fragments(
         request.stored_media_id,
         request.generation,
         selected.start_ms,
         request.media_target,
         fragments,
         request.identifiers,
-    )
+    )?;
+    batch.active_recording_stream_id = active_recording_stream_id;
+    Ok(batch)
 }
 
 /// Minimum uncovered span before bridging a preferred stream gap with fallback fragments.
@@ -5132,6 +5136,7 @@ fn merge_preferred_fragments(
     preferred: Vec<CatalogMediaFragment>,
     fallback: Vec<CatalogMediaFragment>,
     requested_time_ms: Option<i64>,
+    window_start_ms: i64,
 ) -> Vec<CatalogMediaFragment> {
     if fallback.is_empty() {
         return preferred;
@@ -5151,7 +5156,12 @@ fn merge_preferred_fragments(
         let end = fragment_end_ms(&candidate).max(start.saturating_add(1));
         let covers_uncovered_request = !request_covered_by_primary
             && requested_time_ms.is_some_and(|time_ms| start <= time_ms && time_ms < end);
-        let uncovered_ms = uncovered_span_ms(start, end, &primary_spans);
+        let effective_start = start.max(window_start_ms);
+        let uncovered_ms = if effective_start < end {
+            uncovered_span_ms(effective_start, end, &primary_spans)
+        } else {
+            0
+        };
         if covers_uncovered_request || uncovered_ms >= AUTO_STREAM_GAP_THRESHOLD_MS {
             merged.push((candidate, true));
         }
@@ -5161,10 +5171,15 @@ fn merge_preferred_fragments(
     }
     merged.sort_by_key(|(fragment, is_fallback)| (fragment.start_ms, *is_fallback));
     let mut ordered = Vec::with_capacity(merged.len());
+    let mut last_start_ms = i64::MIN;
     let mut last_end_ms = i64::MIN;
-    for (fragment, _) in merged {
+    for (fragment, is_fallback) in merged {
         let end_ms = fragment_end_ms(&fragment);
+        if !ordered.is_empty() && is_fallback && fragment.start_ms <= last_start_ms {
+            continue;
+        }
         if ordered.is_empty() || end_ms > last_end_ms {
+            last_start_ms = fragment.start_ms;
             last_end_ms = end_ms;
             ordered.push(fragment);
         }
@@ -5184,6 +5199,7 @@ fn leased_stored_media_fragments(
     (
         Vec<CatalogMediaFragment>,
         Vec<crate::storage::catalog::readers::LeaseSet>,
+        String,
     ),
     ControlCommandError,
 > {
@@ -5192,7 +5208,7 @@ fn leased_stored_media_fragments(
         .map_err(|error| stored_catalog_error("query stored media fragments", error))?;
     let mut leases = vec![primary_lease];
     let Some(fallback_id) = fallback_stream_id.filter(|id| *id != primary_stream_id) else {
-        return Ok((primary, leases));
+        return Ok((primary, leases, primary_stream_id.to_owned()));
     };
     if !splice_fallback {
         let primary_covers_request = requested_time_ms.map_or(!primary.is_empty(), |time_ms| {
@@ -5201,7 +5217,7 @@ fn leased_stored_media_fragments(
                 .any(|fragment| fragment.start_ms <= time_ms && time_ms < fragment_end_ms(fragment))
         });
         if primary_covers_request {
-            return Ok((primary, leases));
+            return Ok((primary, leases, primary_stream_id.to_owned()));
         }
         let (fallback, fallback_lease) = catalog
             .leased_media_fragments_in_range(fallback_id, start_ms, end_ms)
@@ -5209,15 +5225,21 @@ fn leased_stored_media_fragments(
                 stored_catalog_error("query fallback stored media fragments", error)
             })?;
         leases.push(fallback_lease);
-        return Ok((fallback, leases));
+        return Ok((fallback, leases, fallback_id.to_owned()));
     }
     let (fallback, fallback_lease) = catalog
         .leased_media_fragments_in_range(fallback_id, start_ms, end_ms)
         .map_err(|error| stored_catalog_error("query fallback stored media fragments", error))?;
     leases.push(fallback_lease);
+    let active_stream_id = if primary.is_empty() && !fallback.is_empty() {
+        fallback_id.to_owned()
+    } else {
+        primary_stream_id.to_owned()
+    };
     Ok((
-        merge_preferred_fragments(primary, fallback, requested_time_ms),
+        merge_preferred_fragments(primary, fallback, requested_time_ms, start_ms),
         leases,
+        active_stream_id,
     ))
 }
 
@@ -5240,8 +5262,8 @@ fn encode_stored_media_keyframe(
             request.requested_time_ms,
         )
         .map_err(|error| stored_catalog_error("resolve stored media keyframe", error))?;
-    let (resolved, _location_lease) = match primary_keyframe {
-        Some(found) => found,
+    let (resolved, _location_lease, active_recording_stream_id) = match primary_keyframe {
+        Some((resolved, lease)) => (resolved, lease, request.recording_stream_id.to_owned()),
         None => {
             let Some(fallback_id) = request
                 .fallback_recording_stream_id
@@ -5258,7 +5280,7 @@ fn encode_stored_media_keyframe(
             } else {
                 "main"
             };
-            catalog
+            let (resolved, lease) = catalog
                 .leased_scrub_keyframe_at(
                     request.source_id,
                     fallback_stream,
@@ -5274,7 +5296,8 @@ fn encode_stored_media_keyframe(
                         404,
                         "stored media timestamp is unavailable",
                     )
-                })?
+                })?;
+            (resolved, lease, fallback_id.to_owned())
         }
     };
     let fragment_start_ms = resolved.fragment_start_ms;
@@ -5399,6 +5422,7 @@ fn encode_stored_media_keyframe(
         audio_timing: None,
         identifiers: request.identifiers,
         content_type: format.keyframe_content_type,
+        active_recording_stream_id,
         fragment_time_ms: fragment_start_ms,
         delivered_through_ms: fragment_start_ms,
         messages,
@@ -5521,28 +5545,30 @@ fn stored_media_continuation_batch(
             "recording catalog is unavailable",
         )
     })?;
-    let (mut fragments, _fragment_leases) = leased_stored_media_fragments(
-        catalog,
-        request.recording_stream_id,
-        request.fallback_recording_stream_id,
-        request.splice_fallback,
-        None,
-        request.requested_time_ms,
-        end_time_ms,
-    )?;
+    let (mut fragments, _fragment_leases, active_recording_stream_id) =
+        leased_stored_media_fragments(
+            catalog,
+            request.recording_stream_id,
+            request.fallback_recording_stream_id,
+            request.splice_fallback,
+            None,
+            request.requested_time_ms,
+            end_time_ms,
+        )?;
     fragments.retain(|fragment| fragment_end_ms(fragment) > request.requested_time_ms);
     let Some(time_ms) = fragments.first().map(|fragment| fragment.start_ms) else {
         return Ok(None);
     };
-    encode_stored_media_fragments(
+    let mut batch = encode_stored_media_fragments(
         request.stored_media_id,
         request.generation,
         time_ms,
         request.media_target,
         fragments,
         request.identifiers,
-    )
-    .map(Some)
+    )?;
+    batch.active_recording_stream_id = active_recording_stream_id;
+    Ok(Some(batch))
 }
 
 fn encode_stored_media_fragments(
@@ -9599,6 +9625,7 @@ struct StoredMediaCursor {
     source_id: String,
     stream_id: String,
     recording_stream_id: String,
+    active_recording_stream_id: String,
     fallback_recording_stream_id: Option<String>,
     splice_fallback: bool,
     requested_time_ms: i64,

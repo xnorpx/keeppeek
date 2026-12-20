@@ -2364,7 +2364,14 @@
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
 		savePlaybackPreferences(window.localStorage, playbackPreferences);
-		if (selection.selectedStream === stream && selected !== null) return;
+		const desiredStreamId = requestedOpenStreamId(selection.selectedStream);
+		if (
+			selection.selectedStream === stream &&
+			selected !== null &&
+			storedPlayback?.streamId === desiredStreamId
+		) {
+			return;
+		}
 		const targetTimestampMs = playheadMs;
 		stream = selection.selectedStream;
 		const candidates = allSegments
@@ -2587,11 +2594,12 @@
 			segment.start_time_ms +
 			Math.max(0, Math.min(offsetSeconds, Math.max(0, segment.duration_ms / 1_000 - 0.001))) *
 				1_000;
+		const desiredStreamId = requestedOpenStreamId(segment.stream);
 		const sameSegment =
 			selected?.url === segment.url &&
 			storedPlayback !== null &&
-			storedPlayback.sourceId === cameraId;
-		const desiredStreamId = requestedOpenStreamId(segment.stream);
+			storedPlayback.sourceId === cameraId &&
+			storedPlayback.streamId === desiredStreamId;
 		const reusablePlayback =
 			storedPlayback !== null &&
 			selected?.date === segment.date &&
@@ -4184,21 +4192,19 @@
 											/>
 										{/if}
 									</FocusedMediaViewport>
-									<div
-										class="pointer-events-none absolute right-3 bottom-3 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+									<span
+										data-camera-name
+										class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+										>{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}</span
 									>
-										<span data-camera-name class="truncate"
-											>{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}</span
+									{#if decodedQualityBadge}
+										<span
+											data-recording-quality
+											class="pointer-events-none absolute bottom-3 left-3 z-20 rounded-sm bg-black/72 px-2 py-1 font-mono text-[10px] leading-tight font-medium tracking-wide text-white/90 shadow-sm backdrop-blur-sm"
 										>
-										{#if decodedQualityBadge}
-											<span
-												data-recording-quality
-												class="shrink-0 rounded-xs bg-white/15 px-1 py-0.5 font-mono text-[10px] leading-none font-medium tracking-wide text-white/90"
-											>
-												{decodedQualityBadge}
-											</span>
-										{/if}
-									</div>
+											{decodedQualityBadge}
+										</span>
+									{/if}
 									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
 										<div
 											data-keep-startup-overlay
