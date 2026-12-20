@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c3f9307a.js";
+            window.path_to_searchindex_js = "searchindex-54c40f7d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -409,9 +409,9 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <li><code>/mcp/secret-entry</code> accepts loopback peers only. KeepPeek rejects non-loopback connections, proxy-forwarded requests, non-loopback <code>Host</code> headers, and cross-origin <code>POST</code> calls with <code>403</code>. When <code>[mcp].enabled = false</code>, it returns <code>404</code>.</li>
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>, <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-41-total-and-resources"><a class="header" href="#available-mcp-tools-41-total-and-resources">Available MCP tools (41 total) and resources</a></h2>
+<h2 id="available-mcp-tools-59-total-and-resources"><a class="header" href="#available-mcp-tools-59-total-and-resources">Available MCP tools (59 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code>: <code>keeppeek://health</code>, <code>keeppeek://config/summary</code> (Administrator), and <code>keeppeek://logs/recent</code> (Administrator). All pass through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-30"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-30">Read-only, dry-run, onboarding, and secret-handoff tools (30)</a></h3>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-32"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-32">Read-only, dry-run, onboarding, and secret-handoff tools (32)</a></h3>
 <p>These tools never change persisted KeepPeek configuration or on-camera hardware settings. <code>plan_configuration_change</code> always runs as a dry-run preview and stays available when <code>allow_writes = false</code>.</p>
 <div class="table-wrapper">
 <table>
@@ -448,7 +448,9 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td><code>get_access_audit</code></td><td>Administrator</td><td>Inspect redacted access, credential, and MCP audit log entries.</td></tr>
 <tr><td><code>list_operational_events</code></td><td>Administrator</td><td>List bounded system and camera operational events without raw credentials.</td></tr>
 <tr><td><code>get_restore_status</code></td><td>Administrator</td><td>Read active <code>POST /config/apply</code> restore journal status if available.</td></tr>
-<tr><td><code>get_privacy_status</code></td><td>Administrator</td><td>Inspect per-camera privacy schedule and temporary override state without exposing secrets.</td></tr>
+<tr><td><code>get_privacy_status</code></td><td>User</td><td>Inspect per-camera privacy schedule and temporary override state without exposing secrets.</td></tr>
+<tr><td><code>get_maintenance_job</code></td><td>Administrator</td><td>Inspect status, scope, and per-recording objects for one recording maintenance job owned by the calling Administrator.</td></tr>
+<tr><td><code>list_maintenance_jobs</code></td><td>Administrator</td><td>List recent recording maintenance jobs owned by the calling Administrator.</td></tr>
 </tbody>
 </table>
 </div>
@@ -471,7 +473,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-13"><a class="header" href="#opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-13">Opt-in data management, hardware write, snapshot, debug, and governance tools (13)</a></h3>
+<h3 id="opt-in-data-management-destructive-maintenance-hardware-write-snapshot-debug-and-governance-tools-19"><a class="header" href="#opt-in-data-management-destructive-maintenance-hardware-write-snapshot-debug-and-governance-tools-19">Opt-in data management, destructive maintenance, hardware write, snapshot, debug, and governance tools (19)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -479,11 +481,17 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </thead>
 <tbody>
 <tr><td><code>manage_saved_searches</code></td><td>Administrator</td><td>Create, update, or remove owner-scoped saved searches when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>triage_events</code></td><td>Administrator</td><td>Bulk-mark 1 to 128 events <code>reviewed</code> or <code>dismissed</code> with revision guards when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>manage_event_bookmarks</code></td><td>User (list) / Administrator (write)</td><td>List shared event bookmarks for permitted cameras (read-only), or <code>set</code>/<code>delete</code> notes when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>manage_retention_pins</code></td><td>User (list) / Administrator (write)</td><td>List retention pins for permitted cameras (read-only), or <code>create</code>/<code>delete</code> pins protecting windows from cleanup when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>create_clip_export</code></td><td>Administrator</td><td>Start a standalone MP4 clip export for a camera window when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>create_timelapse_export</code></td><td>Administrator</td><td>Preview (<code>preview_only: true</code>) or build a silent timelapse MP4 export when <code>[mcp].allow_data_management = true</code> and within <code>data_camera_ids</code> scope (<code>preview_only: false</code> also requires writable MCP).</td></tr>
 <tr><td><code>cancel_export</code></td><td>Administrator</td><td>Cancel a running owned export job when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>delete_export</code></td><td>Administrator</td><td>Remove a completed, failed, or cancelled unshared export job when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>read_export_chunk</code></td><td>Administrator</td><td>Read bounded base64 byte chunks (<code>1..=131072</code> B) of a ready export MP4 or timelapse manifest when <code>[mcp].allow_data_management = true</code> and within <code>data_camera_ids</code> scope. Used by <code>keeppeek mcp pull-export</code>.</td></tr>
+<tr><td><code>preview_recording_deletion</code></td><td>Administrator</td><td>Prepare a nonce- and revision-guarded preview for irreversible recording deletion when <code>[mcp].allow_destructive_data_writes = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>confirm_recording_deletion</code></td><td>Administrator</td><td>Confirm a prepared recording deletion job with nonce, confirmation text, and revision when <code>[mcp].allow_destructive_data_writes = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>cancel_maintenance_job</code></td><td>Administrator</td><td>Cancel a prepared or pending recording deletion job when <code>[mcp].allow_destructive_data_writes = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
 <tr><td><code>update_camera_device_settings</code></td><td>Administrator</td><td>Defaults to <code>dry_run: true</code> (redacted diff). Live writes (<code>dry_run: false</code>) need <code>[mcp].allow_camera_device_writes = true</code> and no <code>--read-only</code>. Always rejects firmware, reboot, network, and password writes (<code>403</code>).</td></tr>
 <tr><td><code>get_camera_snapshot</code></td><td>User</td><td>Capture one privacy-gated, downscaled JPEG frame for a permitted camera when <code>[mcp].allow_snapshots = true</code>.</td></tr>
 <tr><td><code>get_timeline_frame</code></td><td>User</td><td>Extract one privacy-gated, downscaled JPEG frame from recorded <code>main</code> or <code>sub</code> footage near <code>timestamp_ms</code> when <code>[mcp].allow_snapshots = true</code>.</td></tr>
@@ -539,7 +547,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <p>Developer workflows cover decrypted PCAPNG and elementary bitstream capture (<code>camera_debugging</code>), remote log streaming (<code>keeppeek mcp logs --follow</code>), capture downloads (<code>keeppeek mcp pull-capture</code>), sanitized <code>keeppeek.camera-repro.v1</code> replay fixtures, and <code>--allow-local</code> supervised hot-swaps. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md">MCP camera protocol debugging and local supervisor development</a>.</p>
 <h2 id="security-privacy-and-resource-boundaries"><a class="header" href="#security-privacy-and-resource-boundaries">Security, privacy, and resource boundaries</a></h2>
 <ul>
-<li><strong>Authentication, RBAC, and audit:</strong> <code>POST /mcp</code> reuses <code>[access]</code> authentication and authorization. <strong>User</strong> credentials can call only <code>get_server_health</code>, <code>search_events</code>, <code>get_recording_coverage</code>, and (when enabled) <code>get_camera_snapshot</code> and <code>get_event_snapshot</code> on granted cameras. <strong>Administrator</strong> credentials cover logs, config, secret handoffs, discovery, probing, hardware settings, and writes. Narrow <code>[access].local_networks</code> if a local client must stay restricted to <strong>User</strong>.</li>
+<li><strong>Authentication, RBAC, and audit:</strong> <code>POST /mcp</code> reuses <code>[access]</code> authentication and authorization. <strong>User</strong> credentials can call only read-only camera-scoped tools (<code>get_server_health</code>, <code>search_events</code>, <code>get_activity_summary</code>, <code>list_saved_searches</code>, <code>get_recording_coverage</code>, <code>list_recording_segments</code>, <code>list_exports</code>, <code>get_export_status</code>, <code>list_operational_events</code>, <code>get_privacy_status</code>, list actions on <code>manage_event_bookmarks</code> and <code>manage_retention_pins</code>, and snapshot/timeline-frame tools when enabled) on granted cameras. <strong>Administrator</strong> credentials cover logs, config, secret handoffs, discovery, probing, hardware settings, data management, destructive maintenance, and writes. Narrow <code>[access].local_networks</code> if a local client must stay restricted to <strong>User</strong>.</li>
 <li><strong>Secret redaction:</strong> <code>SecretRedactor</code> scrubs every MCP response, diff, probe diagnostic, log result, and error. It strips <code>secrets.toml</code> values (including URL-encoded forms), credential-like fields, URL userinfo, and sensitive query parameters while preserving <code>{secret:KEY}</code> references.</li>
 <li><strong>DNS rebinding and cross-origin protection:</strong> KeepPeek allows non-browser MCP clients that omit <code>Origin</code>. Unauthenticated trusted-local requests require <code>Host</code> of <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> (<code>403</code> otherwise). Browser <code>Origin</code> requests must match <code>[direct_card].allowed_origins</code> and send <code>Authorization: Bearer &lt;key&gt;</code>. <code>/mcp/secret-entry</code> allows loopback peers only and rejects proxy-forwarded headers.</li>
 <li><strong>Fail-closed privacy and snapshot limits:</strong> <code>get_camera_snapshot</code> and <code>get_event_snapshot</code> require <code>[mcp].allow_snapshots = true</code>, camera view permission, <code>snapshot_min_interval_seconds</code>, and inactive camera privacy (<code>[privacy]</code> schedules and runtime profiles). Both tools fail closed if KeepPeek cannot confirm privacy state.</li>
