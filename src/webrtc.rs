@@ -2036,10 +2036,90 @@ impl SourceBitrateAtomic {
     }
 }
 
+const MAX_CACHED_GOP_FRAMES: usize = 180;
+const MAX_CACHED_GOP_BYTES: usize = 1_536 * 1024;
+const MAX_CACHED_GOP_AGE: Duration = Duration::from_secs(8);
+
+#[derive(Clone)]
+struct CachedGopFrame {
+    sequence: u64,
+    frame: MediaFrame,
+}
+
+#[derive(Default)]
+struct CachedGop {
+    frames: Vec<CachedGopFrame>,
+    total_bytes: usize,
+    overflowed: bool,
+}
+
+impl CachedGop {
+    fn clear(&mut self) {
+        self.frames.clear();
+        self.total_bytes = 0;
+        self.overflowed = false;
+    }
+
+    fn mark_overflowed(&mut self) {
+        self.frames.clear();
+        self.total_bytes = 0;
+        self.overflowed = true;
+    }
+
+    const fn can_accept_delta(&self, frame_bytes: usize) -> bool {
+        !self.overflowed
+            && !self.frames.is_empty()
+            && self.frames.len() < MAX_CACHED_GOP_FRAMES
+            && self.total_bytes.saturating_add(frame_bytes) <= MAX_CACHED_GOP_BYTES
+    }
+
+    fn push(&mut self, sequence: u64, frame: MediaFrame) {
+        let frame_bytes = frame.data.avcc.len();
+        if frame.is_keyframe {
+            self.clear();
+            if frame_bytes <= MAX_CACHED_GOP_BYTES {
+                self.total_bytes = frame_bytes;
+                self.frames.push(CachedGopFrame { sequence, frame });
+            } else {
+                self.overflowed = true;
+            }
+            return;
+        }
+        if self.overflowed {
+            return;
+        }
+        let Some(last) = self.frames.last() else {
+            return;
+        };
+        if sequence != last.sequence.wrapping_add(1)
+            || self.frames.len() >= MAX_CACHED_GOP_FRAMES
+            || self.total_bytes.saturating_add(frame_bytes) > MAX_CACHED_GOP_BYTES
+        {
+            self.mark_overflowed();
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(frame_bytes);
+        self.frames.push(CachedGopFrame { sequence, frame });
+    }
+
+    fn snapshot(&self, next_sequence: u64, now: Instant) -> Option<Vec<CachedGopFrame>> {
+        let first = self.frames.first()?;
+        let last = self.frames.last()?;
+        if !first.frame.is_keyframe
+            || last.sequence.wrapping_add(1) != next_sequence
+            || now.saturating_duration_since(first.frame.received_at) > MAX_CACHED_GOP_AGE
+        {
+            return None;
+        }
+        Some(self.frames.clone())
+    }
+}
+
 struct SourceState {
     subscribers: Vec<SessionSender>,
     raw_subscribers: Vec<RawVideoSubscriber>,
     keyframe: Option<MediaFrame>,
+    current_gop: CachedGop,
     next_sequence: u64,
     bitrate: SourceBitrate,
 }
@@ -2055,6 +2135,7 @@ impl Default for SourceState {
             subscribers: Vec::new(),
             raw_subscribers: Vec::new(),
             keyframe: None,
+            current_gop: CachedGop::default(),
             next_sequence: 0,
             bitrate: SourceBitrate::new(),
         }
@@ -2145,7 +2226,7 @@ struct TalkbackSink {
 }
 
 // Pooled MediaFrameData slots never exceed FRAME_QUEUE_CAPACITY per subscriber plus one cached
-// keyframe per source.
+// keyframe and up to MAX_CACHED_GOP_FRAMES per source.
 struct FrameDataPool(Mutex<plurality::Pool<MediaFrameData>>);
 
 impl Default for FrameDataPool {
@@ -2311,20 +2392,21 @@ struct SourceSubscription {
 impl SourceSubscription {
     fn preview_keyframe(&self) -> Option<MediaFrame> {
         if self.control.is_some() {
-            return self
+            let preview = self
                 .inner
                 .camera_preview_keyframes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&self.high_source.camera_ip)
                 .map(|preview| preview.frame.clone());
+            return preview.or_else(|| {
+                self.low_source
+                    .is_none()
+                    .then(|| self.source_keyframe(self.active_source))
+                    .flatten()
+            });
         }
-        self.inner
-            .sources
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&self.active_source)
-            .and_then(|state| state.keyframe.clone())
+        self.source_keyframe(self.active_source)
     }
 
     fn record_written_frame(&self) {
@@ -2451,6 +2533,32 @@ impl SourceSubscription {
             .latest_keyframe
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = keyframe;
+    }
+
+    fn prepare_startup_gop(
+        &self,
+        rx: &Receiver<SessionCommand>,
+        now: Instant,
+    ) -> Option<Vec<CachedGopFrame>> {
+        let gop = {
+            let sources = self
+                .inner
+                .sources
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.discard_queued_frames(rx);
+            sources
+                .get(&self.active_source)
+                .and_then(|state| state.current_gop.snapshot(state.next_sequence, now))
+        };
+        if gop.is_some() {
+            *self
+                .sender
+                .latest_keyframe
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        gop
     }
 
     fn requested_quality(&self) -> Option<StreamQuality> {
@@ -3685,6 +3793,7 @@ impl Publisher {
         for (source, state) in sources.iter_mut() {
             if matches(source) {
                 state.keyframe = None;
+                state.current_gop.clear();
                 if reset_bitrate {
                     state.bitrate.reset();
                 }
@@ -3833,8 +3942,17 @@ impl Publisher {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let state = sources.entry(source).or_default();
             state.bitrate.observe(received_at, frame_bytes);
-            // ponytail: Short-circuit Arc<MediaFrameData> and media_permit allocations on idle non-keyframes.
-            if state.subscribers.is_empty() && state.raw_subscribers.is_empty() && !is_keyframe {
+            // Retain the active GOP even while idle so new subscribers can catch up to live
+            // motion immediately; short-circuit allocations once no keyframe is cached or the
+            // GOP exceeds its cache bounds.
+            if state.subscribers.is_empty()
+                && state.raw_subscribers.is_empty()
+                && !is_keyframe
+                && !state.current_gop.can_accept_delta(frame_bytes)
+            {
+                if !state.current_gop.frames.is_empty() {
+                    state.current_gop.mark_overflowed();
+                }
                 return;
             }
             needs_raw_epoch = !state.raw_subscribers.is_empty();
@@ -3874,6 +3992,14 @@ impl Publisher {
         let permit = if let Some(privacy) = privacy {
             let camera_id = self.inner.camera_id(source.camera_ip);
             let Some(permit) = privacy.media_permit(camera_id) else {
+                let mut sources = self
+                    .inner
+                    .sources
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(state) = sources.get_mut(&source) {
+                    state.current_gop.mark_overflowed();
+                }
                 return;
             };
             Some(permit)
@@ -3936,6 +4062,7 @@ impl Publisher {
         }
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
+        state.current_gop.push(sequence, frame.clone());
 
         if !state.raw_subscribers.is_empty() {
             let live_frame = LiveVideoFrame::from_media_frame(&frame, epoch);
@@ -5646,15 +5773,75 @@ fn drive_track_runtime(
         .offsets(track.subscription.active_source.stream)
         .1
         >= 0;
+    let mut prepared_fallback = false;
     if connected && !track.keyframe_prepared {
-        if use_cached {
-            track.subscription.prepare_keyframe(&track.rx);
-        }
         track.last_frame_sequence = None;
         track.recovering_queue_gap = false;
         track.keyframe_prepared = true;
+        if use_cached {
+            let gop = (track.keyframe_gate.allows(FrameOrigin::Cached, true)
+                && track.subscription.pending_source.is_none())
+            .then(|| track.subscription.prepare_startup_gop(&track.rx, now))
+            .flatten();
+            if let Some(gop) = gop {
+                let mut wrote_any = false;
+                let mut wrote_all = true;
+                let mut last_written_sequence = None;
+                for cached in &gop {
+                    let (wrote_frame, messages) = write_track_frame(
+                        rtc,
+                        &mut track.delivery,
+                        &cached.frame,
+                        &mut track.media_clock,
+                        None,
+                        permits,
+                    )?;
+                    if wrote_frame {
+                        if let Some(notification) = track.delivery.take_configuration_notification()
+                        {
+                            notifications.push(notification);
+                        }
+                        track.subscription.record_written_frame();
+                        wrote_any = true;
+                        wrote_media = true;
+                        last_written_sequence = Some(cached.sequence);
+                        if !messages.is_empty() {
+                            data_messages.push(GuardedMedia {
+                                value: messages,
+                                timing: None,
+                                permit: cached.frame.data.permit.clone(),
+                            });
+                        }
+                    } else {
+                        wrote_all = false;
+                        break;
+                    }
+                }
+                if wrote_all && let Some(last_seq) = last_written_sequence {
+                    track.last_frame_sequence = Some(last_seq);
+                    track.received_source_frame = true;
+                    track.keyframe_gate.mark_written(FrameOrigin::Live);
+                    tracing::debug!(
+                        track_id = %track.track_id,
+                        gop_frames = gop.len(),
+                        last_sequence = last_seq,
+                        "replayed cached live GOP on API WebRTC startup"
+                    );
+                } else if wrote_any {
+                    track.keyframe_gate.mark_written(FrameOrigin::Cached);
+                }
+            } else {
+                track.subscription.prepare_keyframe(&track.rx);
+                prepared_fallback = true;
+            }
+        }
     }
-    if connected && use_cached && track.keyframe_gate.allows(FrameOrigin::Cached, true) {
+    if connected
+        && use_cached
+        && track.keyframe_gate.allows(FrameOrigin::Cached, true)
+        && track.subscription.pending_source.is_none()
+        && (prepared_fallback || track.rx.is_empty())
+    {
         let keyframe = track
             .subscription
             .sender
@@ -5663,7 +5850,9 @@ fn drive_track_runtime(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(keyframe) = keyframe {
-            track.subscription.discard_queued_frames(&track.rx);
+            if prepared_fallback {
+                track.subscription.discard_queued_frames(&track.rx);
+            }
             track.last_frame_sequence = None;
             track.recovering_queue_gap = false;
             let (wrote_frame, messages) = write_track_frame(
@@ -6672,15 +6861,72 @@ fn drive_session(
         if !transport.connected {
             timing.clear();
         }
+        let mut prepared_fallback = false;
         if transport.connected && !keyframe_prepared {
-            if use_cached {
-                subscription.prepare_keyframe(rx);
-            }
             last_frame_sequence = None;
             recovering_queue_gap = false;
             keyframe_prepared = true;
+            if use_cached {
+                let gop = (keyframe_gate.allows(FrameOrigin::Cached, true)
+                    && subscription.pending_source.is_none())
+                .then(|| subscription.prepare_startup_gop(rx, now))
+                .flatten();
+                if let Some(gop) = gop {
+                    let mut wrote_any = false;
+                    let mut wrote_all = true;
+                    let mut last_written_sequence = None;
+                    for cached in &gop {
+                        let wrote_frame = write_frame(
+                            rtc,
+                            video_mid,
+                            &cached.frame,
+                            &mut media_clock,
+                            None,
+                            &mut permits,
+                        )?;
+                        if wrote_frame {
+                            subscription.record_written_frame();
+                            wrote_any = true;
+                            last_written_sequence = Some(cached.sequence);
+                        } else {
+                            wrote_all = false;
+                            break;
+                        }
+                    }
+                    if wrote_all && let Some(last_seq) = last_written_sequence {
+                        last_frame_sequence = Some(last_seq);
+                        received_source_frame = true;
+                        keyframe_gate.mark_written(FrameOrigin::Live);
+                        tracing::debug!(
+                            gop_frames = gop.len(),
+                            last_sequence = last_seq,
+                            "replayed cached live GOP on WebRTC startup"
+                        );
+                    } else if wrote_any {
+                        keyframe_gate.mark_written(FrameOrigin::Cached);
+                    }
+                    if wrote_any {
+                        next_timeout = drain_outputs(
+                            rtc,
+                            socket,
+                            &mut video_mid,
+                            &mut transport,
+                            subscription,
+                            &permits,
+                        )?;
+                    }
+                } else {
+                    subscription.prepare_keyframe(rx);
+                    prepared_fallback = true;
+                }
+            }
         }
-        if transport.connected && use_cached && keyframe_gate.allows(FrameOrigin::Cached, true) {
+        if transport.connected
+            && use_cached
+            && keyframe_gate.allows(FrameOrigin::Cached, true)
+            && subscription.pending_source.is_none()
+            && (prepared_fallback || rx.is_empty())
+        {
             let keyframe = subscription
                 .sender
                 .latest_keyframe
@@ -6688,7 +6934,9 @@ fn drive_session(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             if let Some(keyframe) = keyframe {
-                subscription.discard_queued_frames(rx);
+                if prepared_fallback {
+                    subscription.discard_queued_frames(rx);
+                }
                 last_frame_sequence = None;
                 recovering_queue_gap = false;
                 let wrote_frame = write_frame(
@@ -13454,5 +13702,749 @@ mod tests {
             assert_eq!(window[1].2 - window[0].2, WEBRTC_OPUS_FRAME_TICKS);
             assert!(!window[0].1.is_empty());
         }
+    }
+
+    fn test_h264_idr_payload() -> Bytes {
+        Bytes::from_static(&[
+            0, 0, 0, 4, 0x67, 0x42, 0x00, 0x1f, 0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21,
+        ])
+    }
+
+    fn test_h264_delta_payload(marker: u8) -> Bytes {
+        Bytes::from(vec![0, 0, 0, 5, 0x41, 0x9a, 0x01, 0x02, marker])
+    }
+
+    fn connected_rtp_video_peers(now: Instant, base_port: u16) -> (Rtc, Rtc, Mid, Instant) {
+        let browser_addr: SocketAddr = (Ipv4Addr::LOCALHOST, base_port).into();
+        let server_addr: SocketAddr = (Ipv4Addr::LOCALHOST, base_port + 1).into();
+        let mut browser = rtc_config().set_rtp_mode(true).build(now);
+        browser
+            .add_local_candidate(Candidate::host(browser_addr, "udp").unwrap())
+            .unwrap();
+        let mut server = rtc_config().set_ice_lite(true).build(now);
+        server
+            .add_local_candidate(Candidate::host(server_addr, "udp").unwrap())
+            .unwrap();
+
+        let mut changes = browser.sdp_api();
+        let video_mid = changes.add_media(
+            MediaKind::Video,
+            str0m::media::Direction::RecvOnly,
+            None,
+            None,
+            None,
+        );
+        let (offer, pending) = changes.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        browser.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut current = now;
+        for _ in 0..256 {
+            for _ in 0..64 {
+                match browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => server
+                        .handle_input(Input::Receive(
+                            current,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source: browser_addr,
+                                destination: server_addr,
+                                contents: (&tx.contents[..]).try_into().unwrap(),
+                            },
+                        ))
+                        .unwrap(),
+                }
+            }
+            for _ in 0..64 {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => browser
+                        .handle_input(Input::Receive(
+                            current,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source: server_addr,
+                                destination: browser_addr,
+                                contents: (&tx.contents[..]).try_into().unwrap(),
+                            },
+                        ))
+                        .unwrap(),
+                }
+            }
+            if server.is_connected() && browser.is_connected() {
+                return (server, browser, video_mid, current);
+            }
+            current += Duration::from_millis(20);
+            browser.handle_input(Input::Timeout(current)).unwrap();
+            server.handle_input(Input::Timeout(current)).unwrap();
+        }
+        panic!("loopback video RTC handshake timed out");
+    }
+
+    #[test]
+    fn source_state_caches_current_gop_when_idle_and_respects_bounds_and_resets() {
+        let publisher = Publisher::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.77".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "driveway".into());
+        publisher.set_privacy_registry(registry.clone());
+        let source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+        let start = Instant::now();
+
+        // Idle delta frames before any keyframe do not populate current_gop.
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            start,
+            Some(Duration::ZERO),
+            test_h264_delta_payload(0),
+        );
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            assert!(
+                state
+                    .current_gop
+                    .snapshot(state.next_sequence, start)
+                    .is_none()
+            );
+        }
+
+        // Idle IDR + 59 P-frames form a complete contiguous 60-frame GOP.
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            start,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        for index in 1..60u64 {
+            publisher.publish(
+                source,
+                VideoCodec::H264,
+                false,
+                start + Duration::from_millis(index * 33),
+                Some(Duration::from_millis(index * 33)),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            let gop = state
+                .current_gop
+                .snapshot(state.next_sequence, start + Duration::from_secs(2))
+                .expect("fresh 60-frame idle GOP must be cached");
+            assert_eq!(gop.len(), 60);
+            assert!(gop[0].frame.is_keyframe);
+            assert_eq!(gop[0].sequence, 0);
+            assert_eq!(gop[59].sequence, 59);
+            assert_eq!(state.next_sequence, 60);
+            assert!(
+                state
+                    .current_gop
+                    .snapshot(
+                        state.next_sequence,
+                        start + MAX_CACHED_GOP_AGE + Duration::from_millis(1)
+                    )
+                    .is_none(),
+                "stale GOP exceeding MAX_CACHED_GOP_AGE must not be replayed"
+            );
+        }
+
+        // Next IDR replaces the cached GOP cleanly.
+        let gop2_start = start + Duration::from_secs(2);
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            gop2_start,
+            Some(Duration::from_secs(2)),
+            test_h264_idr_payload(),
+        );
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            let gop = state
+                .current_gop
+                .snapshot(state.next_sequence, gop2_start)
+                .unwrap();
+            assert_eq!(gop.len(), 1);
+            assert_eq!(gop[0].sequence, 60);
+        }
+
+        // Exceeding MAX_CACHED_GOP_FRAMES clears current_gop while preserving keyframe fallback.
+        for index in 1..=MAX_CACHED_GOP_FRAMES {
+            publisher.publish(
+                source,
+                VideoCodec::H264,
+                false,
+                gop2_start + Duration::from_millis(index as u64 * 10),
+                Some(Duration::from_secs(2) + Duration::from_millis(index as u64 * 10)),
+                test_h264_delta_payload((index & 0xff) as u8),
+            );
+        }
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            assert!(
+                state
+                    .current_gop
+                    .snapshot(state.next_sequence, gop2_start + Duration::from_secs(2))
+                    .is_none(),
+                "overflowed GOP must be cleared rather than retaining a partial GOP"
+            );
+            assert!(state.current_gop.overflowed);
+            assert!(state.keyframe.is_some());
+        }
+
+        // Exceeding MAX_CACHED_GOP_BYTES also clears current_gop while preserving keyframe fallback.
+        let gop3_start = start + Duration::from_secs(4);
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            gop3_start,
+            Some(Duration::from_secs(4)),
+            test_h264_idr_payload(),
+        );
+        let oversized_delta = Bytes::from(vec![0u8; MAX_CACHED_GOP_BYTES]);
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            gop3_start + Duration::from_millis(33),
+            Some(Duration::from_millis(4_033)),
+            oversized_delta,
+        );
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            assert!(state.current_gop.overflowed);
+            assert!(state.current_gop.frames.is_empty());
+            assert!(state.keyframe.is_some());
+        }
+
+        // Fresh GOP is cleared by reset_stream_timing and privacy transition.
+        let gop4_start = start + Duration::from_secs(5);
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            gop4_start,
+            Some(Duration::from_secs(5)),
+            test_h264_idr_payload(),
+        );
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            gop4_start + Duration::from_millis(33),
+            Some(Duration::from_millis(5_033)),
+            test_h264_delta_payload(1),
+        );
+        publisher.reset_stream_timing(source);
+        {
+            let sources = publisher.inner.sources.lock().unwrap();
+            let state = &sources[&source];
+            assert!(state.current_gop.frames.is_empty());
+            assert!(state.keyframe.is_none());
+        }
+
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            true,
+            gop4_start + Duration::from_millis(66),
+            Some(Duration::from_millis(5_066)),
+            test_h264_idr_payload(),
+        );
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            gop4_start + Duration::from_millis(99),
+            Some(Duration::from_millis(5_099)),
+            test_h264_delta_payload(2),
+        );
+        registry
+            .replace_profile_overrides([("driveway".into(), true)].into())
+            .unwrap();
+        publisher.publish(
+            source,
+            VideoCodec::H264,
+            false,
+            gop4_start + Duration::from_millis(132),
+            Some(Duration::from_millis(5_132)),
+            test_h264_delta_payload(3),
+        );
+        let sources = publisher.inner.sources.lock().unwrap();
+        let state = &sources[&source];
+        assert!(state.current_gop.frames.is_empty());
+        assert!(state.keyframe.is_none());
+    }
+
+    #[test]
+    fn prepare_startup_gop_is_contiguous_with_subsequent_live_p_frames() {
+        let webrtc = WebRtc::default();
+        let camera_ip: IpAddr = "192.0.2.78".parse().unwrap();
+        let main_source = Source {
+            camera_ip,
+            stream: StreamKind::Main,
+        };
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+        let start = Instant::now();
+
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            start,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        for index in 1..=10u64 {
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                start + Duration::from_millis(index * 33),
+                Some(Duration::from_millis(index * 33)),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+
+        let (tx, rx) = bounded(FRAME_QUEUE_CAPACITY);
+        let latest_keyframe = Arc::new(Mutex::new(None));
+        let sender = SessionSender {
+            id: SessionId(1),
+            track_id: Some(TrackId::parse("camera-0".to_owned()).unwrap()),
+            tx,
+            queue_stats: Arc::new(SessionQueueStats::default()),
+            queue_high_water: webrtc.live.inner.queue_high_water.clone(),
+            latest_keyframe: latest_keyframe.clone(),
+            control: None,
+            poller: Arc::new(Poller::new().unwrap()),
+            shutdown: Arc::new(AtomicBool::new(false)),
+        };
+        let subscription = SourceSubscription::adaptive(
+            webrtc.live.inner.clone(),
+            sender,
+            main_source,
+            Some(sub_source),
+            Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Sub)),
+            None,
+            "camera".to_owned(),
+        );
+
+        // Publish two pre-connect P-frames while queued in rx.
+        for index in 11..=12u64 {
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                start + Duration::from_millis(index * 33),
+                Some(Duration::from_millis(index * 33)),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+
+        let gop = subscription
+            .prepare_startup_gop(&rx, start + Duration::from_millis(450))
+            .expect("atomic GOP snapshot must succeed");
+        assert_eq!(gop.len(), 13);
+        assert_eq!(gop.first().unwrap().sequence, 0);
+        assert_eq!(gop.last().unwrap().sequence, 12);
+        assert!(rx.is_empty(), "pre-connect queued frames must be drained");
+        assert!(latest_keyframe.lock().unwrap().is_none());
+
+        // The very next live P-frame must be sequence 13 (last + 1) with no gap or duplicate.
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            start + Duration::from_millis(13 * 33),
+            Some(Duration::from_millis(13 * 33)),
+            test_h264_delta_payload(13),
+        );
+        match rx.try_recv().unwrap() {
+            SessionCommand::Frame {
+                sequence,
+                source,
+                frame,
+            } => {
+                assert_eq!(source, sub_source);
+                assert_eq!(sequence, gop.last().unwrap().sequence + 1);
+                assert!(!frame.is_keyframe);
+            }
+        }
+    }
+
+    #[test]
+    fn api_webrtc_startup_replays_cached_gop_and_streams_live_p_frames_without_waiting_for_next_idr()
+     {
+        let start = Instant::now();
+        let (mut server, mut browser, video_mid, mut current) =
+            connected_rtp_video_peers(start, 50_111);
+        let webrtc = WebRtc::default();
+        let camera_ip: IpAddr = "192.0.2.79".parse().unwrap();
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+
+        // Publish a 61-frame GOP (1 IDR + 60 P-frames = 2 seconds @ 30fps) while idle.
+        let gop_origin = current;
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            gop_origin,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        for index in 1..=60u64 {
+            let offset = Duration::from_millis(index * 33);
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                gop_origin + offset,
+                Some(offset),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+
+        let mut track = TrackRuntime::new(
+            TrackPlan {
+                track_id: TrackId::parse("camera-0".to_owned()).unwrap(),
+                camera_ip,
+                has_main_stream: true,
+                has_sub_stream: true,
+                selected_stream: StreamKind::Sub,
+                recording_label: "camera-0".to_owned(),
+            },
+            TrackDelivery::Rtp(video_mid),
+            TrackDeps {
+                inner: webrtc.live.inner.clone(),
+                session_id: SessionId(1),
+                control: Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Sub)),
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                recording_demand: None,
+            },
+        );
+        let mut permits = TransportPermits::default();
+
+        // First drive immediately replays the full 61-frame GOP and enters live GOP state.
+        let connect_now = gop_origin + Duration::from_millis(60 * 33);
+        let initial =
+            drive_track_runtime(&mut server, &mut track, true, connect_now, &mut permits).unwrap();
+        assert!(initial.wrote_media);
+        assert!(
+            track.keyframe_gate.has_live_gop(),
+            "startup GOP replay must transition directly into live GOP state"
+        );
+        assert_eq!(track.last_frame_sequence, Some(60));
+
+        // Publish 5 more live P-frames (NO second IDR!) and verify they stream immediately.
+        for index in 61..=65u64 {
+            let offset = Duration::from_millis(index * 33);
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                gop_origin + offset,
+                Some(offset),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+        let live_now = gop_origin + Duration::from_millis(65 * 33);
+        let live =
+            drive_track_runtime(&mut server, &mut track, true, live_now, &mut permits).unwrap();
+        assert!(live.wrote_media);
+        assert_eq!(track.last_frame_sequence, Some(65));
+
+        // Pump real loopback SRTP packets from server -> browser and inspect every frame.
+        let browser_addr: SocketAddr = (Ipv4Addr::LOCALHOST, 50_111).into();
+        let server_addr: SocketAddr = (Ipv4Addr::LOCALHOST, 50_112).into();
+        let mut received_frames: Vec<(u16, bool, u32)> = Vec::new();
+        current = live_now;
+        for _ in 0..256 {
+            server.handle_input(Input::Timeout(current)).unwrap();
+            let mut tx_packets = Vec::new();
+            for _ in 0..128 {
+                match server.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => tx_packets.push(tx),
+                }
+            }
+            for tx in tx_packets {
+                browser
+                    .handle_input(Input::Receive(
+                        current,
+                        Receive {
+                            proto: Protocol::Udp,
+                            source: server_addr,
+                            destination: browser_addr,
+                            contents: (&tx.contents[..]).try_into().unwrap(),
+                        },
+                    ))
+                    .unwrap();
+            }
+            browser.handle_input(Input::Timeout(current)).unwrap();
+            for _ in 0..128 {
+                match browser.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::RtpPacket(packet)) => {
+                        if let Some(dd) = packet
+                            .header
+                            .ext_vals
+                            .user_values
+                            .get::<dependency_descriptor::DependencyDescriptor>()
+                            && dd.end_of_frame
+                        {
+                            received_frames.push((
+                                dd.frame_number,
+                                dd.is_keyframe,
+                                packet.header.timestamp,
+                            ));
+                        }
+                    }
+                    Output::Event(_) => {}
+                    Output::Transmit(tx) => server
+                        .handle_input(Input::Receive(
+                            current,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source: browser_addr,
+                                destination: server_addr,
+                                contents: (&tx.contents[..]).try_into().unwrap(),
+                            },
+                        ))
+                        .unwrap(),
+                }
+            }
+            if received_frames.len() >= 66 {
+                break;
+            }
+            current += Duration::from_millis(10);
+        }
+
+        assert_eq!(
+            received_frames.len(),
+            66,
+            "expected 1 IDR + 60 cached P-frames + 5 live P-frames over loopback RTP"
+        );
+        assert_eq!(received_frames[0].0, 0);
+        assert!(received_frames[0].1, "frame 0 must be marked keyframe");
+        for (idx, &(frame_number, is_keyframe, _)) in received_frames.iter().enumerate().skip(1) {
+            assert_eq!(frame_number, idx as u16);
+            assert!(
+                !is_keyframe,
+                "frame {idx} must remain a delta frame without requiring a second IDR"
+            );
+        }
+        for pair in received_frames.windows(2) {
+            assert!(
+                pair[1].2 > pair[0].2,
+                "90 kHz RTP timestamps must remain strictly monotonic across GOP catch-up and live P-frames: {pair:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn api_webrtc_startup_falls_back_to_cached_preview_keyframe_when_gop_overflowed() {
+        let start = Instant::now();
+        let (mut server, _browser, video_mid, current) = connected_rtp_video_peers(start, 50_121);
+        let webrtc = WebRtc::default();
+        let camera_ip: IpAddr = "192.0.2.80".parse().unwrap();
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+
+        // Publish IDR + MAX_CACHED_GOP_FRAMES P-frames to overflow current_gop.
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            current,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        for index in 1..=MAX_CACHED_GOP_FRAMES {
+            let offset = Duration::from_millis(index as u64 * 10);
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                current + offset,
+                Some(offset),
+                test_h264_delta_payload((index & 0xff) as u8),
+            );
+        }
+
+        let mut track = TrackRuntime::new(
+            TrackPlan {
+                track_id: TrackId::parse("camera-0".to_owned()).unwrap(),
+                camera_ip,
+                has_main_stream: true,
+                has_sub_stream: true,
+                selected_stream: StreamKind::Sub,
+                recording_label: "camera-0".to_owned(),
+            },
+            TrackDelivery::Rtp(video_mid),
+            TrackDeps {
+                inner: webrtc.live.inner.clone(),
+                session_id: SessionId(1),
+                control: Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Sub)),
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                recording_demand: None,
+            },
+        );
+        let mut permits = TransportPermits::default();
+
+        // Fallback writes the single cached preview keyframe and stays waiting for a live IDR.
+        let now = current + Duration::from_secs(2);
+        let initial =
+            drive_track_runtime(&mut server, &mut track, true, now, &mut permits).unwrap();
+        assert!(initial.wrote_media);
+        assert!(!track.keyframe_gate.has_live_gop());
+
+        // Live P-frame must be dropped while waiting for the next live IDR.
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            now + Duration::from_millis(33),
+            Some(Duration::from_millis(2_033)),
+            test_h264_delta_payload(1),
+        );
+        let delta = drive_track_runtime(
+            &mut server,
+            &mut track,
+            true,
+            now + Duration::from_millis(33),
+            &mut permits,
+        )
+        .unwrap();
+        assert!(!delta.wrote_media);
+        assert!(!track.keyframe_gate.has_live_gop());
+
+        // Next live IDR + P-frame seamlessly enter live GOP state.
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            now + Duration::from_millis(66),
+            Some(Duration::from_millis(2_066)),
+            test_h264_idr_payload(),
+        );
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            now + Duration::from_millis(99),
+            Some(Duration::from_millis(2_099)),
+            test_h264_delta_payload(2),
+        );
+        let live = drive_track_runtime(
+            &mut server,
+            &mut track,
+            true,
+            now + Duration::from_millis(99),
+            &mut permits,
+        )
+        .unwrap();
+        assert!(live.wrote_media);
+        assert!(track.keyframe_gate.has_live_gop());
+    }
+
+    #[test]
+    fn api_webrtc_startup_gop_replay_honors_privacy_revocation_without_leaking_frames() {
+        let start = Instant::now();
+        let (mut server, _browser, video_mid, current) = connected_rtp_video_peers(start, 50_131);
+        let webrtc = WebRtc::default();
+        let registry = Arc::new(PrivacyRegistry::default());
+        let camera_ip: IpAddr = "192.0.2.81".parse().unwrap();
+        registry.set_alias(camera_ip.to_string(), "front-door".into());
+        webrtc.live.set_privacy_registry(registry.clone());
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            current,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        for index in 1..=10u64 {
+            let offset = Duration::from_millis(index * 33);
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                false,
+                current + offset,
+                Some(offset),
+                test_h264_delta_payload(index as u8),
+            );
+        }
+
+        // Enable privacy WITHOUT publishing another frame: every cached GOP permit is now revoked.
+        registry
+            .replace_profile_overrides([("front-door".into(), true)].into())
+            .unwrap();
+
+        let mut track = TrackRuntime::new(
+            TrackPlan {
+                track_id: TrackId::parse("camera-0".to_owned()).unwrap(),
+                camera_ip,
+                has_main_stream: true,
+                has_sub_stream: true,
+                selected_stream: StreamKind::Sub,
+                recording_label: "front-door".to_owned(),
+            },
+            TrackDelivery::Rtp(video_mid),
+            TrackDeps {
+                inner: webrtc.live.inner,
+                session_id: SessionId(1),
+                control: Arc::new(SessionControl::new(StreamQuality::Auto, StreamKind::Sub)),
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                recording_demand: None,
+            },
+        );
+        let mut permits = TransportPermits::default();
+        let result = drive_track_runtime(
+            &mut server,
+            &mut track,
+            true,
+            current + Duration::from_millis(400),
+            &mut permits,
+        )
+        .unwrap();
+        assert!(
+            !result.wrote_media,
+            "revoked cached GOP frames must never be written to RTP"
+        );
+        assert!(!track.keyframe_gate.has_live_gop());
     }
 }
