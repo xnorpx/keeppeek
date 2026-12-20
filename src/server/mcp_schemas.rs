@@ -23,6 +23,7 @@ pub(super) fn tool_definitions(is_admin: bool) -> Vec<ToolDefinition> {
     tools.extend(admin_config_write_tool_definitions());
     tools.extend(admin_management_write_tool_definitions());
     tools.extend(admin_data_management_tool_definitions());
+    tools.extend(admin_maintenance_tool_definitions());
     tools
 }
 
@@ -172,6 +173,18 @@ fn user_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             }),
             ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "manage_event_bookmarks",
+            "List shared event bookmarks (read-only for permitted cameras) or set/delete a bookmark note (requires Administrator role, [mcp].allow_data_management = true, data_camera_ids scope, and writable MCP).",
+            manage_event_bookmarks_schema(),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
+            "manage_retention_pins",
+            "List retention pins (read-only for permitted cameras) or create/delete a pin protecting a recording window from automatic cleanup (requires Administrator role, [mcp].allow_data_management = true, data_camera_ids scope, and writable MCP).",
+            manage_retention_pins_schema(),
+            ToolAnnotations::write(false, false),
         ),
     ]
 }
@@ -1232,9 +1245,42 @@ fn update_runtime_configuration_schema() -> Value {
                     "critical_free_gb": { "type": "integer", "minimum": 0 },
                     "cleanup_hysteresis_gb": { "type": "integer", "minimum": 0 },
                     "pre_recording_stream_max_bytes": { "type": "integer", "minimum": 1 },
-                    "pre_recording_global_max_bytes": { "type": "integer", "minimum": 1 }
+                    "pre_recording_global_max_bytes": { "type": "integer", "minimum": 1 },
+                    "retention": storage_retention_schema(),
+                    "clear_retention": {
+                        "type": "boolean",
+                        "description": "Set true to remove [storage.retention] from config.toml; cannot be combined with retention."
+                    }
                 },
                 "additionalProperties": false
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn storage_retention_schema() -> Value {
+    let lifetimes = json!({
+        "type": "object",
+        "properties": {
+            "continuous_days": { "type": "number", "minimum": 0 },
+            "motion_days": { "type": "number", "minimum": 0 },
+            "events": {
+                "type": "object",
+                "additionalProperties": { "type": "number", "minimum": 0 }
+            }
+        },
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "description": "Validated [storage.retention] lifetimes in fractional days.",
+        "properties": {
+            "default": lifetimes,
+            "cameras": {
+                "type": "object",
+                "maxProperties": 127,
+                "additionalProperties": lifetimes
             }
         },
         "additionalProperties": false
@@ -1377,6 +1423,12 @@ fn recording_segments_schema() -> Value {
 fn admin_data_management_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         tool_def(
+            "triage_events",
+            "Bulk-mark 1 to 128 events reviewed or dismissed with optimistic concurrency revision checks. Requires Administrator role, [mcp].allow_data_management = true, data_camera_ids scope, and writable MCP.",
+            triage_events_schema(),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
             "create_clip_export",
             "Create a standalone MP4 clip export for a bounded recording window. Requires Administrator role, [mcp].allow_data_management = true, data_camera_ids scope, and writable MCP.",
             json!({
@@ -1470,4 +1522,137 @@ fn timelapse_export_schema() -> Value {
         },
         "additionalProperties": false
     })
+}
+
+fn triage_events_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["changes"],
+        "properties": {
+            "changes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "required": ["camera_id", "event_id"],
+                    "properties": {
+                        "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                        "event_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                        "expected_revision": { "type": "integer", "minimum": 0 },
+                        "reviewed": { "type": "boolean" },
+                        "dismissed": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_event_bookmarks_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["list", "set", "delete"] },
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "camera_ids": { "type": "array", "maxItems": 128, "items": { "type": "string" } },
+            "event_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "expected_revision": { "type": "integer", "minimum": 0 },
+            "note": { "type": "string", "maxLength": 1024 },
+            "start_ms": { "type": "integer" },
+            "end_ms": { "type": "integer" },
+            "by_me": { "type": "boolean" },
+            "page_size": { "type": "integer", "minimum": 1, "maximum": 16 },
+            "page_token": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_retention_pins_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["list", "create", "delete"] },
+            "pin_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "camera_ids": { "type": "array", "maxItems": 128, "items": { "type": "string" } },
+            "stream": { "type": "string", "enum": ["main", "sub"] },
+            "start_ms": { "type": "integer" },
+            "end_ms": { "type": "integer" },
+            "event_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "label": { "type": "string", "maxLength": 128 },
+            "note": { "type": "string", "maxLength": 1024 },
+            "page_size": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "page_token": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn admin_maintenance_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        tool_def(
+            "preview_recording_deletion",
+            "Prepare a nonce- and revision-guarded preview for irreversible recording deletion. Requires Administrator role, [mcp].allow_destructive_data_writes = true, data_camera_ids scope, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["camera_id"],
+                "properties": {
+                    "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "stream": { "type": "string", "enum": ["main", "sub"] },
+                    "recording_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "start_ms": { "type": "integer" },
+                    "end_ms": { "type": "integer" },
+                    "reason": { "type": "string", "enum": ["operator", "privacy"] }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
+            "confirm_recording_deletion",
+            "Confirm a prepared recording deletion job with confirmation_nonce, confirmation_text, and expected_revision. Requires Administrator role, [mcp].allow_destructive_data_writes = true, data_camera_ids scope, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["job_id", "confirmation_nonce", "confirmation_text", "expected_revision"],
+                "properties": {
+                    "job_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "confirmation_nonce": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "confirmation_text": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "expected_revision": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "get_maintenance_job",
+            "Inspect status, progress, and objects for one recording maintenance job owned by the calling Administrator.",
+            single_string_arg_schema("job_id", 128),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "list_maintenance_jobs",
+            "List recent recording maintenance jobs for the calling Administrator.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "after_job_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "cancel_maintenance_job",
+            "Cancel a prepared or pending recording deletion job. Requires Administrator role, [mcp].allow_destructive_data_writes = true, data_camera_ids scope, and writable MCP.",
+            single_string_arg_schema("job_id", 128),
+            ToolAnnotations::write(false, true),
+        ),
+    ]
 }

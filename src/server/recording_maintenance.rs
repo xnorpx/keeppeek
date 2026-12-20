@@ -316,5 +316,147 @@ fn error(code: proto::ErrorCode, status: u16, message: &str) -> ControlCommandEr
     ControlCommandError::new(code, status, message)
 }
 
+/// Returns the camera `source_id` targeted by an existing recording deletion job.
+pub(super) fn job_source_id(
+    state: &ServerState,
+    actor: &str,
+    job_id: &str,
+) -> Result<String, ControlCommandError> {
+    let job = event_search_catalog(state)?
+        .recording_deletion_intent(
+            actor,
+            jobs::Action::Read {
+                id: job_id.to_owned(),
+            },
+        )
+        .map_err(catalog_error)?;
+    Ok(match job.snapshot.scope {
+        maintenance::Scope::Recording { source_id, .. }
+        | maintenance::Scope::TimeRange { source_id, .. } => source_id,
+    })
+}
+
+pub(super) fn preview_for_mcp(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    request: proto::PreviewRecordingDeletion,
+) -> Result<proto::RecordingDeletionJob, ControlCommandError> {
+    let proto::ok::Result::RecordingDeletionJob(job) = preview(state, &principal.id(), request)?
+    else {
+        return Err(error(
+            proto::ErrorCode::Internal,
+            500,
+            "unexpected recording deletion preview result",
+        ));
+    };
+    Ok(job)
+}
+
+pub(super) fn confirm_for_mcp(
+    state: &ServerState,
+    router_tx: &crate::runtime::FacadeSender<crate::runtime::RouterMessage>,
+    principal: &ApiPrincipal,
+    classification: crate::access::ClientClassificationReason,
+    request: proto::ConfirmRecordingDeletion,
+) -> Result<proto::RecordingDeletionJob, ControlCommandError> {
+    let actor = principal.id();
+    let catalog = event_search_catalog(state)?;
+    let permit = worker::admit(state)?;
+    let job = catalog
+        .recording_deletion_intent(
+            &actor,
+            jobs::Action::Read {
+                id: request.job_id.clone(),
+            },
+        )
+        .map_err(catalog_error)?;
+    if job.state == jobs::State::Prepared
+        && related_exports(state, &job.snapshot)? != job.export_ids
+    {
+        return Err(error(
+            proto::ErrorCode::Rejected,
+            409,
+            "export relationships changed; preview again",
+        ));
+    }
+    if request.confirmation_text != mapping::confirmation_text(job.snapshot.recordings.len()) {
+        return Err(error(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "confirmation text does not match the preview",
+        ));
+    }
+    let nonce = jobs::Nonce::parse(&request.confirmation_nonce)
+        .map_err(|error| catalog_error(error.into()))?;
+    catalog
+        .recording_deletion_intent(
+            &actor,
+            jobs::Action::Confirm {
+                id: request.job_id.clone(),
+                nonce,
+                expected_revision: request.expected_revision,
+            },
+        )
+        .map_err(catalog_error)?;
+    let handler = ServerControlHandler::new(state.clone(), router_tx.clone());
+    worker::start_for_caller(
+        &handler,
+        worker::WorkerCaller::Mcp(classification),
+        principal.clone(),
+        request.job_id.clone(),
+        permit,
+    )?;
+    get_for_mcp(state, principal, &request.job_id)
+}
+
+pub(super) fn get_for_mcp(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    job_id: &str,
+) -> Result<proto::RecordingDeletionJob, ControlCommandError> {
+    let proto::ok::Result::RecordingDeletionJob(job) = get(state, &principal.id(), job_id)? else {
+        return Err(error(
+            proto::ErrorCode::Internal,
+            500,
+            "unexpected recording deletion job result",
+        ));
+    };
+    Ok(job)
+}
+
+pub(super) fn list_for_mcp(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    after_job_id: &str,
+) -> Result<proto::RecordingDeletionJobList, ControlCommandError> {
+    let proto::ok::Result::RecordingDeletionJobs(list) =
+        list(state, &principal.id(), after_job_id)?
+    else {
+        return Err(error(
+            proto::ErrorCode::Internal,
+            500,
+            "unexpected recording deletion list result",
+        ));
+    };
+    Ok(list)
+}
+
+pub(super) fn cancel_for_mcp(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    job_id: &str,
+) -> Result<proto::RecordingDeletionJob, ControlCommandError> {
+    let actor = principal.id();
+    event_search_catalog(state)?
+        .recording_deletion_intent(
+            &actor,
+            jobs::Action::Cancel {
+                id: job_id.to_owned(),
+            },
+        )
+        .map_err(catalog_error)?;
+    get_for_mcp(state, principal, job_id)
+}
+
 #[cfg(test)]
 mod tests;

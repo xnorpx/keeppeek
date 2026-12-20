@@ -130,6 +130,7 @@ mod mcp_device_settings;
 mod mcp_diagnostics;
 mod mcp_events;
 mod mcp_homekit;
+mod mcp_maintenance;
 mod mcp_media;
 mod mcp_schemas;
 mod mcp_secret_handoff;
@@ -317,6 +318,8 @@ struct RuntimeSettingsUpdate {
 struct RuntimeStorageSettingsUpdate {
     #[serde(default)]
     archive: Option<crate::storage::archive::settings::Settings>,
+    #[serde(default)]
+    retention: Option<Option<crate::storage::retention::settings::Settings>>,
     #[serde(default)]
     named_volumes: Option<crate::storage::volumes::VolumeConfiguration<String>>,
     medium_term_path: String,
@@ -14460,13 +14463,27 @@ fn save_runtime_settings(
     let preserved = preserved_storage_settings(config_path)?;
     let (profile, short_term_max_bytes) =
         resolve_runtime_storage_profile(&preserved, &update.storage);
+    let retention = match update.storage.retention {
+        Some(Some(next)) => {
+            next.validate().map_err(|error| {
+                ControlCommandError::new(
+                    proto::ErrorCode::InvalidRequest,
+                    400,
+                    format!("invalid storage retention settings: {error}"),
+                )
+            })?;
+            Some(next)
+        }
+        Some(None) => None,
+        None => preserved.retention,
+    };
     let settings = Config {
         host,
         port: update.port,
         storage: StorageToml {
             profile,
             archive: update.storage.archive,
-            retention: preserved.retention,
+            retention,
             medium_term_path: Some(medium_term_path),
             metadata: state.storage_config.metadata.clone(),
             named_volumes: state
@@ -29122,6 +29139,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: medium_term_path.to_string_lossy().into_owned(),
                     long_term_path: long_term_path.to_string_lossy().into_owned(),
@@ -29220,6 +29238,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: "/media/invalid".to_owned(),
                     long_term_path: "/archive/invalid".to_owned(),
@@ -29283,6 +29302,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: writable.clone(),
                     long_term_path: writable.clone(),
@@ -29332,6 +29352,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: inaccessible_path.to_owned(),
                     long_term_path: inaccessible_path.to_owned(),
@@ -29380,6 +29401,7 @@ mod tests {
                 expected_configuration_revision: stale_revision,
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: writable.clone(),
                     long_term_path: writable,
@@ -29465,6 +29487,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: next.to_string_lossy().into_owned(),
                     long_term_path: next.to_string_lossy().into_owned(),
@@ -29589,6 +29612,7 @@ mod tests {
                 expected_configuration_revision: String::new(),
                 storage: RuntimeStorageSettingsUpdate {
                     archive: None,
+                    retention: None,
                     named_volumes: None,
                     medium_term_path: next_recordings.to_string_lossy().into_owned(),
                     long_term_path: next_recordings.to_string_lossy().into_owned(),

@@ -331,7 +331,6 @@ impl McpContext<'_> {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub(super) fn require_destructive_data_writes(
         &self,
         camera_ids: &[String],
@@ -974,6 +973,12 @@ fn dispatch_tool(
         "list_saved_searches" => {
             super::mcp_events::tool_list_saved_searches(ctx, args).map(|r| (r, false))
         }
+        "manage_event_bookmarks" => {
+            super::mcp_events::tool_manage_event_bookmarks(ctx, args).map(|r| (r, false))
+        }
+        "manage_retention_pins" => {
+            super::mcp_maintenance::tool_manage_retention_pins(ctx, args).map(|r| (r, false))
+        }
         "get_recording_coverage" => {
             let bounded_args = with_coverage_mcp_defaults(args);
             dispatch_diagnostic(
@@ -1088,6 +1093,7 @@ fn dispatch_onboarding_or_write_tool(
         "manage_saved_searches" => {
             super::mcp_events::tool_manage_saved_searches(ctx, args).map(|r| (r, false))
         }
+        "triage_events" => super::mcp_events::tool_triage_events(ctx, args).map(|r| (r, false)),
         "create_clip_export" => {
             super::mcp_media::tool_create_clip_export(ctx, args).map(|r| (r, false))
         }
@@ -1098,6 +1104,21 @@ fn dispatch_onboarding_or_write_tool(
         "delete_export" => super::mcp_media::tool_delete_export(ctx, args).map(|r| (r, false)),
         "read_export_chunk" => {
             super::mcp_media::tool_read_export_chunk(ctx, args).map(|r| (r, false))
+        }
+        "preview_recording_deletion" => {
+            super::mcp_maintenance::tool_preview_recording_deletion(ctx, args).map(|r| (r, false))
+        }
+        "confirm_recording_deletion" => {
+            super::mcp_maintenance::tool_confirm_recording_deletion(ctx, args).map(|r| (r, false))
+        }
+        "get_maintenance_job" => {
+            super::mcp_maintenance::tool_get_maintenance_job(ctx, args).map(|r| (r, false))
+        }
+        "list_maintenance_jobs" => {
+            super::mcp_maintenance::tool_list_maintenance_jobs(ctx, args).map(|r| (r, false))
+        }
+        "cancel_maintenance_job" => {
+            super::mcp_maintenance::tool_cancel_maintenance_job(ctx, args).map(|r| (r, false))
         }
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
@@ -2517,6 +2538,10 @@ struct RuntimeStoragePatchArgs {
     cleanup_hysteresis_gb: Option<u64>,
     pre_recording_stream_max_bytes: Option<u64>,
     pre_recording_global_max_bytes: Option<u64>,
+    #[serde(default)]
+    retention: Option<crate::storage::retention::settings::Settings>,
+    #[serde(default)]
+    clear_retention: bool,
 }
 
 fn tool_update_runtime_configuration(
@@ -2534,25 +2559,33 @@ fn tool_update_runtime_configuration(
             "update_runtime_configuration requires expected_configuration_revision",
         ));
     }
+    let retention_patch = match args.storage.as_ref() {
+        Some(storage_patch)
+            if storage_patch.retention.is_some() && storage_patch.clear_retention =>
+        {
+            return Err(ToolError::invalid_params(
+                "cannot specify both storage.retention and storage.clear_retention",
+            ));
+        }
+        Some(storage_patch) if storage_patch.clear_retention => Some(None),
+        Some(storage_patch) => storage_patch.retention.clone().map(Some),
+        None => None,
+    };
     let current = current_config(ctx.state);
     let storage = merge_runtime_storage(&current.storage, args.storage);
-    let command = proto::RuntimeConfigurationCommand {
-        action: Some(proto::runtime_configuration_command::Action::Update(
-            proto::UpdateRuntimeConfiguration {
-                host: args.host.unwrap_or(current.host),
-                port: u32::from(args.port.unwrap_or(current.port)),
-                storage: Some(storage),
-                move_existing_recordings: args.move_existing_recordings,
-                expected_configuration_revision: args.expected_configuration_revision,
-            },
-        )),
+    let update = proto::UpdateRuntimeConfiguration {
+        host: args.host.unwrap_or(current.host),
+        port: u32::from(args.port.unwrap_or(current.port)),
+        storage: Some(storage),
+        move_existing_recordings: args.move_existing_recordings,
+        expected_configuration_revision: args.expected_configuration_revision,
     };
-    let result = runtime_configuration::dispatch(ctx.state, command);
+    let result = runtime_configuration::update_with_retention(ctx.state, update, retention_patch);
     match result {
         Ok(proto::ok::Result::RuntimeConfigurationResult(updated)) => {
             ctx.audit("mcp_update_runtime_configuration", None, "success");
             Ok(ToolCallResult::json(runtime_config_result_to_json(
-                &updated,
+                ctx.state, &updated,
             )))
         }
         Ok(_) => Err(ToolError::internal(
@@ -3737,7 +3770,11 @@ fn applied_to_json(applied: &proto::ConfigurationApplyResult, fallback_revision:
     })
 }
 
-fn runtime_config_result_to_json(result: &proto::RuntimeConfigurationResult) -> Value {
+fn runtime_config_result_to_json(
+    state: &ServerState,
+    result: &proto::RuntimeConfigurationResult,
+) -> Value {
+    let retention = mcp_diagnostics::persisted_storage_retention_json(state);
     json!({
         "restart_required": result.restart_required,
         "config": result.config.as_ref().map(|cfg| json!({
@@ -3760,6 +3797,7 @@ fn runtime_config_result_to_json(result: &proto::RuntimeConfigurationResult) -> 
                 "warning_free_gb": storage.warning_free_gb,
                 "critical_free_gb": storage.critical_free_gb,
                 "cleanup_hysteresis_gb": storage.cleanup_hysteresis_gb,
+                "retention": retention,
             })),
         })),
     })
@@ -4281,6 +4319,8 @@ display_name = "Front Door"
                 "list_operational_events",
                 "get_event_snapshot",
                 "get_privacy_status",
+                "manage_event_bookmarks",
+                "manage_retention_pins",
             ]
         );
 
@@ -4808,7 +4848,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 51);
+        assert_eq!(tools.len(), 59);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4852,6 +4892,14 @@ display_name = "Front Door"
             "restart_camera_ingress",
             "manage_homekit",
             "manage_saved_searches",
+            "manage_event_bookmarks",
+            "manage_retention_pins",
+            "triage_events",
+            "preview_recording_deletion",
+            "confirm_recording_deletion",
+            "get_maintenance_job",
+            "list_maintenance_jobs",
+            "cancel_maintenance_job",
             "set_runtime_profile",
             "set_logging_filter",
             "disable_mcp_access",
@@ -8142,6 +8190,104 @@ display_name = "Front Door"
                 .map(|o| o.session_id),
             Some(human_session)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_runtime_configuration_reads_and_updates_storage_retention_policy() {
+        let (dir, state, router_tx) = temp_config_fixture(
+            McpConfig {
+                enabled: true,
+                allow_writes: true,
+                ..McpConfig::default()
+            },
+            "RETENTION-MCP-SENTINEL",
+        );
+        let call = |name: &str, args: Value| {
+            read_response_json(super::super::handle_request(
+                &mcp_post_request(
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": { "name": name, "arguments": args }
+                    }),
+                    Vec::new(),
+                    "127.0.0.1:50000",
+                ),
+                &router_tx,
+                &state,
+            ))
+        };
+
+        let initial = call("get_runtime_configuration", json!({}));
+        assert!(initial.get("error").is_none(), "{initial}");
+        let rev1 = initial["result"]["structuredContent"]["configuration_revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(initial["result"]["structuredContent"]["storage"]["retention"].is_null());
+
+        let updated = call(
+            "update_runtime_configuration",
+            json!({
+                "expected_configuration_revision": rev1,
+                "storage": {
+                    "long_term_max_gb": 120,
+                    "retention": {
+                        "default": {
+                            "continuous_days": 7.0,
+                            "motion_days": 14.0,
+                            "events": { "person": 30.0 }
+                        }
+                    }
+                }
+            }),
+        );
+        assert!(updated.get("error").is_none(), "{updated}");
+        assert_eq!(
+            updated["result"]["structuredContent"]["config"]["storage"]["long_term_max_gb"],
+            120
+        );
+        assert_eq!(
+            updated["result"]["structuredContent"]["config"]["storage"]["retention"]["default"]["continuous_days"],
+            7.0
+        );
+        assert_eq!(
+            updated["result"]["structuredContent"]["config"]["storage"]["retention"]["default"]["events"]
+                ["person"],
+            30.0
+        );
+        let rev2 = updated["result"]["structuredContent"]["config"]["configuration_revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let invalid = call(
+            "update_runtime_configuration",
+            json!({
+                "expected_configuration_revision": rev2,
+                "storage": {
+                    "retention": {
+                        "default": { "continuous_days": -2.0 }
+                    }
+                }
+            }),
+        );
+        assert_eq!(invalid["error"]["code"], ERROR_INVALID_PARAMS);
+
+        let cleared = call(
+            "update_runtime_configuration",
+            json!({
+                "expected_configuration_revision": rev2,
+                "storage": { "clear_retention": true }
+            }),
+        );
+        assert!(cleared.get("error").is_none(), "{cleared}");
+        assert!(cleared["result"]["structuredContent"]["config"]["storage"]["retention"].is_null());
+
+        let reread = call("get_runtime_configuration", json!({}));
+        assert!(reread["result"]["structuredContent"]["storage"]["retention"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

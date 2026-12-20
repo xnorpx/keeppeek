@@ -1,4 +1,4 @@
-//! Bounded MCP handlers for event search, activity analytics, and saved event searches.
+//! Bounded MCP handlers for event search, activity analytics, saved searches, triage, and bookmarks.
 //!
 //! Enforces strict argument validation, camera-access scoping, HMAC-sealed pagination,
 //! live thumbnail availability checks, and opt-in `[mcp].allow_data_management` gates.
@@ -60,6 +60,9 @@ const ANALYTICS_MAX_SERIES_DEFAULT: usize = 16;
 const ANALYTICS_TOP_LIMIT_DEFAULT: usize = 10;
 const ANALYTICS_TOP_LIMIT_MAX: usize = 32;
 const ANALYTICS_GROUP_BY_MAX: usize = 4;
+const BOOKMARK_LIST_WINDOW_DEFAULT_MS: i64 = 30 * 86_400_000;
+const BOOKMARK_PAGE_SIZE_DEFAULT: u32 = 16;
+const BOOKMARK_PAGE_SIZE_MAX: u32 = 16;
 
 const _: () = {
     assert!(EVENT_SEARCH_LIMIT_DEFAULT >= 1);
@@ -69,6 +72,9 @@ const _: () = {
     assert!(ANALYTICS_MAX_SERIES_DEFAULT <= MAX_SERIES);
     assert!(ANALYTICS_TOP_LIMIT_DEFAULT <= ANALYTICS_TOP_LIMIT_MAX);
     assert!(ANALYTICS_TOP_LIMIT_MAX <= MAX_RANKED_ROWS);
+    assert!(BOOKMARK_LIST_WINDOW_DEFAULT_MS <= EVENT_SEARCH_WINDOW_MAX_MS);
+    assert!(BOOKMARK_PAGE_SIZE_DEFAULT >= 1);
+    assert!(BOOKMARK_PAGE_SIZE_DEFAULT <= BOOKMARK_PAGE_SIZE_MAX);
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -217,6 +223,60 @@ struct ManageSavedSearchesArgs {
     expected_revision: Option<u64>,
     #[serde(default)]
     expression: Option<SavedExpressionDoc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriageEventsArgs {
+    changes: Vec<TriageChangeArgs>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriageChangeArgs {
+    camera_id: String,
+    event_id: String,
+    #[serde(default)]
+    expected_revision: u64,
+    #[serde(default)]
+    reviewed: bool,
+    #[serde(default)]
+    dismissed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManageEventBookmarksArgs {
+    action: String,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    camera_ids: Vec<String>,
+    #[serde(default)]
+    event_id: Option<String>,
+    #[serde(default)]
+    expected_revision: u64,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    start_ms: Option<i64>,
+    #[serde(default)]
+    end_ms: Option<i64>,
+    #[serde(default)]
+    by_me: bool,
+    #[serde(default)]
+    page_size: Option<u32>,
+    #[serde(default)]
+    page_token: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpBookmarkPageCursor {
+    v: u8,
+    start_ms: i64,
+    end_ms: i64,
+    cursor: String,
 }
 
 /// Searches stored events with rich object/workflow filters and HMAC-sealed pagination.
@@ -502,6 +562,320 @@ fn delete_saved_search(
         "action": "delete",
         "deleted_search_id": result.deleted_search_id,
     })))
+}
+
+/// Bulk-marks up to 128 events reviewed or dismissed under `[mcp].allow_data_management`.
+pub(super) fn tool_triage_events(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    let parsed: TriageEventsArgs =
+        parse_args(&args, "triage_events").map_err(ToolError::from_control)?;
+    if parsed.changes.is_empty() || parsed.changes.len() > workflow::MAX_BATCH {
+        return Err(ToolError::invalid_params(
+            "triage_events requires 1 to 128 changes",
+        ));
+    }
+    let mut camera_ids = Vec::with_capacity(parsed.changes.len());
+    let mut proto_changes = Vec::with_capacity(parsed.changes.len());
+    for item in parsed.changes {
+        let camera_id = item.camera_id.trim().to_owned();
+        let event_id = item.event_id.trim().to_owned();
+        if camera_id.is_empty() || event_id.is_empty() {
+            return Err(ToolError::invalid_params(
+                "each triage change requires non-empty camera_id and event_id",
+            ));
+        }
+        camera_ids.push(camera_id.clone());
+        proto_changes.push(proto::EventReviewChange {
+            target: Some(proto::EventWorkflowTarget {
+                source_id: camera_id,
+                event_id,
+            }),
+            expected_revision: item.expected_revision,
+            reviewed: item.reviewed,
+            dismissed: item.dismissed,
+        });
+    }
+    camera_ids.sort_unstable();
+    camera_ids.dedup();
+    ctx.require_data_management(&camera_ids)?;
+    let result = event_workflow::dispatch(
+        ctx.state,
+        &ctx.identity.principal,
+        proto::EventWorkflowCommand {
+            local_workspace_id: ctx.local_workspace_id().to_owned(),
+            expected_actor_id: String::new(),
+            action: Some(proto::event_workflow_command::Action::Review(
+                proto::MutateEventReviews {
+                    changes: proto_changes,
+                },
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    let proto::ok::Result::EventWorkflowResult(workflow_result) = result else {
+        return Err(ToolError::internal("unexpected event triage response"));
+    };
+    let states = workflow_result
+        .states
+        .into_iter()
+        .map(proto_workflow_state_json)
+        .collect::<Vec<_>>();
+    ctx.audit("mcp_triage_events", None, "success");
+    Ok(ToolCallResult::json(json!({
+        "actor_id": workflow_result.actor_id,
+        "count": states.len(),
+        "states": states,
+    })))
+}
+
+/// Lists, creates/updates, or removes shared event bookmarks.
+pub(super) fn tool_manage_event_bookmarks(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    let parsed: ManageEventBookmarksArgs =
+        parse_args(&args, "manage_event_bookmarks").map_err(ToolError::from_control)?;
+    match parsed.action.as_str() {
+        "list" => list_event_bookmarks(ctx, parsed),
+        "set" => mutate_event_bookmark(ctx, parsed, true),
+        "delete" => mutate_event_bookmark(ctx, parsed, false),
+        _ => Err(ToolError::invalid_params(
+            "manage_event_bookmarks action must be list, set, or delete",
+        )),
+    }
+}
+
+fn list_event_bookmarks(
+    ctx: &McpContext<'_>,
+    parsed: ManageEventBookmarksArgs,
+) -> Result<ToolCallResult, ToolError> {
+    let page_size = parsed.page_size.unwrap_or(BOOKMARK_PAGE_SIZE_DEFAULT);
+    if !(1..=BOOKMARK_PAGE_SIZE_MAX).contains(&page_size) {
+        return Err(ToolError::invalid_params(
+            "page_size must be between 1 and 16",
+        ));
+    }
+    let (start_ms, end_ms, inner_token) = resolve_bookmark_window_and_cursor(
+        ctx.state,
+        parsed.start_ms,
+        parsed.end_ms,
+        parsed.page_token.as_deref(),
+    )
+    .map_err(ToolError::from_control)?;
+    let mut source_ids = parsed.camera_ids;
+    if let Some(id) = parsed
+        .camera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        source_ids.push(id.to_owned());
+    }
+    source_ids.sort_unstable();
+    source_ids.dedup();
+    let result = event_workflow::dispatch(
+        ctx.state,
+        &ctx.identity.principal,
+        proto::EventWorkflowCommand {
+            local_workspace_id: ctx.local_workspace_id().to_owned(),
+            expected_actor_id: String::new(),
+            action: Some(proto::event_workflow_command::Action::ListBookmarks(
+                proto::ListEventBookmarks {
+                    source_ids,
+                    start_ms,
+                    end_ms,
+                    by_me: parsed.by_me,
+                    page_size,
+                    page_token: inner_token.unwrap_or_default(),
+                },
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    let proto::ok::Result::EventWorkflowResult(workflow_result) = result else {
+        return Err(ToolError::internal("unexpected event bookmarks response"));
+    };
+    let next_page_token = seal_next_bookmark_token(
+        ctx.state,
+        start_ms,
+        end_ms,
+        (!workflow_result.next_page_token.is_empty()).then_some(workflow_result.next_page_token),
+    )
+    .map_err(ToolError::from_control)?;
+    let bookmarks = workflow_result
+        .states
+        .into_iter()
+        .map(proto_workflow_state_json)
+        .collect::<Vec<_>>();
+    ctx.audit("mcp_list_event_bookmarks", None, "success");
+    Ok(ToolCallResult::json(json!({
+        "action": "list",
+        "actor_id": workflow_result.actor_id,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "count": bookmarks.len(),
+        "total": workflow_result.total,
+        "next_page_token": next_page_token,
+        "bookmarks": bookmarks,
+    })))
+}
+
+fn mutate_event_bookmark(
+    ctx: &McpContext<'_>,
+    parsed: ManageEventBookmarksArgs,
+    active: bool,
+) -> Result<ToolCallResult, ToolError> {
+    let camera_id = parsed
+        .camera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ToolError::invalid_params("camera_id is required"))?
+        .to_owned();
+    let event_id = parsed
+        .event_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ToolError::invalid_params("event_id is required"))?
+        .to_owned();
+    ctx.require_data_management(std::slice::from_ref(&camera_id))?;
+    let result = event_workflow::dispatch(
+        ctx.state,
+        &ctx.identity.principal,
+        proto::EventWorkflowCommand {
+            local_workspace_id: ctx.local_workspace_id().to_owned(),
+            expected_actor_id: String::new(),
+            action: Some(proto::event_workflow_command::Action::Bookmark(
+                proto::EventBookmarkChange {
+                    target: Some(proto::EventWorkflowTarget {
+                        source_id: camera_id,
+                        event_id: event_id.clone(),
+                    }),
+                    expected_revision: parsed.expected_revision,
+                    active,
+                    note: parsed.note.unwrap_or_default(),
+                },
+            )),
+        },
+    )
+    .map_err(ToolError::from_control)?;
+    let proto::ok::Result::EventWorkflowResult(workflow_result) = result else {
+        return Err(ToolError::internal("unexpected event bookmark response"));
+    };
+    let state = workflow_result
+        .states
+        .into_iter()
+        .next()
+        .map(proto_workflow_state_json)
+        .ok_or_else(|| ToolError::internal("event bookmark response missing state"))?;
+    let action_label = if active { "set" } else { "delete" };
+    ctx.audit("mcp_manage_event_bookmarks", Some(&event_id), "success");
+    Ok(ToolCallResult::json(json!({
+        "action": action_label,
+        "actor_id": workflow_result.actor_id,
+        "state": state,
+    })))
+}
+
+fn resolve_bookmark_window_and_cursor(
+    state: &ServerState,
+    raw_start: Option<i64>,
+    raw_end: Option<i64>,
+    raw_token: Option<&str>,
+) -> Result<(i64, i64, Option<String>), ControlCommandError> {
+    if let Some(token) = raw_token.map(str::trim).filter(|value| !value.is_empty()) {
+        if token.len() > EVENT_SEARCH_PAGE_TOKEN_BYTES_MAX {
+            return Err(invalid("page_token exceeds 4096 bytes"));
+        }
+        let opened = open_event_page_token(state, token)?;
+        let decoded: McpBookmarkPageCursor = serde_json::from_str(&opened)
+            .map_err(|_| invalid("bookmark page_token is malformed"))?;
+        if decoded.v != 1 || decoded.start_ms >= decoded.end_ms {
+            return Err(invalid("bookmark page_token is malformed"));
+        }
+        if let Some(start) = raw_start
+            && start != decoded.start_ms
+        {
+            return Err(invalid(
+                "start_ms does not match the window sealed in page_token",
+            ));
+        }
+        if let Some(end) = raw_end
+            && end != decoded.end_ms
+        {
+            return Err(invalid(
+                "end_ms does not match the window sealed in page_token",
+            ));
+        }
+        return Ok((decoded.start_ms, decoded.end_ms, Some(decoded.cursor)));
+    }
+    let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
+    let end_ms = raw_end.unwrap_or(now_ms);
+    let start_ms =
+        raw_start.unwrap_or_else(|| end_ms.saturating_sub(BOOKMARK_LIST_WINDOW_DEFAULT_MS));
+    if start_ms >= end_ms {
+        return Err(invalid("start_ms must precede end_ms"));
+    }
+    if end_ms.saturating_sub(start_ms) > EVENT_SEARCH_WINDOW_MAX_MS {
+        return Err(invalid("bookmark date range must fit within 31 days"));
+    }
+    Ok((start_ms, end_ms, None))
+}
+
+fn seal_next_bookmark_token(
+    state: &ServerState,
+    start_ms: i64,
+    end_ms: i64,
+    cursor: Option<String>,
+) -> Result<Option<String>, ControlCommandError> {
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let encoded = serde_json::to_string(&McpBookmarkPageCursor {
+        v: 1,
+        start_ms,
+        end_ms,
+        cursor,
+    })
+    .map_err(|_| invalid("failed to encode bookmark page cursor"))?;
+    seal_event_page_token(state, encoded).map(Some)
+}
+
+fn proto_workflow_state_json(state: proto::EventWorkflowState) -> Value {
+    let target = state.target.as_ref();
+    json!({
+        "camera_id": target.map(|t| t.source_id.as_str()),
+        "event_id": target.map(|t| t.event_id.as_str()),
+        "reviewed": state.reviewed,
+        "dismissed": state.dismissed,
+        "review_revision": state.review_revision,
+        "reviewed_at_ms": state.reviewed_at_ms,
+        "dismissed_at_ms": state.dismissed_at_ms,
+        "updated_at_ms": state.updated_at_ms,
+        "event_present": state.event_present,
+        "media_available": state.media_available,
+        "source_available": state.source_available,
+        "bookmark": state.bookmark.map(|bookmark| json!({
+            "active": bookmark.active,
+            "note": bookmark.note,
+            "revision": bookmark.revision,
+            "created_by": bookmark.created_by,
+            "created_at_ms": bookmark.created_at_ms,
+            "updated_by": bookmark.updated_by,
+            "updated_at_ms": bookmark.updated_at_ms,
+            "event_start_ms": bookmark.event_start_ms,
+            "event_kind": bookmark.event_kind,
+            "audit": bookmark.audit.into_iter().map(|entry| json!({
+                "revision": entry.revision,
+                "actor_id": entry.actor_id,
+                "occurred_at_ms": entry.occurred_at_ms,
+                "action": entry.action,
+            })).collect::<Vec<_>>(),
+        })),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1927,6 +2301,270 @@ mod tests {
             audit
                 .iter()
                 .any(|entry| entry.action == "mcp_manage_saved_searches")
+        );
+    }
+
+    #[test]
+    fn triage_and_event_bookmarks_enforce_gates_scope_cas_and_lifecycle() {
+        let locked = build_fixture(false, Vec::new());
+        let now_ms = i64::try_from(unix_time_ms()).unwrap();
+        insert_rich_event(
+            locked.catalog.as_ref().unwrap(),
+            "tri-locked",
+            &locked.front_id,
+            "person",
+            EventSource::KeepPeek,
+            now_ms - 10_000,
+            0.9,
+            None,
+            None,
+        );
+        let admin = local_admin_identity();
+        let locked_ctx = make_ctx(&locked, &admin, false);
+        assert_eq!(
+            tool_triage_events(
+                &locked_ctx,
+                json!({
+                    "changes": [{
+                        "camera_id": locked.front_id,
+                        "event_id": "tri-locked",
+                        "reviewed": true
+                    }]
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_manage_event_bookmarks(
+                &locked_ctx,
+                json!({
+                    "action": "set",
+                    "camera_id": locked.front_id,
+                    "event_id": "tri-locked",
+                    "note": "flagged"
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+
+        let fixture = build_fixture(true, Vec::new());
+        let mut cfg = fixture.state.mcp.config();
+        cfg.data_camera_ids = vec![fixture.front_id.clone()];
+        fixture.state.mcp.apply_live_config(cfg);
+        insert_rich_event(
+            fixture.catalog.as_ref().unwrap(),
+            "tri-1",
+            &fixture.front_id,
+            "person",
+            EventSource::KeepPeek,
+            now_ms - 20_000,
+            0.95,
+            Some("porch"),
+            None,
+        );
+        insert_rich_event(
+            fixture.catalog.as_ref().unwrap(),
+            "tri-office",
+            &fixture.office_id,
+            "person",
+            EventSource::KeepPeek,
+            now_ms - 15_000,
+            0.91,
+            None,
+            None,
+        );
+
+        let viewer = scoped_user_identity(&fixture.state, vec![fixture.front_id.clone()]);
+        let viewer_ctx = make_ctx(&fixture, &viewer, false);
+        assert_eq!(
+            tool_triage_events(
+                &viewer_ctx,
+                json!({
+                    "changes": [{
+                        "camera_id": fixture.front_id,
+                        "event_id": "tri-1",
+                        "reviewed": true
+                    }]
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_manage_event_bookmarks(
+                &viewer_ctx,
+                json!({
+                    "action": "set",
+                    "camera_id": fixture.front_id,
+                    "event_id": "tri-1",
+                    "note": "viewer denied"
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+
+        let readonly_ctx = make_ctx(&fixture, &admin, true);
+        assert_eq!(
+            tool_triage_events(
+                &readonly_ctx,
+                json!({
+                    "changes": [{
+                        "camera_id": fixture.front_id,
+                        "event_id": "tri-1",
+                        "reviewed": true
+                    }]
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_manage_event_bookmarks(
+                &readonly_ctx,
+                json!({
+                    "action": "set",
+                    "camera_id": fixture.front_id,
+                    "event_id": "tri-1",
+                    "note": "readonly denied"
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+
+        let admin_ctx = make_ctx(&fixture, &admin, false);
+        assert_eq!(
+            tool_triage_events(
+                &admin_ctx,
+                json!({
+                    "changes": [{
+                        "camera_id": fixture.office_id,
+                        "event_id": "tri-office",
+                        "reviewed": true
+                    }]
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_manage_event_bookmarks(
+                &admin_ctx,
+                json!({
+                    "action": "set",
+                    "camera_id": fixture.office_id,
+                    "event_id": "tri-office",
+                    "note": "out of scope"
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+
+        let triaged = tool_json(
+            tool_triage_events(
+                &admin_ctx,
+                json!({
+                    "changes": [{
+                        "camera_id": fixture.front_id,
+                        "event_id": "tri-1",
+                        "expected_revision": 0,
+                        "reviewed": true,
+                        "dismissed": false
+                    }]
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(triaged["count"], 1);
+        assert_eq!(triaged["states"][0]["reviewed"], true);
+        let review_rev = triaged["states"][0]["review_revision"].as_u64().unwrap();
+        assert!(review_rev > 0);
+
+        let conflict = tool_triage_events(
+            &admin_ctx,
+            json!({
+                "changes": [{
+                    "camera_id": fixture.front_id,
+                    "event_id": "tri-1",
+                    "expected_revision": 0,
+                    "reviewed": true,
+                    "dismissed": true
+                }]
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(conflict.code, crate::mcp::protocol::ERROR_CONFLICT);
+
+        let bookmarked = tool_json(
+            tool_manage_event_bookmarks(
+                &admin_ctx,
+                json!({
+                    "action": "set",
+                    "camera_id": fixture.front_id,
+                    "event_id": "tri-1",
+                    "expected_revision": 0,
+                    "note": "delivery person at porch"
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(bookmarked["state"]["bookmark"]["active"], true);
+        assert_eq!(
+            bookmarked["state"]["bookmark"]["note"],
+            "delivery person at porch"
+        );
+        let bookmark_rev = bookmarked["state"]["bookmark"]["revision"]
+            .as_u64()
+            .unwrap();
+
+        let listed_admin = tool_json(
+            tool_manage_event_bookmarks(&readonly_ctx, json!({ "action": "list" })).unwrap(),
+        );
+        assert_eq!(listed_admin["count"], 1);
+        assert_eq!(listed_admin["bookmarks"][0]["event_id"], "tri-1");
+
+        let listed_viewer = tool_json(
+            tool_manage_event_bookmarks(&viewer_ctx, json!({ "action": "list" })).unwrap(),
+        );
+        assert_eq!(listed_viewer["count"], 1);
+
+        let deleted = tool_json(
+            tool_manage_event_bookmarks(
+                &admin_ctx,
+                json!({
+                    "action": "delete",
+                    "camera_id": fixture.front_id,
+                    "event_id": "tri-1",
+                    "expected_revision": bookmark_rev
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(deleted["state"]["bookmark"]["active"], false);
+
+        let after_delete = tool_json(
+            tool_manage_event_bookmarks(&admin_ctx, json!({ "action": "list" })).unwrap(),
+        );
+        assert_eq!(after_delete["count"], 0);
+
+        let audit = fixture.state.access_manager.list_audit(64);
+        assert!(audit.iter().any(|e| e.action == "mcp_triage_events"));
+        assert!(
+            audit
+                .iter()
+                .any(|e| e.action == "mcp_manage_event_bookmarks")
         );
     }
 }

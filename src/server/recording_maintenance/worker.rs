@@ -1,9 +1,20 @@
 use super::{ApiPrincipal, ControlCommandError, ServerControlHandler, ServerState, error, proto};
-use crate::{access::AccessRole, storage::long_term::inspection::Archive, webrtc::SessionId};
+use crate::{
+    access::{AccessRole, ClientClassificationReason},
+    server::ApiPrincipalIdentity,
+    storage::long_term::inspection::Archive,
+    webrtc::SessionId,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[derive(Clone, Copy)]
+pub(super) enum WorkerCaller {
+    WebRtc(SessionId),
+    Mcp(ClientClassificationReason),
+}
 
 pub(super) struct Permit(Arc<AtomicBool>);
 
@@ -81,6 +92,22 @@ pub(super) fn start(
     id: String,
     permit: Permit,
 ) -> Result<(), ControlCommandError> {
+    start_for_caller(
+        handler,
+        WorkerCaller::WebRtc(session_id),
+        principal,
+        id,
+        permit,
+    )
+}
+
+pub(super) fn start_for_caller(
+    handler: &ServerControlHandler,
+    caller: WorkerCaller,
+    principal: ApiPrincipal,
+    id: String,
+    permit: Permit,
+) -> Result<(), ControlCommandError> {
     let job = super::event_search_catalog(&handler.state)?
         .recording_deletion_intent(
             &principal.id(),
@@ -93,7 +120,7 @@ pub(super) fn start(
         .spawn(move || {
             let _permit = permit;
             let state = &controller.state;
-            let result = run(&controller, session_id, &principal, &job);
+            let result = run(&controller, caller, &principal, &job);
             if result.is_err()
                 && let Some(catalog) = &state.catalog
                 && catalog
@@ -102,7 +129,20 @@ pub(super) fn start(
             {
                 tracing::warn!(job_id = id, "unable to persist maintenance worker failure");
             }
-            super::audit::record(&controller, session_id, &principal, &job, &result);
+            match caller {
+                WorkerCaller::WebRtc(session_id) => {
+                    super::audit::record(&controller, session_id, &principal, &job, &result);
+                }
+                WorkerCaller::Mcp(classification) => {
+                    super::audit::record_with_classification(
+                        &controller,
+                        classification,
+                        &principal,
+                        &job,
+                        &result,
+                    );
+                }
+            }
             if result.is_err() {
                 tracing::warn!(
                     job_id = id,
@@ -120,9 +160,37 @@ pub(super) fn start(
     Ok(())
 }
 
+fn authorize_mcp_worker(state: &ServerState, principal: &ApiPrincipal) -> anyhow::Result<()> {
+    anyhow::ensure!(state.mcp.enabled(), "MCP server was disabled");
+    let config = state.mcp.config();
+    anyhow::ensure!(
+        config.allow_destructive_data_writes,
+        "MCP destructive data writes were disabled"
+    );
+    anyhow::ensure!(
+        principal.role == AccessRole::Administrator,
+        "Administrator role is required"
+    );
+    match principal.identity {
+        ApiPrincipalIdentity::Local(_) => Ok(()),
+        ApiPrincipalIdentity::Credential { id, revision } => {
+            let now_ms = i64::try_from(super::super::unix_time_ms()).unwrap_or(i64::MAX);
+            anyhow::ensure!(
+                state.access_manager.credential_role(id, revision, now_ms)
+                    == Some(AccessRole::Administrator),
+                "MCP credential is no longer an active Administrator"
+            );
+            Ok(())
+        }
+        ApiPrincipalIdentity::External { .. } => {
+            anyhow::bail!("external browser principal cannot run MCP maintenance worker")
+        }
+    }
+}
+
 fn run(
     controller: &ServerControlHandler,
-    session_id: SessionId,
+    caller: WorkerCaller,
     principal: &ApiPrincipal,
     job: &super::jobs::Job,
 ) -> anyhow::Result<crate::storage::catalog::maintenance::jobs::execution::Report> {
@@ -137,13 +205,24 @@ fn run(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("catalog unavailable"))?;
     let authorize = |unstaged| {
-        let current = controller
-            .authorize_api_session(session_id, AccessRole::Administrator, "recording_delete")
-            .map_err(|_| anyhow::anyhow!("recording maintenance authorization is unavailable"))?;
-        anyhow::ensure!(
-            current.id() == principal.id(),
-            "recording maintenance principal changed"
-        );
+        match caller {
+            WorkerCaller::WebRtc(session_id) => {
+                let current = controller
+                    .authorize_api_session(
+                        session_id,
+                        AccessRole::Administrator,
+                        "recording_delete",
+                    )
+                    .map_err(|_| {
+                        anyhow::anyhow!("recording maintenance authorization is unavailable")
+                    })?;
+                anyhow::ensure!(
+                    current.id() == principal.id(),
+                    "recording maintenance principal changed"
+                );
+            }
+            WorkerCaller::Mcp(_) => authorize_mcp_worker(state, principal)?,
+        }
         if unstaged {
             let exports = super::related_exports(state, &job.snapshot)
                 .map_err(|_| anyhow::anyhow!("export relationships are unavailable"))?;

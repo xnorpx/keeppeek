@@ -331,10 +331,24 @@ pub(super) fn get_runtime_configuration(
             "runtime configuration response is missing configuration data",
         )
     })?;
-    Ok(runtime_configuration_json(
-        &config,
-        response.restart_required,
-    ))
+    let mut payload = runtime_configuration_json(&config, response.restart_required);
+    if let Some(storage) = payload.get_mut("storage").and_then(Value::as_object_mut) {
+        storage.insert(
+            "retention".to_owned(),
+            persisted_storage_retention_json(state),
+        );
+    }
+    Ok(payload)
+}
+
+pub(super) fn persisted_storage_retention_json(state: &ServerState) -> Value {
+    state
+        .camera_config_path
+        .as_deref()
+        .and_then(|path| crate::config::load_config(path).ok())
+        .and_then(|cfg| cfg.storage.retention)
+        .and_then(|retention| serde_json::to_value(retention).ok())
+        .unwrap_or(Value::Null)
 }
 
 /// Lists Administrator runtime profiles and active status from the state-store profiles adapter.
