@@ -29,6 +29,7 @@
 	import { createRemoteReportTransport } from '$lib/report-transport';
 	import { provideReportContext } from '$lib/report-context';
 	import { isAdministratorVerificationWindow } from '$lib/external-authentication.svelte';
+	import BrandMark from '$lib/components/BrandMark.svelte';
 	import MobileNavigation from '$lib/components/MobileNavigation.svelte';
 	import MobileSettingsHeader from '$lib/components/MobileSettingsHeader.svelte';
 	import PeekPage from '../../routes/+page.svelte';
@@ -892,14 +893,14 @@
 					href={resolve('/')}
 					data-shell-rail-link="0"
 					tabindex={railFocusIndex === 0 ? 0 : -1}
-					class="grid size-[30px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-2xs font-semibold text-primary-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+					class="grid size-[30px] shrink-0 place-items-center rounded-[7px] focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
 					aria-label="Dashboard"
 					onclick={returnToDashboard}
 					aria-current={dashboardActive ? 'page' : undefined}
 					onfocus={() => (railFocusIndex = 0)}
 					onkeydown={(event) => moveRailFocus(event, 0)}
 				>
-					KP
+					<BrandMark class="size-[30px]" />
 				</a>
 
 				<div class="h-[18px] shrink-0"></div>

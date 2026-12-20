@@ -24,7 +24,7 @@ export const Live: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40G-0',
 			frameId: '41Z-0',
 			scenarioId: 'camera.mobile.details-ptz',
@@ -40,7 +40,7 @@ export const Ptz: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40G-0',
 			frameId: '42R-0',
 			scenarioId: 'camera.mobile.ptz',
@@ -56,7 +56,7 @@ export const Settings: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40G-0',
 			frameId: '43E-0',
 			scenarioId: 'camera.mobile.settings',

@@ -4,7 +4,7 @@
 	"frameId": "AR2-0",
 	"exportedAt": "2026-09-05",
 	"sourceTokenHash": "b35ec365",
-	"baselineTokenHash": "cf3b1cd7",
+	"baselineTokenHash": "6020cdb8",
 	"route": "/settings#access",
 	"requiredCapability": "keeppeek.camera-access.v1",
 	"implementationOwner": "src/lib/components/CameraAccessDialog.svelte",

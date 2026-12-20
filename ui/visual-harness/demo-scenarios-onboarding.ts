@@ -5,7 +5,7 @@ export const firstRunDemo = {
 		storyId: 'demos-first-run--guided-setup',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '3CX-0',
 			frameId: '3D7-0',
 			scenarioId: 'setup.desktop.first-run'
@@ -107,7 +107,7 @@ export const accessControlDemo = {
 		storyId: 'demos-access--credentials-and-grants',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2O3-0',
 			frameId: '2OD-0',
 			scenarioId: 'settings.desktop.access'
@@ -281,7 +281,7 @@ export const cameraControlsDemo = {
 		storyId: 'demos-camera-controls--ptz-and-talk',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: 'TS-0',
 			frameId: 'U2-0',
 			scenarioId: 'camera.desktop.details-ptz'
@@ -411,7 +411,7 @@ export const liveWallEditorDemo = {
 		storyId: 'demos-live-wall--layout-editor',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '15P-0',
 			frameId: '15Z-0',
 			scenarioId: 'peek.desktop.layout-editor'

@@ -191,7 +191,7 @@ describe('appearance and system evidence', () => {
 			`${scheme}/${mode} primary focus on surface`
 		).toBeGreaterThanOrEqual(3);
 
-		expect(tokens['--color-video']).toBe('#0a0b0c');
+		expect(tokens['--color-video']).toBe('#040507');
 	});
 
 	it('formats UTC offsets and server time zone names deterministically', () => {

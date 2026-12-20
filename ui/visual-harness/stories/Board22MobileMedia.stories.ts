@@ -15,7 +15,7 @@ export const Peek: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '3FF-0',
 			frameId: '3FQ-0',
 			scenarioId: 'peek.mobile.live',
@@ -30,7 +30,7 @@ export const Keep: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '3FF-0',
 			frameId: '3HN-0',
 			scenarioId: 'keep.mobile.timeline',
@@ -45,7 +45,7 @@ export const Events: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '3FF-0',
 			frameId: '3K0-0',
 			scenarioId: 'events.mobile.browse',

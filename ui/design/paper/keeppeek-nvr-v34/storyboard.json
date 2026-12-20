@@ -10,7 +10,7 @@
 		"nodeCount": 6755,
 		"artboardCount": 34,
 		"tokenCount": 80,
-		"tokenHash": "cf3b1cd7",
+		"tokenHash": "6020cdb8",
 		"fontFamilies": ["IBM Plex Mono", "Archivo", "System Sans-Serif"],
 		"jsxFormat": "inline-styles"
 	},
@@ -318,11 +318,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/keep.desktop.calendar.png",
-						"bytes": 14630,
-						"sha256": "da533a94e5bd08893e99e0d5b471d6a7ff2a39078d777c1005db53a8946f6101",
-						"approvedAt": "2026-08-21",
+						"bytes": 14700,
+						"sha256": "e03263479570cd0b812b8be44ec6f87629bb5afd26c3879afaf2edd15150bbb4",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "8f1fe9dae5540b8a8a076d102d6df1199c3e3e90415bf68ad5d4c284a06573ba",
 						"storybookStoryId": "keep.desktop.calendar"
 					}
@@ -1360,11 +1360,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.mobile/settings.mobile.administration.png",
-						"bytes": 42827,
-						"sha256": "ddafff1026f7fad6c4e8f8c4d9653d12ba928e17dc8ddd49ef6e78090ba972f3",
-						"approvedAt": "2026-08-30",
+						"bytes": 42898,
+						"sha256": "e2e7a0c139ac9ddf451477800981d3223597d3ecd0fd471d5b8403df0d016c0f",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "1e656b06d3599f159daf029cd1fd40faf258cafdb52341affc6acb7a6da4133d",
 						"storybookStoryId": "settings.mobile.administration"
 					}
@@ -1445,11 +1445,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/keep.desktop.export-lifecycle.png",
-						"bytes": 82982,
-						"sha256": "3e015bb135de79a85a3b661b11ceb073ff23e9a7c824dd42aeb2c4bc58b4290a",
-						"approvedAt": "2026-11-21",
+						"bytes": 83267,
+						"sha256": "62804bc35564195e38f6a25b2cbc6a19e386af3c50c3af4ab246928428784400",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "Codex",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "dde0bb83ff0ddb16a499bd5a88feb1af998c4a6f24838292e1dfe6b379a480e1",
 						"storybookStoryId": "keep.desktop.export-lifecycle"
 					}
@@ -1531,11 +1531,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/peek.desktop.focus-history.png",
-						"bytes": 9978,
-						"sha256": "d9df5deffcf00880c0ead49aa5b8056c525ab3042c4cefb38528697d09a9f5c3",
-						"approvedAt": "2026-08-30",
+						"bytes": 10024,
+						"sha256": "426368bf53715bfccd9a93228903269abec9090ebecf9096436b0377a622cbb9",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "c74c9dbaa63ac13c1434ccba12ec88486155b9c923312d4705594d87a93627fb",
 						"storybookStoryId": "peek.desktop.focus-history"
 					}
@@ -1562,11 +1562,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/peek.desktop.history-keep.png",
-						"bytes": 7184,
-						"sha256": "353243f1de4363cf3d9d8f29d4d8f8d8eaa761b6e84d19f781d3df05df39648f",
-						"approvedAt": "2026-08-30",
+						"bytes": 7209,
+						"sha256": "22e82750d8f6358443b444cd5968400177f5b766e636194ca163e0e72b10f247",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "35e508cdec62a71892a6dc84aed516c9889a40bda39b4f97965dbd56dd4b9092",
 						"storybookStoryId": "peek.desktop.history-keep"
 					}
@@ -1622,11 +1622,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/peek.waiting.first-keyframe.png",
-						"bytes": 4819,
-						"sha256": "b41263a3034f5e4943a67825053acae19b6bc13d086ae187215ad70e51595e7f",
-						"approvedAt": "2026-08-26",
+						"bytes": 4850,
+						"sha256": "6f6279e99c5db6c8935253281080854d50389ca3bbbf1f4b119bb94c0690eb05",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "8bec87079b9d92f34c1f64145e9bf9a05b2645e09ca4d9014b5d377c2adcd329",
 						"storybookStoryId": "peek.waiting.first-keyframe"
 					}
@@ -1654,11 +1654,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/keep.waiting.cold-seek.png",
-						"bytes": 8919,
-						"sha256": "85bcb594d11464d3f0c0a06fb525a85a8c2ce84c604288f794b3f7a20e13550b",
-						"approvedAt": "2026-08-21",
+						"bytes": 8889,
+						"sha256": "efa352b8aa519615f76bc50d1a989115bc1ebae0309c887d1717f4d917ea533a",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "0ce048f7dcdf3f37aac088a59fe810b68be262ec4537e7fd19a889603134b8f2",
 						"storybookStoryId": "keep.waiting.cold-seek"
 					}
@@ -1686,11 +1686,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/cameras.waiting.discovery.png",
-						"bytes": 6160,
-						"sha256": "ba812d715a40c7430e8ea7ef431655aaf40b7a549ed973dad3883e6270d1beb2",
-						"approvedAt": "2026-08-24",
+						"bytes": 6229,
+						"sha256": "b2948b4ec5b6a20773b2059cc45bb39c646e2117a8a4cf8796f41521a08f24b3",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "c1a6cd81daa61172fbffa12afd77f43be22e9a523aac36ad6eb4c8cb5b9aeb67",
 						"storybookStoryId": "cameras.waiting.discovery"
 					}
@@ -1717,11 +1717,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/events.empty.no-results.png",
-						"bytes": 23571,
-						"sha256": "a58881eb304c9f78e10d675547c68b16f4383754019192a4a162815038931189",
-						"approvedAt": "2026-08-21",
+						"bytes": 23624,
+						"sha256": "66e92412e25bf06e46499145fc69e5f4cd0162813b489248ff7a96985b60769b",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "f01b069be69ee0d3f907b6cc2af969f72ac3d0be9cb11aa4ec994062aa6f850e",
 						"storybookStoryId": "events.empty.no-results"
 					}
@@ -1748,11 +1748,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/settings.waiting.applying.png",
-						"bytes": 14452,
-						"sha256": "21053c2823fc72bd151e5dab22cbd8c49372e495f3b8ffb89907a4e4b3fa6509",
-						"approvedAt": "2026-08-21",
+						"bytes": 14556,
+						"sha256": "59f519029c3a10cdf079657f1daabda2e958ed98f7f03197f78edfbec3f59123",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "e2833d754b32c64e9d28cf0c6faca4a852f62335f3d0b3d0689271a85de94e17",
 						"storybookStoryId": "settings.waiting.applying"
 					}
@@ -1779,11 +1779,11 @@
 					},
 					"lokiReference": {
 						"source": "visual-harness/.loki/reference/chrome.desktop/cameras.waiting.fleet-skeleton.png",
-						"bytes": 5598,
-						"sha256": "90f92f4835cdf61566f085539f3edd2583c49a40c28946c45ab735aa98f3b194",
-						"approvedAt": "2026-08-21",
+						"bytes": 5605,
+						"sha256": "22e1219f35008dd41763abf56c49306506440f5c53d1da380262fbc8bfbad3c9",
+						"approvedAt": "2026-12-20",
 						"approvedBy": "GitHub Copilot",
-						"paperTokenHash": "cf3b1cd7",
+						"paperTokenHash": "6020cdb8",
 						"paperReferenceSha256": "5e6a6eb745f310ff04245a30503e91a1273d9a110dbb8639a7bd152895a4c4df",
 						"storybookStoryId": "cameras.waiting.fleet-skeleton"
 					}

@@ -23,7 +23,7 @@ export const FirstKeyframe: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5PL-0',
 			scenarioId: 'peek.waiting.first-keyframe',
@@ -38,7 +38,7 @@ export const ColdSeek: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5Q0-0',
 			scenarioId: 'keep.waiting.cold-seek',
@@ -54,7 +54,7 @@ export const Discovery: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5QA-0',
 			scenarioId: 'cameras.waiting.discovery',
@@ -72,7 +72,7 @@ export const NoResults: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5QR-0',
 			scenarioId: 'events.empty.no-results',
@@ -87,7 +87,7 @@ export const Applying: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5RE-0',
 			scenarioId: 'settings.waiting.applying',
@@ -102,7 +102,7 @@ export const FleetSkeleton: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5P3-0',
 			frameId: '5RW-0',
 			scenarioId: 'cameras.waiting.fleet-skeleton',

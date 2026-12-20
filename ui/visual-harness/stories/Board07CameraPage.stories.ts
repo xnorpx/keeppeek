@@ -14,7 +14,7 @@ const meta = {
 		},
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: 'TS-0',
 			frameId: 'U2-0',
 			scenarioId: 'camera.desktop.details-ptz',

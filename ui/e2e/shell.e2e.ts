@@ -48,7 +48,7 @@ test('uses the fixed Paper desktop shell geometry', async ({ page }) => {
 
 	await expect(rail).toBeVisible();
 	await expect(rail).toHaveCSS('width', '64px');
-	await expect(rail.getByRole('link', { name: 'Dashboard' })).toHaveText('KP');
+	await expect(rail.getByRole('link', { name: 'Dashboard' }).locator('svg')).toBeVisible();
 	await expect(rail.getByRole('link', { name: 'Dashboard' })).toHaveAttribute(
 		'aria-current',
 		'page'

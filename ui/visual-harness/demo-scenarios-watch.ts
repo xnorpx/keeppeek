@@ -5,7 +5,7 @@ export const digitalZoomDemo = {
 		storyId: 'demos-digital-zoom--zoom-and-pan',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: 'MX-0',
 			frameId: 'N7-0',
 			scenarioId: 'peek.desktop.live-wall'
@@ -137,7 +137,7 @@ export const keepTimelineExportDemo = {
 		storyId: 'demos-keep-timeline--review-and-export',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: 'C4-0',
 			frameId: 'CE-0',
 			scenarioId: 'keep.desktop.timeline-anatomy'
@@ -281,7 +281,7 @@ export const eventsSearchReviewDemo = {
 		storyId: 'demos-events-search--filter-detail-activity',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1GP-0',
 			frameId: '1GZ-0',
 			scenarioId: 'events.desktop.browse'
@@ -435,7 +435,7 @@ export const guestReviewDemo = {
 		storyId: 'demos-guest-review--policy-share-revoke',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '4VX-0',
 			frameId: '4WA-0',
 			scenarioId: 'keep.desktop.export-lifecycle'

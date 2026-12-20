@@ -14,7 +14,7 @@ const meta = {
 		},
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '29O-0',
 			frameId: '29Y-0',
 			scenarioId: 'settings.desktop.event-sources',

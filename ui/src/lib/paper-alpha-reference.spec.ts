@@ -187,7 +187,7 @@ describe('current NVR Paper reference snapshot', () => {
 		expect(manifest.source.fileId).toBe('01M0B0VBH78TMTX40GCYYQ37SG');
 		expect(manifest.source.url).toBe(`https://app.paper.design/file/${manifest.source.fileId}/1-0`);
 		expect(manifest.source.pageId).toBe('1-0');
-		expect(manifest.source.tokenHash).toBe('b35ec365');
+		expect(manifest.source.tokenHash).toBe('6020cdb8');
 		expect(manifest.source.tokenCount).toBe(82);
 		expect(manifest.source.artboardCount).toBeGreaterThanOrEqual(82);
 		expect(manifest.scope.product).toBe('KeepPeek NVR');

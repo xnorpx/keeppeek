@@ -23,7 +23,7 @@ if (kind === 'jsx') {
 	if (typeof response.jsx !== 'string' || response.jsx.trim().length === 0) {
 		throw new Error('Paper JSX response is empty');
 	}
-	if (response.contentHash?.tokens !== 'cf3b1cd7') {
+	if (response.contentHash?.tokens !== '6020cdb8') {
 		throw new Error('Paper JSX response uses an unexpected token revision');
 	}
 	await writeFile(absoluteOutput, `${response.jsx.trim()}\n`);

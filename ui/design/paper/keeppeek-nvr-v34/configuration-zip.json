@@ -4,7 +4,7 @@
 	"frameId": "ANO-0",
 	"exportedAt": "2026-09-04",
 	"sourceTokenHash": "b35ec365",
-	"baselineTokenHash": "cf3b1cd7",
+	"baselineTokenHash": "6020cdb8",
 	"route": "/settings#backups",
 	"requiredCapability": "keeppeek.backup.v1",
 	"implementationOwner": "src/lib/components/BackupRestoreSection.svelte",
