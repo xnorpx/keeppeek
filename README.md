@@ -20,8 +20,6 @@
 	<sub><em>Note: The camera feed images shown inside this UI rendering are AI-generated.</em></sub>
 </div>
 
-**[▶ Watch the introduction video](https://xnorpx.github.io/keeppeek/)** · [More walkthrough videos](https://xnorpx.github.io/keeppeek/demo-videos.html)
-
 > **Status:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes
 > in minor releases.
 
@@ -39,7 +37,6 @@ MP4 files with zero video transcoding.
 
 ## Documentation & Resources
 
-- **[KeepPeek Homepage](https://keeppeek.app)** — Project overview and links.
 - **[The KeepPeek Book](https://xnorpx.github.io/keeppeek/)** — Installation (Linux, Docker, macOS,
   Windows), browser H.265 setup, 60-second public demo tryout, live wall, Keep timelines, Apple HomeKit (HAP),
   Home Assistant, MCP agent setup, external AI, and full configuration reference.
