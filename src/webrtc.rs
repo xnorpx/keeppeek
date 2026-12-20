@@ -621,13 +621,15 @@ impl MediaFrameData {
         })
     }
 
+    fn to_annexb_arc(&self) -> Arc<[u8]> {
+        let mut scratch = crate::buffer_pool::take(self.avcc.len());
+        nal::avcc_to_annexb_into(&self.avcc, &mut scratch);
+        Arc::<[u8]>::from(scratch.as_slice())
+    }
+
     #[cfg(test)]
     fn init_annexb(&self) -> &Arc<[u8]> {
-        self.annexb.get_or_init(|| {
-            let mut scratch = crate::buffer_pool::take(self.avcc.len());
-            nal::avcc_to_annexb_into(&self.avcc, &mut scratch);
-            Arc::<[u8]>::from(scratch.as_slice())
-        })
+        self.annexb.get_or_init(|| self.to_annexb_arc())
     }
 
     #[cfg(test)]
@@ -3054,7 +3056,62 @@ pub struct Publisher {
     inner: Arc<Inner>,
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedPreviewKeyframe {
+    pub(crate) codec: VideoCodec,
+    pub(crate) annex_b: Arc<[u8]>,
+    pub(crate) age: Duration,
+}
+
 impl Publisher {
+    pub(crate) fn cached_preview_keyframe(
+        &self,
+        camera_ip: IpAddr,
+    ) -> Option<CachedPreviewKeyframe> {
+        let frame = {
+            let preview = self
+                .inner
+                .camera_preview_keyframes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&camera_ip)
+                .map(|entry| entry.frame.clone());
+            preview.or_else(|| {
+                let sources = self
+                    .inner
+                    .sources
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                sources
+                    .get(&Source {
+                        camera_ip,
+                        stream: StreamKind::Sub,
+                    })
+                    .and_then(|state| state.keyframe.clone())
+                    .or_else(|| {
+                        sources
+                            .get(&Source {
+                                camera_ip,
+                                stream: StreamKind::Main,
+                            })
+                            .and_then(|state| state.keyframe.clone())
+                    })
+            })
+        }?;
+        if let Some(permit) = &frame.data.permit {
+            permit.deliver(|| ())?;
+        }
+        let annex_b = frame.data.to_annexb_arc();
+        if annex_b.is_empty() {
+            return None;
+        }
+        Some(CachedPreviewKeyframe {
+            codec: frame.codec,
+            annex_b,
+            age: frame.received_at.elapsed(),
+        })
+    }
+
     pub(crate) fn set_privacy_registry(&self, privacy: Arc<PrivacyRegistry>) {
         *self
             .inner
@@ -3912,6 +3969,15 @@ impl WebRtc {
 
     pub(crate) fn set_privacy_registry(&self, privacy: Arc<PrivacyRegistry>) {
         self.live.set_privacy_registry(privacy);
+    }
+
+    /// Returns an in-RAM cached preview keyframe (sub-stream preferred) for instant bootstrap
+    /// rendering without decoding or waking sleeping cameras. Respects active privacy permits.
+    pub(crate) fn cached_preview_keyframe(
+        &self,
+        camera_ip: IpAddr,
+    ) -> Option<CachedPreviewKeyframe> {
+        self.live.cached_preview_keyframe(camera_ip)
     }
 
     pub(crate) fn arm_talkback(&self, session_id: SessionId, source_ids: &[String]) -> bool {
@@ -4799,22 +4865,56 @@ const fn initial_stream(has_sub_stream: bool) -> StreamKind {
     }
 }
 
-fn rtc_config() -> RtcConfig {
+const CACHED_DTLS_CERT_ROTATION: Duration = Duration::from_secs(12 * 60 * 60);
+
+struct CachedDtlsIdentity {
+    provider: Arc<str0m::crypto::CryptoProvider>,
+    cert: Option<str0m::crypto::dtls::DtlsCert>,
+    created_at: Instant,
+}
+
+fn shared_dtls_identity() -> (
+    Arc<str0m::crypto::CryptoProvider>,
+    Option<str0m::crypto::dtls::DtlsCert>,
+) {
+    static IDENTITY: Mutex<Option<CachedDtlsIdentity>> = Mutex::new(None);
+    let mut guard = IDENTITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    if let Some(cached) = guard.as_ref()
+        && now.saturating_duration_since(cached.created_at) < CACHED_DTLS_CERT_ROTATION
+    {
+        return (Arc::clone(&cached.provider), cached.cert.clone());
+    }
+
     #[cfg(all(target_os = "macos", feature = "macos-test-aws-crypto"))]
-    let provider = {
+    let raw_provider = {
         // Reference str0m_apple_crypto so aws-lc-rs test builds avoid an unused-dependency warning.
         use str0m_apple_crypto as _;
         str0m_aws_lc_rs::default_provider()
     };
     #[cfg(all(target_os = "macos", not(feature = "macos-test-aws-crypto")))]
-    let provider = str0m_apple_crypto::default_provider();
+    let raw_provider = str0m_apple_crypto::default_provider();
     #[cfg(target_os = "linux")]
-    let provider = str0m::crypto::from_feature_flags();
+    let raw_provider = str0m::crypto::from_feature_flags();
     #[cfg(windows)]
-    let provider = str0m::crypto::from_feature_flags();
+    let raw_provider = str0m::crypto::from_feature_flags();
 
+    let provider = Arc::new(raw_provider);
+    let cert = provider.dtls_provider.generate_certificate();
+    *guard = Some(CachedDtlsIdentity {
+        provider: Arc::clone(&provider),
+        cert: cert.clone(),
+        created_at: now,
+    });
+    (provider, cert)
+}
+
+fn rtc_config() -> RtcConfig {
+    let (provider, cert) = shared_dtls_identity();
     let mut config = RtcConfig::new()
-        .set_crypto_provider(Arc::new(provider))
+        .set_crypto_provider(provider)
         .set_snap_enabled(true)
         .set_dtls_version(DtlsVersion::Auto)
         .clear_codecs()
@@ -4830,6 +4930,9 @@ fn rtc_config() -> RtcConfig {
             ),
         )
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE));
+    if let Some(cert) = cert {
+        config = config.set_dtls_cert(cert);
+    }
     // Chromium's FFmpeg H.264 decoder advertises High 4:4:4 Predictive (0xf4001f) instead of
     // High (0x64001f). Register it so 8-bit High-profile cameras negotiate without drops.
     config
@@ -12916,5 +13019,18 @@ mod tests {
             &mut actual,
         );
         assert_eq!(actual.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn rtc_config_reuses_cached_dtls_certificate_and_enables_snap() {
+        let first = rtc_config();
+        let second = rtc_config();
+        let first_cert = first.dtls_cert().expect("cached DTLS cert on first config");
+        let second_cert = second
+            .dtls_cert()
+            .expect("cached DTLS cert on second config");
+        assert_eq!(first_cert.certificate, second_cert.certificate);
+        assert_eq!(first.dtls_version(), DtlsVersion::Auto);
+        assert!(test_api_offer().to_sdp_string().contains("a=sctp-init:"));
     }
 }

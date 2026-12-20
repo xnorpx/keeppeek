@@ -11,9 +11,10 @@ use crate::{
         CredentialMetadata, IssuedCredential, NetworkAccessPolicy, NewAccessAuditEvent,
     },
     api::{
-        ApiError, AudioProfileSummary, CameraInfo, CameraLifecycle, CameraStatus, CreateRequest,
-        CreateResponse, DeleteRequest, MotionDetection, ProfileSummary, RecordingCapacityEstimate,
-        SanitizedConfig, SanitizedStorage, SdpAnswer as ApiSdpAnswer, Status,
+        ApiError, AudioProfileSummary, CameraInfo, CameraLifecycle, CameraStatus,
+        CreateCameraPreview, CreateRequest, CreateResponse, DeleteRequest, MotionDetection,
+        ProfileSummary, RecordingCapacityEstimate, SanitizedConfig, SanitizedStorage,
+        SdpAnswer as ApiSdpAnswer, Status,
     },
     backup::BackupManager,
     battery_wake::BatteryWakeHandle,
@@ -60,7 +61,10 @@ use crate::{
         WebRtc,
     },
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use hmac::{Hmac, KeyInit, Mac};
 use include_dir::{Dir, include_dir};
@@ -12324,13 +12328,87 @@ fn filter_unusable_ipv4_ice_candidates(sdp: &str) -> (String, usize) {
     (filtered, removed)
 }
 
+const MAX_CREATE_PREVIEW_ITEM_BYTES: usize = 128 * 1_024;
+const MAX_CREATE_PREVIEWS_TOTAL_BYTES: usize = 1_536 * 1_024;
+const CREATE_PREVIEW_SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(3_600);
+
+fn collect_create_previews(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+) -> Vec<CreateCameraPreview> {
+    let Ok(policy) = camera_access::for_principal(state, principal) else {
+        return Vec::new();
+    };
+    let Ok(cameras) = camera_access::query_cameras(state, &policy, &[]) else {
+        return Vec::new();
+    };
+    let now_utc = chrono::Utc::now();
+    let now_instant = Instant::now();
+    let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
+    let mut previews = Vec::with_capacity(cameras.len());
+    let mut total_raw_bytes = 0usize;
+
+    for entry in cameras {
+        if !matches!(
+            state.privacy.decision(&entry.info.id, now_utc),
+            Ok((false, _))
+        ) || !matches!(
+            state.privacy.decision(&entry.info.ip, now_utc),
+            Ok((false, _))
+        ) {
+            continue;
+        }
+        let mut chosen: Option<(&'static str, Vec<u8>, Option<i64>)> = None;
+        if !entry.sleep_when_idle
+            && let Ok(camera_ip) = entry.info.ip.parse::<IpAddr>()
+            && let Some(keyframe) = state.webrtc.cached_preview_keyframe(camera_ip)
+            && keyframe.annex_b.len() <= MAX_CREATE_PREVIEW_ITEM_BYTES
+        {
+            let codec = match keyframe.codec {
+                crate::storage::VideoCodec::H264 => "h264",
+                crate::storage::VideoCodec::H265 => "h265",
+            };
+            let age_ms = i64::try_from(keyframe.age.as_millis()).unwrap_or(0);
+            chosen = Some((
+                codec,
+                keyframe.annex_b.to_vec(),
+                Some(now_ms.saturating_sub(age_ms)),
+            ));
+        }
+        if chosen.is_none()
+            && let Some((jpeg, captured_at_ms)) = state.camera_snapshots.peek_cached(
+                &entry.info.id,
+                now_instant,
+                CREATE_PREVIEW_SNAPSHOT_MAX_AGE,
+            )
+            && jpeg.len() <= MAX_CREATE_PREVIEW_ITEM_BYTES
+        {
+            chosen = Some(("jpeg", jpeg, Some(captured_at_ms)));
+        }
+        let Some((codec, raw_bytes, captured_at_ms)) = chosen else {
+            continue;
+        };
+        if total_raw_bytes.saturating_add(raw_bytes.len()) > MAX_CREATE_PREVIEWS_TOTAL_BYTES {
+            break;
+        }
+        total_raw_bytes = total_raw_bytes.saturating_add(raw_bytes.len());
+        previews.push(CreateCameraPreview {
+            source_id: entry.info.id,
+            codec: codec.to_owned(),
+            data_base64: BASE64_STANDARD.encode(&raw_bytes),
+            captured_at_ms,
+        });
+    }
+    previews
+}
+
 fn create_api_session(
     request: &Request,
     state: &ServerState,
     identity: AuthenticatedApiRequest,
 ) -> Response {
-    let offer = match decode_api_offer(request) {
-        Ok(offer) => offer,
+    let (offer, include_previews) = match decode_api_offer(request) {
+        Ok(decoded) => decoded,
         Err(response) => return response,
     };
     let previous = match session_recovery::requested(request) {
@@ -12342,12 +12420,18 @@ fn create_api_session(
         Err(error) => return api_status(400, &format!("unable to accept SDP offer: {error}")),
     };
     let session_id = prepared.id();
+    let previews = if include_previews {
+        collect_create_previews(state, &identity.principal)
+    } else {
+        Vec::new()
+    };
     let response = CreateResponse {
         session_id: session_id.to_string(),
         answer: ApiSdpAnswer {
             sdp_type: "answer".to_owned(),
             sdp: prepared.answer().to_sdp_string(),
         },
+        previews,
     };
     let compressed = match encode_api_session_response(&response) {
         Ok(compressed) => compressed,
@@ -12376,7 +12460,7 @@ fn create_api_session(
     }
 }
 
-fn decode_api_offer(request: &Request) -> Result<str0m::change::SdpOffer, Response> {
+fn decode_api_offer(request: &Request) -> Result<(str0m::change::SdpOffer, bool), Response> {
     if request.header("Content-Encoding") != Some("gzip") {
         return Err(api_status(
             415,
@@ -12418,14 +12502,15 @@ fn decode_api_offer(request: &Request) -> Result<str0m::change::SdpOffer, Respon
             "ignored unusable IPv4 ICE candidates in SDP offer"
         );
     }
-    str0m::change::SdpOffer::from_sdp_string(&sdp)
-        .map_err(|error| api_status(400, &format!("invalid SDP offer: {error}")))
+    let offer = str0m::change::SdpOffer::from_sdp_string(&sdp)
+        .map_err(|error| api_status(400, &format!("invalid SDP offer: {error}")))?;
+    Ok((offer, create.include_previews))
 }
 
 fn encode_api_session_response(response: &CreateResponse) -> Result<Vec<u8>, Response> {
     let json = serde_json::to_vec(response)
         .map_err(|error| api_status(500, &format!("unable to encode create response: {error}")))?;
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     if let Err(error) = encoder.write_all(&json) {
         return Err(api_status(
             500,
@@ -17776,6 +17861,7 @@ mod tests {
                 sdp_type: "offer".into(),
                 sdp: crate::webrtc::test_api_offer().to_sdp_string(),
             },
+            include_previews: false,
         });
         let create = |previous: Option<&str>| {
             let mut headers = vec![("Content-Encoding".into(), "gzip".into())];
@@ -17834,6 +17920,7 @@ mod tests {
                 sdp_type: "offer".to_owned(),
                 sdp: offer,
             },
+            include_previews: false,
         });
         let create = handle_request(
             &Request::fake_http(
@@ -17911,6 +17998,7 @@ mod tests {
                         sdp_type: "offer".to_owned(),
                         sdp: offer,
                     },
+                    include_previews: false,
                 }),
             ),
             &router_tx,
@@ -18377,6 +18465,7 @@ mod tests {
                         sdp_type: "offer".to_owned(),
                         sdp: crate::webrtc::test_api_offer().to_sdp_string(),
                     },
+                    include_previews: false,
                 }),
             ),
             &router_tx,
@@ -21210,6 +21299,78 @@ mod tests {
 
         assert_eq!(error.code, proto::ErrorCode::InvalidRequest);
         assert_eq!(error.message, "camera video requires RTP delivery");
+    }
+
+    #[test]
+    fn create_session_returns_opt_in_previews_and_respects_privacy() {
+        let state = media_test_state();
+        let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+        let camera_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        state.webrtc.live().publish(
+            crate::webrtc::Source {
+                camera_ip,
+                stream: StreamKind::Sub,
+            },
+            crate::storage::VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            bytes::Bytes::from_static(&[0, 0, 0, 2, 0x65, 0x88]),
+        );
+
+        let send_create = |include_previews: bool| -> CreateResponse {
+            let body = gzip_json(&CreateRequest {
+                offer: crate::api::SdpOffer {
+                    sdp_type: "offer".to_owned(),
+                    sdp: crate::webrtc::test_api_offer().to_sdp_string(),
+                },
+                include_previews,
+            });
+            let resp = handle_request(
+                &Request::fake_http(
+                    "POST",
+                    "/create",
+                    vec![
+                        ("Content-Type".to_owned(), "application/json".to_owned()),
+                        ("Content-Encoding".to_owned(), "gzip".to_owned()),
+                    ],
+                    body,
+                ),
+                &router_tx,
+                &state,
+            );
+            assert_eq!(resp.status_code, 201);
+            let compressed = response_data(resp);
+            let mut decoder = GzDecoder::new(compressed.as_slice());
+            serde_json::from_reader(&mut decoder).unwrap()
+        };
+
+        // 1. Default (include_previews: false) omits previews for backward compatibility.
+        let without = send_create(false);
+        assert!(without.previews.is_empty());
+
+        // 2. Opt-in (include_previews: true) includes the in-RAM sub-stream keyframe as Annex-B.
+        let with = send_create(true);
+        assert_eq!(with.previews.len(), 1);
+        assert_eq!(with.previews[0].source_id, "127.0.0.1");
+        assert_eq!(with.previews[0].codec, "h264");
+        let decoded = BASE64_STANDARD
+            .decode(&with.previews[0].data_base64)
+            .unwrap();
+        assert_eq!(decoded, vec![0, 0, 0, 1, 0x65, 0x88]);
+        assert!(with.previews[0].captured_at_ms.is_some());
+
+        // 3. Privacy mode strictly excludes the camera from bootstrap previews.
+        state
+            .privacy
+            .replace_profile_overrides([("127.0.0.1".into(), true)].into())
+            .unwrap();
+        let private = send_create(true);
+        assert!(
+            private.previews.is_empty(),
+            "privacy-masked camera must never be returned in POST /create previews"
+        );
+        state.webrtc.shutdown();
     }
 
     #[test]
