@@ -105,6 +105,7 @@ mod camera_permissions;
 mod camera_snapshot;
 mod cloud_notifications;
 mod configuration;
+mod event_maintenance;
 mod event_publication;
 mod event_search;
 mod event_search_proto;

@@ -1654,5 +1654,56 @@ fn admin_maintenance_tool_definitions() -> Vec<ToolDefinition> {
             single_string_arg_schema("job_id", 128),
             ToolAnnotations::write(false, true),
         ),
+        tool_def(
+            "preview_event_deletion",
+            "Prepare a bounded (max 1000 events), nonce- and revision-guarded plan for permanent event history deletion. Always excludes retention-pinned events and excludes active bookmarks unless include_bookmarked is true. Requires Administrator role, [mcp].allow_destructive_data_writes = true, data_camera_ids scope, and writable MCP.",
+            preview_event_deletion_schema(),
+            ToolAnnotations::write(false, false),
+        ),
+        tool_def(
+            "confirm_event_deletion",
+            "Permanently delete events snapshotted in a prepared plan after verifying confirmation_nonce, confirmation_text, expected_revision, camera scope, and unchanged event targets. Cleans catalog indexes, reconciles analytics rollups, and unlinks unreferenced thumbnails. Requires Administrator role, [mcp].allow_destructive_data_writes = true, data_camera_ids scope, and writable MCP.",
+            json!({
+                "type": "object",
+                "required": ["plan_id", "confirmation_nonce", "confirmation_text", "expected_revision"],
+                "properties": {
+                    "plan_id": { "type": "string", "minLength": 32, "maxLength": 32 },
+                    "confirmation_nonce": { "type": "string", "minLength": 64, "maxLength": 64 },
+                    "confirmation_text": { "type": "string", "minLength": 1, "maxLength": 256 },
+                    "expected_revision": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(true, false),
+        ),
     ]
+}
+
+fn preview_event_deletion_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "camera_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "camera_ids": { "type": "array", "maxItems": 127, "items": { "type": "string" } },
+            "event_types": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+            "origins": {
+                "type": "array",
+                "maxItems": 4,
+                "items": { "type": "string", "enum": ["camera", "keeppeek"] }
+            },
+            "start_ms": { "type": "integer" },
+            "end_ms": { "type": "integer" },
+            "event_ids": { "type": "array", "maxItems": 500, "items": { "type": "string" } },
+            "include_bookmarked": {
+                "type": "boolean",
+                "description": "Defaults to false so active shared event bookmarks are excluded from deletion."
+            },
+            "purge_workflow_metadata": {
+                "type": "boolean",
+                "description": "Defaults to true to remove review rows (and bookmark rows when include_bookmarked is true) alongside deleted events."
+            },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+        },
+        "additionalProperties": false
+    })
 }

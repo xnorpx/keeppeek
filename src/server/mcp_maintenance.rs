@@ -1,11 +1,11 @@
-//! Bounded MCP handlers for retention pins and plan-then-confirm recording deletion.
+//! Bounded MCP handlers for retention pins, recording deletion, and permanent event history deletion.
 //!
 //! Enforces `[mcp].allow_data_management` for retention pin mutations,
-//! `[mcp].allow_destructive_data_writes` for recording deletion previews/confirmations/cancellations,
+//! `[mcp].allow_destructive_data_writes` for recording and event deletion previews/confirmations,
 //! `data_camera_ids` scoping, `--read-only` blocking, and full audit logging.
 
 use super::{
-    ControlCommandError, camera_access, event_search_catalog,
+    ControlCommandError, camera_access, event_maintenance, event_search_catalog,
     mcp::{McpContext, ToolError},
     recording_maintenance, retention_bookmarks,
 };
@@ -16,6 +16,10 @@ use crate::{
         retention_bookmark_result,
     },
     mcp::protocol::ToolCallResult,
+    storage::{
+        catalog::event_deletion::{EventDeletionConfirmRequest, EventDeletionFilter},
+        metadata::EventSource,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -92,6 +96,44 @@ struct MaintenanceJobIdArgs {
 struct ListMaintenanceJobsArgs {
     #[serde(default)]
     after_job_id: Option<String>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewEventDeletionArgs {
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    camera_ids: Vec<String>,
+    #[serde(default)]
+    event_types: Vec<String>,
+    #[serde(default)]
+    origins: Vec<String>,
+    #[serde(default)]
+    start_ms: Option<i64>,
+    #[serde(default)]
+    end_ms: Option<i64>,
+    #[serde(default)]
+    event_ids: Vec<String>,
+    #[serde(default)]
+    include_bookmarked: bool,
+    #[serde(default = "default_true")]
+    purge_workflow_metadata: bool,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmEventDeletionArgs {
+    plan_id: String,
+    confirmation_nonce: String,
+    confirmation_text: String,
+    expected_revision: u64,
 }
 
 /// Lists, creates, or deletes retention pins protecting recording windows from automatic cleanup.
@@ -414,6 +456,113 @@ pub(super) fn tool_cancel_maintenance_job(
         .map_err(ToolError::from_control)?;
     ctx.audit("mcp_cancel_maintenance_job", Some(job_id), "success");
     Ok(ToolCallResult::json(deletion_job_json(job)))
+}
+
+/// Prepares a bounded, nonce-protected plan for permanent event history deletion.
+pub(super) fn tool_preview_event_deletion(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    let parsed: PreviewEventDeletionArgs =
+        parse_args(&args, "preview_event_deletion").map_err(ToolError::from_control)?;
+    let mut camera_ids = parsed.camera_ids;
+    if let Some(id) = parsed
+        .camera_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        camera_ids.push(id.to_owned());
+    }
+    ctx.require_destructive_data_writes(&camera_ids)?;
+    let has_explicit_selector = !camera_ids.is_empty()
+        || !parsed.event_types.is_empty()
+        || !parsed.origins.is_empty()
+        || parsed.start_ms.is_some()
+        || parsed.end_ms.is_some()
+        || !parsed.event_ids.is_empty();
+    if !has_explicit_selector {
+        return Err(ToolError::invalid_params(
+            "specify at least one filter (camera_ids, event_types, origins, start_ms, end_ms, or event_ids)",
+        ));
+    }
+    let data_scope = ctx.state.mcp.config().data_camera_ids;
+    // When data_camera_ids restricts destructive scope, auto-narrow unfiltered previews to that scope.
+    if camera_ids.is_empty() && !data_scope.is_empty() {
+        camera_ids = data_scope;
+    }
+    let origins = parse_event_origins(&parsed.origins).map_err(ToolError::from_control)?;
+    let filter = EventDeletionFilter {
+        camera_ids,
+        event_types: parsed.event_types,
+        origins,
+        start_ms: parsed.start_ms,
+        end_ms: parsed.end_ms,
+        event_ids: parsed.event_ids,
+        include_bookmarked: parsed.include_bookmarked,
+        purge_workflow_metadata: parsed.purge_workflow_metadata,
+        limit: parsed.limit,
+    };
+    let preview = event_maintenance::preview_for_mcp(ctx.state, &ctx.identity.principal, filter)
+        .map_err(ToolError::from_control)?;
+    ctx.audit(
+        "mcp_preview_event_deletion",
+        preview.plan_id.as_deref(),
+        "success",
+    );
+    let encoded = serde_json::to_value(&preview).map_err(|error| {
+        ToolError::internal(format!("failed to encode event deletion preview: {error}"))
+    })?;
+    Ok(ToolCallResult::json(encoded))
+}
+
+/// Permanently deletes events captured in a prepared plan after nonce, phrase, and revision checks.
+pub(super) fn tool_confirm_event_deletion(
+    ctx: &McpContext<'_>,
+    args: Value,
+) -> Result<ToolCallResult, ToolError> {
+    let parsed: ConfirmEventDeletionArgs =
+        parse_args(&args, "confirm_event_deletion").map_err(ToolError::from_control)?;
+    ctx.require_destructive_data_writes(&[])?;
+    let data_scope = ctx.state.mcp.config().data_camera_ids;
+    let allowed_camera_ids = (!data_scope.is_empty()).then_some(data_scope);
+    let request = EventDeletionConfirmRequest {
+        actor_id: ctx.identity.principal.id(),
+        plan_id: parsed.plan_id.trim().to_owned(),
+        confirmation_nonce: parsed.confirmation_nonce.trim().to_owned(),
+        confirmation_text: parsed.confirmation_text,
+        expected_revision: parsed.expected_revision,
+        allowed_camera_ids,
+    };
+    let outcome = event_maintenance::confirm_for_mcp(
+        ctx.state,
+        &ctx.identity.principal,
+        ctx.identity.classification.reason,
+        request,
+    )
+    .map_err(ToolError::from_control)?;
+    ctx.audit(
+        "mcp_confirm_event_deletion",
+        Some(&outcome.plan_id),
+        "success",
+    );
+    let encoded = serde_json::to_value(&outcome).map_err(|error| {
+        ToolError::internal(format!("failed to encode event deletion result: {error}"))
+    })?;
+    Ok(ToolCallResult::json(encoded))
+}
+
+fn parse_event_origins(raw: &[String]) -> Result<Vec<EventSource>, ControlCommandError> {
+    if raw.len() > 4 {
+        return Err(invalid("origins cannot exceed 4 entries"));
+    }
+    raw.iter()
+        .map(|entry| match entry.trim() {
+            "camera" => Ok(EventSource::Camera),
+            "keeppeek" => Ok(EventSource::KeepPeek),
+            _ => Err(invalid("origins must contain camera or keeppeek")),
+        })
+        .collect()
 }
 
 fn effective_data_scope(
@@ -1165,5 +1314,518 @@ mod tests {
         };
         assert_eq!(final_status["status"], "deleted", "{final_status}");
         assert!(!rec_path.exists());
+    }
+
+    fn insert_test_event(
+        catalog: &RecordingCatalog,
+        id: &str,
+        camera_id: &str,
+        kind: &str,
+        source: EventSource,
+        start_time_ms: i64,
+        thumbnail_filename: Option<&str>,
+    ) {
+        catalog
+            .handle()
+            .insert_event(crate::storage::metadata::TimelineEvent {
+                id: id.to_owned(),
+                revision: 1,
+                camera_id: camera_id.to_owned(),
+                stream: Some("main".to_owned()),
+                source,
+                kind: kind.to_owned(),
+                start_time_ms,
+                end_time_ms: Some(start_time_ms + 1_000),
+                confidence: Some(0.9),
+                bbox: None,
+                bbox_attachment_id: None,
+                zone: None,
+                text: None,
+                payload: None,
+                attachments: Vec::new(),
+                canonical_attachment_id: None,
+                icon_key: kind.to_owned(),
+                rejected_icon_key: None,
+                thumbnail_filename: thumbnail_filename.map(ToOwned::to_owned),
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn event_deletion_enforces_destructive_gate_scope_and_two_step_guards() {
+        let data_only = build_fixture(true, false);
+        let admin = local_admin_identity();
+        let data_only_ctx = make_ctx(&data_only, &admin, false);
+        // allow_data_management alone MUST NOT allow permanent event deletion.
+        assert_eq!(
+            tool_preview_event_deletion(&data_only_ctx, json!({ "event_types": ["motion"] }))
+                .unwrap_err()
+                .code,
+            ERROR_FORBIDDEN
+        );
+
+        let fixture = build_fixture(true, true);
+        let mut cfg = fixture.state.mcp.config();
+        cfg.data_camera_ids = vec![fixture.front_id.clone()];
+        fixture.state.mcp.apply_live_config(cfg);
+        let catalog = fixture.catalog.as_ref().unwrap();
+        let now_ms = i64::try_from(unix_time_ms()).unwrap();
+        insert_test_event(
+            catalog,
+            "ev-front-1",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 60_000,
+            None,
+        );
+        insert_test_event(
+            catalog,
+            "ev-office-1",
+            &fixture.office_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 50_000,
+            None,
+        );
+
+        let admin_ctx = make_ctx(&fixture, &admin, false);
+        let readonly_ctx = make_ctx(&fixture, &admin, true);
+        let viewer = scoped_user_identity(&fixture.state, vec![fixture.front_id.clone()]);
+        let viewer_ctx = make_ctx(&fixture, &viewer, false);
+
+        assert_eq!(
+            tool_preview_event_deletion(&readonly_ctx, json!({ "event_types": ["motion"] }))
+                .unwrap_err()
+                .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_preview_event_deletion(&viewer_ctx, json!({ "event_types": ["motion"] }))
+                .unwrap_err()
+                .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_preview_event_deletion(
+                &admin_ctx,
+                json!({ "camera_ids": [fixture.office_id], "event_types": ["motion"] })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        assert_eq!(
+            tool_preview_event_deletion(&admin_ctx, json!({}))
+                .unwrap_err()
+                .code,
+            ERROR_INVALID_PARAMS
+        );
+
+        // Omitted camera_ids auto-narrows to data_camera_ids (front only, never office).
+        let preview = tool_json(
+            tool_preview_event_deletion(&admin_ctx, json!({ "event_types": ["motion"] })).unwrap(),
+        );
+        assert_eq!(preview["matched_count"], 1);
+        assert_eq!(preview["camera_ids"], json!([fixture.front_id]));
+        let plan_id = preview["plan_id"].as_str().unwrap().to_owned();
+        let nonce = preview["confirmation_nonce"].as_str().unwrap().to_owned();
+        let text = preview["confirmation_text"].as_str().unwrap().to_owned();
+        let revision = preview["revision"].as_u64().unwrap();
+        assert_eq!(text, "DELETE 1 EVENTS");
+
+        // Wrong nonce -> NotFound; wrong phrase -> InvalidParams; wrong revision -> Conflict.
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": "0".repeat(64),
+                    "confirmation_text": text,
+                    "expected_revision": revision,
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_NOT_FOUND
+        );
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": nonce,
+                    "confirmation_text": "DELETE 999 EVENTS",
+                    "expected_revision": revision,
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_INVALID_PARAMS
+        );
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": nonce,
+                    "confirmation_text": text,
+                    "expected_revision": revision + 1,
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_CONFLICT
+        );
+
+        // Narrowing data_camera_ids after preview blocks confirmation with Forbidden.
+        let mut narrowed = fixture.state.mcp.config();
+        narrowed.data_camera_ids = vec![fixture.office_id.clone()];
+        fixture.state.mcp.apply_live_config(narrowed);
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": nonce,
+                    "confirmation_text": text,
+                    "expected_revision": revision,
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_FORBIDDEN
+        );
+        let mut restored = fixture.state.mcp.config();
+        restored.data_camera_ids = vec![fixture.front_id.clone()];
+        fixture.state.mcp.apply_live_config(restored);
+
+        // Unrelated live insert on another camera does NOT invalidate the prepared plan.
+        insert_test_event(
+            catalog,
+            "ev-office-live",
+            &fixture.office_id,
+            "person",
+            EventSource::KeepPeek,
+            now_ms - 5_000,
+            None,
+        );
+        let confirmed = tool_json(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": nonce,
+                    "confirmation_text": text,
+                    "expected_revision": revision,
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(confirmed["deleted_count"], 1);
+        // Replaying the completed plan fails with Conflict.
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": plan_id,
+                    "confirmation_nonce": nonce,
+                    "confirmation_text": text,
+                    "expected_revision": revision,
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_CONFLICT
+        );
+
+        // Bookmarking a previewed event before confirm invalidates the plan with Conflict.
+        insert_test_event(
+            catalog,
+            "ev-front-2",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 4_000,
+            None,
+        );
+        let preview2 = tool_json(
+            tool_preview_event_deletion(&admin_ctx, json!({ "event_ids": ["ev-front-2"] }))
+                .unwrap(),
+        );
+        let _ = super::super::mcp_events::tool_manage_event_bookmarks(
+            &admin_ctx,
+            json!({
+                "action": "set",
+                "camera_id": fixture.front_id,
+                "event_id": "ev-front-2",
+                "expected_revision": 0,
+                "note": "save me",
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": preview2["plan_id"],
+                    "confirmation_nonce": preview2["confirmation_nonce"],
+                    "confirmation_text": preview2["confirmation_text"],
+                    "expected_revision": preview2["revision"],
+                })
+            )
+            .unwrap_err()
+            .code,
+            ERROR_CONFLICT
+        );
+    }
+
+    #[test]
+    fn event_deletion_purges_motion_preserves_pins_bookmarks_analytics_and_unlinks_thumbnails() {
+        let mut fixture = build_fixture(true, true);
+        let thumb_root = fixture.dir.join("thumbnails");
+        std::fs::create_dir_all(&thumb_root).unwrap();
+        fixture.state.storage_config.event_thumbnail_path = thumb_root.clone();
+        let orphan_thumb = thumb_root.join("motion-1.jpg");
+        let shared_thumb = thumb_root.join("shared.jpg");
+        let outside_sentinel = fixture.dir.join("do-not-delete.jpg");
+        std::fs::write(&orphan_thumb, b"orphan-jpeg").unwrap();
+        std::fs::write(&shared_thumb, b"shared-jpeg").unwrap();
+        std::fs::write(&outside_sentinel, b"outside-jpeg").unwrap();
+
+        let catalog = fixture.catalog.as_ref().unwrap();
+        let now_ms = i64::try_from(unix_time_ms()).unwrap();
+        insert_test_event(
+            catalog,
+            "m-1",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 90_000,
+            Some("motion-1.jpg"),
+        );
+        insert_test_event(
+            catalog,
+            "m-2",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 80_000,
+            Some("shared.jpg"),
+        );
+        insert_test_event(
+            catalog,
+            "m-3",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 70_000,
+            Some("../do-not-delete.jpg"),
+        );
+        insert_test_event(
+            catalog,
+            "m-pinned",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 60_000,
+            None,
+        );
+        insert_test_event(
+            catalog,
+            "m-bookmarked",
+            &fixture.front_id,
+            "motion",
+            EventSource::Camera,
+            now_ms - 50_000,
+            None,
+        );
+        insert_test_event(
+            catalog,
+            "p-keep",
+            &fixture.front_id,
+            "person",
+            EventSource::KeepPeek,
+            now_ms - 40_000,
+            Some("shared.jpg"),
+        );
+
+        let admin = local_admin_identity();
+        let admin_ctx = make_ctx(&fixture, &admin, false);
+        // Pin m-pinned and bookmark m-bookmarked.
+        tool_manage_retention_pins(
+            &admin_ctx,
+            json!({
+                "action": "create",
+                "camera_id": fixture.front_id,
+                "start_ms": now_ms - 65_000,
+                "end_ms": now_ms - 55_000,
+                "event_id": "m-pinned",
+                "label": "incident",
+            }),
+        )
+        .unwrap();
+        super::super::mcp_events::tool_manage_event_bookmarks(
+            &admin_ctx,
+            json!({
+                "action": "set",
+                "camera_id": fixture.front_id,
+                "event_id": "m-bookmarked",
+                "expected_revision": 0,
+                "note": "keep note",
+            }),
+        )
+        .unwrap();
+
+        // Wave 1 with limit=2 over 3 eligible motion events (m-pinned and m-bookmarked excluded).
+        let wave1 = tool_json(
+            tool_preview_event_deletion(
+                &admin_ctx,
+                json!({
+                    "camera_ids": [fixture.front_id],
+                    "event_types": ["motion"],
+                    "origins": ["camera"],
+                    "limit": 2,
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(wave1["matched_count"], 2);
+        assert_eq!(wave1["total_matching_count"], 3);
+        assert_eq!(wave1["has_more"], true);
+        assert_eq!(wave1["skipped_pinned_count"], 1);
+        assert_eq!(wave1["skipped_bookmarked_count"], 1);
+
+        let res1 = tool_json(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": wave1["plan_id"],
+                    "confirmation_nonce": wave1["confirmation_nonce"],
+                    "confirmation_text": wave1["confirmation_text"],
+                    "expected_revision": wave1["revision"],
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(res1["deleted_count"], 2);
+        assert_eq!(res1["unlinked_thumbnails"], 1);
+        assert!(!orphan_thumb.exists());
+        assert!(shared_thumb.exists());
+
+        // Wave 2 drains m-3; traversal filename "../do-not-delete.jpg" MUST NOT touch outside file.
+        let wave2 = tool_json(
+            tool_preview_event_deletion(
+                &admin_ctx,
+                json!({
+                    "camera_ids": [fixture.front_id],
+                    "event_types": ["motion"],
+                    "origins": ["camera"],
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(wave2["matched_count"], 1);
+        assert_eq!(wave2["has_more"], false);
+        let res2 = tool_json(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": wave2["plan_id"],
+                    "confirmation_nonce": wave2["confirmation_nonce"],
+                    "confirmation_text": wave2["confirmation_text"],
+                    "expected_revision": wave2["revision"],
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(res2["deleted_count"], 1);
+        assert_eq!(res2["unlinked_thumbnails"], 0);
+        assert!(outside_sentinel.exists());
+
+        // Verify surviving events: m-pinned, m-bookmarked, p-keep = 3 events.
+        assert!(catalog.handle().event_by_id("m-1").unwrap().is_none());
+        assert!(catalog.handle().event_by_id("m-2").unwrap().is_none());
+        assert!(catalog.handle().event_by_id("m-3").unwrap().is_none());
+        assert!(catalog.handle().event_by_id("m-pinned").unwrap().is_some());
+        assert!(
+            catalog
+                .handle()
+                .event_by_id("m-bookmarked")
+                .unwrap()
+                .is_some()
+        );
+        assert!(catalog.handle().event_by_id("p-keep").unwrap().is_some());
+        assert!(catalog.handle().reconcile_retention_events(256).unwrap());
+        let search_after = super::super::mcp_events::search_events(
+            &fixture.state,
+            &fixture.router_tx,
+            &admin.principal,
+            &json!({ "camera_id": fixture.front_id, "event_types": ["motion"], "limit": 20 }),
+        )
+        .unwrap();
+        assert_eq!(search_after["count"], 2);
+
+        // Verify analytics rollups remain Ready (NOT Degraded) with exact count = 3.
+        let summary = tool_json(
+            super::super::mcp_events::tool_get_activity_summary(
+                &admin_ctx,
+                json!({
+                    "start_ms": now_ms - 3_600_000,
+                    "end_ms": now_ms + 60_000,
+                    "granularity": "hour",
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(summary["totals"]["event_count"], 3);
+        let analytics_status = catalog
+            .handle()
+            .analytics_status("UTC", crate::storage::analytics::WeekStart::Monday)
+            .unwrap();
+        assert_eq!(
+            analytics_status.state,
+            crate::storage::analytics::RollupState::Ready
+        );
+
+        // include_bookmarked: true removes m-bookmarked while still protecting m-pinned.
+        let wave3 = tool_json(
+            tool_preview_event_deletion(
+                &admin_ctx,
+                json!({
+                    "camera_ids": [fixture.front_id],
+                    "event_types": ["motion"],
+                    "include_bookmarked": true,
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(wave3["matched_count"], 1);
+        assert_eq!(wave3["skipped_pinned_count"], 1);
+        assert_eq!(wave3["skipped_bookmarked_count"], 0);
+        let res3 = tool_json(
+            tool_confirm_event_deletion(
+                &admin_ctx,
+                json!({
+                    "plan_id": wave3["plan_id"],
+                    "confirmation_nonce": wave3["confirmation_nonce"],
+                    "confirmation_text": wave3["confirmation_text"],
+                    "expected_revision": wave3["revision"],
+                }),
+            )
+            .unwrap(),
+        );
+        assert_eq!(res3["deleted_count"], 1);
+        assert!(
+            catalog
+                .handle()
+                .event_by_id("m-bookmarked")
+                .unwrap()
+                .is_none()
+        );
+        assert!(catalog.handle().event_by_id("m-pinned").unwrap().is_some());
+
+        let audit = fixture.state.access_manager.list_audit(64);
+        assert!(audit.iter().any(|entry| entry.action == "event_delete"));
     }
 }

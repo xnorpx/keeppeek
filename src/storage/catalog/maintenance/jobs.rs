@@ -200,6 +200,10 @@ impl Epoch {
         }
     }
 
+    pub(in crate::storage::catalog) fn id(&self) -> &str {
+        &self.id
+    }
+
     fn now(&self) -> anyhow::Result<Moment> {
         Ok(Moment {
             epoch: self.id.clone(),
