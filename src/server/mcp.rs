@@ -8242,6 +8242,12 @@ display_name = "Front Door"
                 "expected_configuration_revision": rev1,
                 "storage": {
                     "long_term_max_gb": 120,
+                    // Keep headroom thresholds small so CI runners with limited free space pass.
+                    "minimum_free_gb": 1,
+                    "maximum_used_percent": 99,
+                    "warning_free_gb": 2,
+                    "critical_free_gb": 1,
+                    "cleanup_hysteresis_gb": 1,
                     "retention": {
                         "default": {
                             "continuous_days": 7.0,
