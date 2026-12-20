@@ -368,6 +368,7 @@ impl Correction<'_> {
                 .values()
                 .any(|source| source.source.archive.is_some()),
             content_type: encoded.content_type.unwrap_or_else(|| "video/mp4".into()),
+            active_recording_stream_id: self.request.recording_stream_id.to_owned(),
             fragment_time_ms: covered_start,
             delivered_through_ms: covered_end,
             messages: encoded.messages,
@@ -415,6 +416,7 @@ impl Encoded {
                 request.generation,
                 self.initialization_id,
                 &content_type,
+                request.media_target,
                 &period.initialization,
             )?;
             self.last_period = Some(key);

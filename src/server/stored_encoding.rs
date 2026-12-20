@@ -161,6 +161,7 @@ pub(super) fn encode(
         content_type: encoder
             .content_type
             .unwrap_or_else(|| "video/mp4".to_owned()),
+        active_recording_stream_id: String::new(),
         fragment_time_ms: time_ms,
         delivered_through_ms: delivered,
         messages: encoder.messages,
@@ -248,6 +249,7 @@ impl Encoder<'_> {
                 self.generation,
                 self.identifiers.initialization_id,
                 &single.content_type,
+                self.target,
                 &single.initialization,
             )?;
             self.period = Some(StoredMediaPeriodKey {
@@ -288,6 +290,7 @@ impl Encoder<'_> {
                 self.generation,
                 self.identifiers.initialization_id,
                 &period.content_type,
+                self.target,
                 &period.initialization,
             )?;
             self.period = Some(key);

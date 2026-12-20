@@ -307,7 +307,12 @@ impl Registry {
                                 Ok(proto::DataChannelKind::UnreliableData) => {
                                     Some(DataChannelTarget::Unreliable)
                                 }
-                                Ok(proto::DataChannelKind::Unspecified) | Err(_) => None,
+                                Ok(
+                                    proto::DataChannelKind::Unspecified
+                                    | proto::DataChannelKind::StoredMedia
+                                    | proto::DataChannelKind::StoredMediaScrub,
+                                )
+                                | Err(_) => None,
                             },
                         )
                 });

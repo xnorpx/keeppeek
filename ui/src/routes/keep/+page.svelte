@@ -145,6 +145,14 @@
 	let recordedPlayer = $state<HTMLElement | null>(null);
 	let decodedVideoWidth = $state(0);
 	let decodedVideoHeight = $state(0);
+	let decodedQualityBadge = $derived.by(() => {
+		const maxEdge = Math.max(decodedVideoWidth, decodedVideoHeight);
+		if (maxEdge <= 0) return null;
+		if (maxEdge >= 3800) return '4K';
+		if (maxEdge >= 2500) return '2K';
+		if (maxEdge >= 1280) return 'HD';
+		return 'SD';
+	});
 	let playbackVolume = $state(1);
 	let storedPlayback = $state.raw<StoredMediaPlayback | null>(null);
 	let playbackUrl: string | null = $state(null);
@@ -232,6 +240,7 @@
 	let eventSearchAvailable = $state(false);
 	let eventWorkflowAvailable = $state(false);
 	let bookmarksAvailable = $state(false);
+	let autoStreamSupported = $state(false);
 	let stillPreviewUrl = $state<string | null>(null);
 	let stillPreviewBitmap = $state.raw<ImageBitmap | null>(null);
 	let scrubPreviewCanvas = $state<HTMLCanvasElement | null>(null);
@@ -558,6 +567,7 @@
 			eventSearchAvailable = capabilityIds.includes('keeppeek.event-search');
 			eventWorkflowAvailable = capabilityIds.includes(EVENT_WORKFLOW_CAPABILITY);
 			bookmarksAvailable = capabilityIds.includes('keeppeek.bookmarks.v1');
+			autoStreamSupported = capabilityIds.includes('keeppeek.stored-media-auto-stream.v1');
 			if (capabilityIds.length === 0) {
 				if (capabilitiesSeen) reconnectPending = true;
 				return;
@@ -1177,10 +1187,19 @@
 		if (rejected) {
 			return `${streamLabel(rejected.stream)} uses ${rejected.encoding}, which this browser cannot decode. Playing ${streamLabel(selection.selectedStream)} instead.`;
 		}
-		if (requestedStream && requestedStream !== selection.selectedStream) {
-			return `${streamLabel(requestedStream)} has no indexed recording near this moment. Playing ${streamLabel(selection.selectedStream)} instead.`;
-		}
 		return null;
+	}
+
+	function requestedOpenStreamId(segmentStream: RecordedStreamId): RecordedStreamId | 'auto' {
+		if (
+			autoStreamSupported &&
+			!fallbackAttempted &&
+			rejectedStreams.length === 0 &&
+			(displayedQualityPreference === 'auto' || displayedQualityPreference === 'high')
+		) {
+			return 'auto';
+		}
+		return segmentStream;
 	}
 
 	function unsupportedRecordedPlaybackMessage(selection: RecordedStreamSelection): string {
@@ -1646,11 +1665,12 @@
 	): Promise<StoredMediaPlayback | null> {
 		rememberPlaybackTarget(segment, (timestampMs - segment.start_time_ms) / 1_000, scrubPlayIntent);
 		const current = storedPlayback;
+		const desiredStreamId = requestedOpenStreamId(segment.stream);
 		if (
 			current &&
 			selected?.date === segment.date &&
 			current.sourceId === cameraId &&
-			current.streamId === segment.stream
+			current.streamId === desiredStreamId
 		) {
 			if (scrubUsesFragmentFallback) await current.commitPlayback(false, 1);
 			else await current.enterScrub();
@@ -1673,7 +1693,7 @@
 		try {
 			playback = await controlClient.openStoredMedia({
 				sourceId: cameraId,
-				streamId: segment.stream,
+				streamId: requestedOpenStreamId(segment.stream),
 				timestampMs,
 				endTimeMs: dayEndMs,
 				playing: false,
@@ -2080,7 +2100,7 @@
 				selectedPlaybackVariant = fallbackStream;
 				stream = fallbackStream;
 				playerError = null;
-				playbackNotice = `${safePlaybackFailure(message, failedSegment.stream)} Playing ${streamLabel(fallbackStream)} instead.`;
+				playbackNotice = null;
 				playbackFailureHandling = false;
 				await selectSegment(target.segment, target.offsetSeconds, play);
 				updateUrl();
@@ -2338,16 +2358,20 @@
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
 			if (!selection.rejectedStreams.some((candidate) => candidate.stream === next)) {
-				playbackNotice = `${streamLabel(next)} has no indexed recording on this date. Playing ${streamLabel(selection.selectedStream)} instead.`;
+				playbackNotice = null;
 			}
 			return;
 		}
-		if (playbackNotice?.includes('has no indexed recording on this date.')) {
-			playbackNotice = null;
-		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
 		savePlaybackPreferences(window.localStorage, playbackPreferences);
-		if (selection.selectedStream === stream && selected !== null) return;
+		const desiredStreamId = requestedOpenStreamId(selection.selectedStream);
+		if (
+			selection.selectedStream === stream &&
+			selected !== null &&
+			storedPlayback?.streamId === desiredStreamId
+		) {
+			return;
+		}
 		const targetTimestampMs = playheadMs;
 		stream = selection.selectedStream;
 		const candidates = allSegments
@@ -2570,15 +2594,17 @@
 			segment.start_time_ms +
 			Math.max(0, Math.min(offsetSeconds, Math.max(0, segment.duration_ms / 1_000 - 0.001))) *
 				1_000;
+		const desiredStreamId = requestedOpenStreamId(segment.stream);
 		const sameSegment =
 			selected?.url === segment.url &&
 			storedPlayback !== null &&
-			storedPlayback.sourceId === cameraId;
+			storedPlayback.sourceId === cameraId &&
+			storedPlayback.streamId === desiredStreamId;
 		const reusablePlayback =
 			storedPlayback !== null &&
 			selected?.date === segment.date &&
 			storedPlayback.sourceId === cameraId &&
-			storedPlayback.streamId === segment.stream;
+			storedPlayback.streamId === desiredStreamId;
 		if (selected?.url !== segment.url) {
 			exportRangeStartMs = null;
 			exportRangeEndMs = null;
@@ -2610,7 +2636,7 @@
 				let previous = previousPlayback;
 				if (previous) {
 					previous.setPlaying(false);
-					if (previous.sourceId === cameraId && previous.streamId !== segment.stream) {
+					if (previous.sourceId === cameraId && previous.streamId !== desiredStreamId) {
 						await closeStoredPlayback();
 						if (version !== playbackVersion) return;
 						previous = null;
@@ -2722,7 +2748,7 @@
 		try {
 			playback = await controlClient.openStoredMedia({
 				sourceId: cameraId,
-				streamId: segment.stream,
+				streamId: requestedOpenStreamId(segment.stream),
 				timestampMs: requestedTimestampMs,
 				endTimeMs: dayEndMs,
 				playing: play,
@@ -2879,6 +2905,8 @@
 		keyFrameUnsubscribe?.();
 		keyFrameUnsubscribe = null;
 		storedPlayback = null;
+		decodedVideoWidth = 0;
+		decodedVideoHeight = 0;
 		pendingSeekSeconds = null;
 		recordedAudio = undefined;
 		audioPreviewOpen = false;
@@ -4167,9 +4195,16 @@
 									<span
 										data-camera-name
 										class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+										>{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}</span
 									>
-										{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
-									</span>
+									{#if decodedQualityBadge}
+										<span
+											data-recording-quality
+											class="pointer-events-none absolute bottom-3 left-3 z-20 rounded-sm bg-black/72 px-2 py-1 font-mono text-[10px] leading-tight font-medium tracking-wide text-white/90 shadow-sm backdrop-blur-sm"
+										>
+											{decodedQualityBadge}
+										</span>
+									{/if}
 									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
 										<div
 											data-keep-startup-overlay
