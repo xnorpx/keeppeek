@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![CI][ci-badge]][ci-url] [![Website][website-badge]][website-url] [![Docs][docs-badge]][docs-url] [![Discord][discord-badge]][discord-url]
+[![Videos][videos-badge]][videos-url] [![Docs][docs-badge]][docs-url] [![Website][website-badge]][website-url] [![Discord][discord-badge]][discord-url]
 
 </div>
 
@@ -69,11 +69,11 @@ retain their original upstream licenses. See the
 [licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full
 details.
 
-[ci-badge]: https://img.shields.io/github/actions/workflow/status/xnorpx/keeppeek/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI
-[ci-url]: https://github.com/xnorpx/keeppeek/actions/workflows/ci.yml
-[website-badge]: https://img.shields.io/badge/Website-keeppeek.app-B45309?style=flat-square
-[website-url]: https://keeppeek.app
+[videos-badge]: https://img.shields.io/badge/Videos-%E2%96%B6_Demos-C2410C?style=flat-square
+[videos-url]: https://xnorpx.github.io/keeppeek/demo-videos.html
 [docs-badge]: https://img.shields.io/badge/Docs-KeepPeek_Book-0F766E?style=flat-square&logo=mdbook&logoColor=white
 [docs-url]: https://xnorpx.github.io/keeppeek/
+[website-badge]: https://img.shields.io/badge/Website-keeppeek.app-B45309?style=flat-square
+[website-url]: https://keeppeek.app
 [discord-badge]: https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white
 [discord-url]: https://discord.gg/sNxh3qJweK
