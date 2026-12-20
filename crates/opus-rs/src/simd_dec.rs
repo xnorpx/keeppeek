@@ -2383,14 +2383,17 @@ mod tests {
 
     fn simd_backend_uses_fma() -> bool {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if crate::arch::cpu_avx2().is_some() {
-            return true;
+        {
+            crate::arch::cpu_avx2().is_some()
         }
         #[cfg(target_arch = "aarch64")]
-        if crate::arch::cpu_neon().is_some() {
-            return true;
+        {
+            crate::arch::cpu_neon().is_some()
         }
-        false
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            false
+        }
     }
 
     #[expect(

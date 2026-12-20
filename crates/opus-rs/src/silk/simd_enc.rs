@@ -1478,7 +1478,7 @@ mod tests {
             }
 
             let mut va = a.clone();
-            let mut vb = a.clone();
+            let mut vb = a;
             silk_scale_vector_simd(&mut va, 0.625);
             for v in &mut vb {
                 *v *= 0.625;
@@ -1648,7 +1648,7 @@ mod tests {
             );
 
             let mut m_got = x16.clone();
-            let mut m_want = x16.clone();
+            let mut m_want = x16;
             let mut s_got = vec![0i16; n];
             let mut s_want = vec![0i16; n];
             silk_stereo_lr_to_ms_basic(&mut m_got, &y16, &mut s_got);
