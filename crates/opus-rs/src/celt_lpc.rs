@@ -1,7 +1,11 @@
 use crate::fixedvec::FixedVec;
-use crate::pitch::{pitch_xcorr, xcorr_kernel};
+use crate::pitch::pitch_xcorr;
 
 /// libopus `_celt_lpc` (celt_lpc.c, float build).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn lpc(lpc: &mut [f32], ac: &[f32], p: usize) {
     // The coefficients start at zero, so those after an early stop stay
     // zero; a NaN ac[0] fails the test and leaves them all zero.
@@ -15,7 +19,7 @@ pub fn lpc(lpc: &mut [f32], ac: &[f32], p: usize) {
     for i in 0..p {
         let mut rr = 0.0f32;
         for j in 0..i {
-            rr = lpc[j].mul_add(ac[i - j], rr);
+            rr += lpc[j] * ac[i - j];
         }
         rr += ac[i + 1];
         let r = -rr / error;
@@ -24,11 +28,11 @@ pub fn lpc(lpc: &mut [f32], ac: &[f32], p: usize) {
         for j in 0..i.div_ceil(2) {
             let tmp1 = lpc[j];
             let tmp2 = lpc[i - 1 - j];
-            lpc[j] = r.mul_add(tmp2, tmp1);
-            lpc[i - 1 - j] = r.mul_add(tmp1, tmp2);
+            lpc[j] = tmp1 + r * tmp2;
+            lpc[i - 1 - j] = tmp2 + r * tmp1;
         }
 
-        error = (r * r).mul_add(-error, error);
+        error -= r * r * error;
 
         if error <= 0.001 * ac[0] {
             break;
@@ -36,6 +40,10 @@ pub fn lpc(lpc: &mut [f32], ac: &[f32], p: usize) {
     }
 }
 
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn autocorr(
     x: &[f32],
     ac: &mut [f32],
@@ -70,7 +78,7 @@ pub fn autocorr(
     for k in 0..=lag {
         let mut d = 0.0f32;
         for i in (k + fast_n)..n {
-            d = xx[i].mul_add(xx[i - k], d);
+            d += xx[i] * xx[i - k];
         }
         ac[k] += d;
     }
@@ -84,6 +92,10 @@ const MAX_FIR_ORDER: usize = 24;
 /// `x[ord..ord + n]`. The outputs in whole groups of four are
 /// `xcorr_kernel` at `arch` (libopus's SSE kernel at the x86 levels), the
 /// rest sums in order.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn celt_fir(x: &[f32], num: &[f32], y: &mut [f32], n: usize, ord: usize, arch: crate::Arch) {
     assert!(ord <= MAX_FIR_ORDER);
     let mut rnum = [0.0f32; MAX_FIR_ORDER];
@@ -92,18 +104,11 @@ pub fn celt_fir(x: &[f32], num: &[f32], y: &mut [f32], n: usize, ord: usize, arc
     }
     let rnum = &rnum[..ord];
     let groups = n & !3;
-    for i in (0..groups).step_by(4) {
-        let sum: [f32; 4] = x[ord + i..ord + i + 4].try_into().unwrap();
-        let out = match arch {
-            crate::Arch::Scalar => xcorr_kernel::<4, false>(rnum, &x[i..], sum),
-            _ => xcorr_kernel::<4, true>(rnum, &x[i..], sum),
-        };
-        y[i..i + 4].copy_from_slice(&out);
-    }
+    crate::simd_enc::celt_fir_groups(x, rnum, &mut y[..groups], arch != crate::Arch::Scalar);
     for i in groups..n {
         let mut sum = x[ord + i];
         for (j, &r) in rnum.iter().enumerate() {
-            sum = f32::mul_add(r, x[i + j], sum);
+            sum += r * x[i + j];
         }
         y[i] = sum;
     }

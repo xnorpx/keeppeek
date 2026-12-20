@@ -1,5 +1,5 @@
-//! Bitstream reader and VLC decoder primitives.
+//! Bitstream reader primitives.
 
 pub mod bit;
 
-pub use bit::{BitReaderLtr, FiniteBitStream, ReadBitsLtr, vlc};
+pub use bit::BitReaderLtr;

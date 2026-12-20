@@ -1,8 +1,7 @@
-//! Pure-Rust, zero-dependency AAC-LC (ISO/IEC 14496-3) audio decoder.
+//! Pure-Rust, SIMD-accelerated AAC-LC (ISO/IEC 14496-3) audio decoder.
 //!
-//! Forked from Project Symphonia (`symphonia-codec-aac`, `MPL-2.0`) and trimmed
-//! to a self-contained, `#![forbid(unsafe_code)]` frame decoder with no external
-//! crate dependencies.
+//! Forked from Project Symphonia (`symphonia-codec-aac`, `MPL-2.0`) and optimized
+//! as a self-contained, `#![forbid(unsafe_code)]` frame decoder using `fearless_simd`.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +23,7 @@ mod dsp;
 pub mod errors;
 mod io;
 pub mod mpeg_audio;
+mod simd;
 
 pub use aac::AacLcDecoder;
 pub use audio::AudioBuffer;

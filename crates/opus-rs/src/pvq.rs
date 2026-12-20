@@ -354,6 +354,10 @@ pub fn decode_pulses(y: &mut [i32], n: u32, k: u32, rc: &mut RangeCoder) {
 }
 
 #[allow(non_snake_case)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn op_pvq_refine(
     Xn: &[f32],
     iy: &mut [i32],
@@ -390,7 +394,7 @@ fn op_pvq_refine(
 
     let mut rounding: [f32; 32] = [0.0; 32];
     for i in 0..N {
-        rounding[i] = (iy[i] as f32).mul_add(-256.0, K8 * Xn[i]);
+        rounding[i] = K8 * Xn[i] - 256.0 * (iy[i] as f32);
     }
 
     while remaining > 0 {
@@ -415,13 +419,17 @@ fn op_pvq_refine(
         }
 
         iy[best_i] += dir;
-        rounding[best_i] = (dir as f32).mul_add(-256.0, rounding[best_i]);
+        rounding[best_i] -= 256.0 * (dir as f32);
         remaining -= 1;
     }
 
     false
 }
 
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn pvq_search_qext(
     x: &[f32],
     y: &mut [i32],
@@ -481,7 +489,7 @@ pub fn pvq_search_qext(
     let mut yy = 0.0f32;
     for &val in &up_y[..n] {
         let f = val as f32;
-        yy = f.mul_add(f, yy);
+        yy += f * f;
     }
 
     for i in 0..n {
@@ -496,6 +504,10 @@ pub fn pvq_search_qext(
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 fn pvq_search_n2(x: &[f32], y: &mut [i32], k: i32) {
     debug_assert!(x.len() >= 2 && y.len() >= 2);
 
@@ -510,7 +522,7 @@ fn pvq_search_n2(x: &[f32], y: &mut [i32], k: i32) {
     }
 
     let rcp_sum = 1.0 / sum;
-    let y0 = (k as f32 * abs_x0).mul_add(rcp_sum, 0.5).floor() as i32;
+    let y0 = (k as f32 * abs_x0 * rcp_sum + 0.5).floor() as i32;
     let y0 = y0.clamp(0, k);
     let y1 = k - y0;
 
@@ -636,6 +648,10 @@ fn scan_position(best: &mut (f32, f32, usize), j: usize, a: f32, y: f32, xy: f32
 /// `best_position` needs (`abs_x_padded[..n]` and `y2_padded[..n]` hold
 /// the values, the rest stays as it is).
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus op_pvq_search_c non-fused IEEE-754 mul+add"
+)]
 fn op_pvq_search(
     x: &[f32],
     iy: &mut [i32],
@@ -679,8 +695,8 @@ fn op_pvq_search(
             // floor() of the non-negative product, as a truncating cast.
             *i = (rcp * a) as i32;
             *y = *i as f32;
-            yy = f32::mul_add(*y, *y, yy);
-            xy = f32::mul_add(a, *y, xy);
+            yy += *y * *y;
+            xy += a * *y;
             *y *= 2.0;
             pulses_left -= *i;
         }
@@ -690,8 +706,8 @@ fn op_pvq_search(
     // we fill the first bin with pulses.
     if pulses_left > n as i32 + 3 {
         let tmp = pulses_left as f32;
-        yy = tmp.mul_add(tmp, yy);
-        yy = tmp.mul_add(y2[0], yy);
+        yy += tmp * tmp;
+        yy += tmp * y2[0];
         iy[0] += pulses_left;
         pulses_left = 0;
     }
@@ -716,6 +732,10 @@ fn op_pvq_search(
 }
 
 #[inline]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus exp_rotation1 non-fused IEEE-754 mul+add"
+)]
 fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
     let ms = -s;
     if stride == 1 && len >= 2 {
@@ -725,15 +745,15 @@ fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
         let mut x1 = x[0];
         for i in 0..len - 1 {
             let x2 = x[i + 1];
-            x[i] = ms.mul_add(x2, c * x1);
-            x1 = s.mul_add(x1, c * x2);
+            x[i] = c * x1 + ms * x2;
+            x1 = c * x2 + s * x1;
         }
         x[len - 1] = x1;
         let mut x2 = x[len - 2];
         for i in (0..len - 2).rev() {
             let x1 = x[i];
-            x[i + 1] = s.mul_add(x1, c * x2);
-            x2 = ms.mul_add(x2, c * x1);
+            x[i + 1] = c * x2 + s * x1;
+            x2 = c * x1 + ms * x2;
         }
         x[0] = x2;
         return;
@@ -741,20 +761,24 @@ fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
     for i in 0..(len - stride) {
         let x1 = x[i];
         let x2 = x[i + stride];
-        x[i + stride] = s.mul_add(x1, c * x2);
-        x[i] = ms.mul_add(x2, c * x1);
+        x[i + stride] = c * x2 + s * x1;
+        x[i] = c * x1 + ms * x2;
     }
     if len >= 2 * stride {
         for i in (0..(len - 2 * stride)).rev() {
             let x1 = x[i];
             let x2 = x[i + stride];
-            x[i + stride] = s.mul_add(x1, c * x2);
-            x[i] = ms.mul_add(x2, c * x1);
+            x[i + stride] = c * x2 + s * x1;
+            x[i] = c * x1 + ms * x2;
         }
     }
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus exp_rotation non-fused IEEE-754 mul+add"
+)]
 pub fn exp_rotation(x: &mut [f32], length: usize, dir: i32, stride: usize, k: i32, spread: i32) {
     const SPREAD_FACTOR: [i32; 3] = [15, 10, 5];
     // stride == 0 would divide by zero in the block-size computation below
@@ -763,7 +787,7 @@ pub fn exp_rotation(x: &mut [f32], length: usize, dir: i32, stride: usize, k: i3
         return;
     }
     let factor = SPREAD_FACTOR[spread as usize - 1];
-    let gain = (length as f32) / (factor as f32).mul_add(k as f32, length as f32);
+    let gain = (length as f32) / (length as f32 + (factor as f32) * (k as f32));
     let theta = 0.5 * gain * gain;
     // libopus's float celt_cos_norm, cos((pi/2) x) in double precision; s is
     // the cosine of 1 - theta.
@@ -820,13 +844,15 @@ pub fn renormalise_vector(x: &mut [f32], n: usize, gain: f32, arch: crate::Arch)
     // EPSILON after the sum of squares (vq.c:704).
     let e = 1e-15 + crate::pitch::inner_prod(x, x, n, arch);
     let g = gain * (1.0 / e.sqrt());
-    for v in x.iter_mut() {
-        *v *= g;
-    }
+    crate::simd_enc::scale_in_place_f32(x, g);
 }
 
 /// `x[..n]` = the pulses `y` scaled to length `gain`.
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus normalise_residual non-fused IEEE-754 mul+add"
+)]
 fn alg_quant_resynth(y: &[i32], x: &mut [f32], n: usize, gain: f32) {
     let (y, x) = (&y[..n], &mut x[..n]);
     // Below 2^24 every partial sum of the integer squares is exact in f32,
@@ -835,20 +861,18 @@ fn alg_quant_resynth(y: &[i32], x: &mut [f32], n: usize, gain: f32) {
     let ryy = if isum < 1 << 24 {
         isum as f32
     } else {
-        y.iter()
-            .fold(0.0f32, |s, &v| (v as f32).mul_add(v as f32, s))
+        y.iter().fold(0.0f32, |s, &v| s + (v as f32) * (v as f32))
     };
     // normalise_residual (vq.c:150-166): the reciprocal square root
     // times the gain.
     let g = (1.0 / ryy.sqrt()) * gain;
-    for (xv, &v) in x.iter_mut().zip(y) {
-        *xv = v as f32 * g;
-    }
+    crate::simd_enc::i32_to_f32_scaled(x, y, g);
 }
 
 fn ec_enc_refine(rc: &mut RangeCoder, refine: i32, up: i32, extra_bits: i32) {
     let half_up = up / 2;
-    let large = refine.abs() > half_up;
+    // Upstream `b9aae1c`: refine == half_up + 1 aliases large=0 cheaply.
+    let large = refine.abs() > half_up && refine != half_up + 1;
 
     rc.encode_bit_logp(large, 1);
 

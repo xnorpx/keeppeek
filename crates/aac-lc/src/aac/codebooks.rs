@@ -5,8 +5,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::io::{ReadBitsLtr, vlc::*};
-
 #[rustfmt::skip]
 const SPECTRUM_CODEBOOK1_LENS: [u8; 81] = [
     11,  9, 11, 10,  7, 10, 11,  9, 11, 10,  7, 10,  7,  5,  7,  9,
@@ -511,203 +509,442 @@ static SPECTRUM_TABLES: [VlcTable; 11] = [
     },
 ];
 
-/// Make a codebook that returns the index of the read code.
-trait MakeBasicCodebook {
-    type ValueType;
-    fn new(codebook: Codebook<Entry16x16>) -> Self;
+const ROOT_BITS: u32 = 10;
+const ROOT_LEN: usize = 1 << ROOT_BITS;
+const JUMP_FLAG: u32 = 0x8000_0000;
+
+/// Single-lookup flat packed `u16` Huffman table for codebooks with `max_code_len <= 12`.
+pub struct DirectVlc<const BITS: u32, const LEN: usize> {
+    table: Box<[u16; LEN]>,
 }
 
-/// Make a codebook that returns a value.
-trait MakeValueCodebook {
-    type ValueType;
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self;
-}
+impl<const BITS: u32, const LEN: usize> DirectVlc<BITS, LEN> {
+    fn build(codes: &[u32], lens: &[u8], entries: &[u16]) -> Self {
+        assert_eq!(1usize << BITS, LEN, "DirectVlc LEN must equal 1 << BITS");
+        assert_eq!(codes.len(), lens.len(), "code/len count mismatch");
+        assert_eq!(codes.len(), entries.len(), "code/entry count mismatch");
 
-/// Codebook for spectral quads.
-#[derive(Default)]
-pub struct QuadsCodebook {
-    codebook: Codebook<Entry16x16>,
-}
+        let mut table = Box::new([0u16; LEN]);
+        for ((&code, &len), &entry) in codes.iter().zip(lens.iter()).zip(entries.iter()) {
+            let len_u32 = u32::from(len);
+            assert!(
+                len_u32 > 0 && len_u32 <= BITS,
+                "code length {len} exceeds DirectVlc width {BITS}"
+            );
+            assert_ne!(entry, 0, "DirectVlc entry must be non-zero");
+            let pad = BITS - len_u32;
+            let base = (code << pad) as usize;
+            let count = 1usize << pad;
+            table[base..base + count].fill(entry);
+        }
+        assert!(table.iter().all(|&e| e != 0), "incomplete DirectVlc table");
+        Self { table }
+    }
 
-impl QuadsCodebook {
     #[inline(always)]
-    pub fn read_quant<B: ReadBitsLtr>(&self, bs: &mut B) -> std::io::Result<(u8, u8, u8, u8)> {
-        bs.read_codebook(&self.codebook)
-            .map(|(cw, _)| AAC_QUADS[cw as usize])
+    pub fn lookup(&self, bits: u64) -> u16 {
+        self.table[(bits >> (64 - BITS)) as usize]
     }
 }
 
-impl MakeBasicCodebook for QuadsCodebook {
-    type ValueType = (u8, u8, u8, u8);
+/// Two-level flat packed `u32` Huffman table (10-bit root + exact-width subtables).
+pub struct FastVlc {
+    root: Box<[u32; ROOT_LEN]>,
+    sub: Box<[u32]>,
+    max_code_len: u32,
+}
 
-    fn new(codebook: Codebook<Entry16x16>) -> Self {
-        Self { codebook }
+impl FastVlc {
+    fn build(codes: &[u32], lens: &[u8], payloads: &[u32]) -> Self {
+        assert_eq!(codes.len(), lens.len(), "code/len count mismatch");
+        assert_eq!(codes.len(), payloads.len(), "code/payload count mismatch");
+
+        let mut max_code_len = 0u32;
+        let mut prefix_max_len = [0u8; ROOT_LEN];
+        for (&code, &len) in codes.iter().zip(lens.iter()) {
+            assert!(len > 0 && len <= 19, "invalid huffman code length {len}");
+            max_code_len = max_code_len.max(u32::from(len));
+            if u32::from(len) > ROOT_BITS {
+                let prefix = (code >> (u32::from(len) - ROOT_BITS)) as usize;
+                prefix_max_len[prefix] = prefix_max_len[prefix].max(len);
+            }
+        }
+
+        let mut root = Box::new([0u32; ROOT_LEN]);
+        let mut sub = Vec::new();
+        for (prefix, &max_len) in prefix_max_len.iter().enumerate() {
+            if u32::from(max_len) > ROOT_BITS {
+                let sub_bits = u32::from(max_len) - ROOT_BITS;
+                let sub_off = sub.len();
+                assert!(sub_off < (1 << 23), "subtable offset overflow");
+                sub.resize(sub_off + (1usize << sub_bits), 0);
+                root[prefix] = JUMP_FLAG | ((sub_off as u32) << 8) | sub_bits;
+            }
+        }
+
+        for ((&code, &len), &payload) in codes.iter().zip(lens.iter()).zip(payloads.iter()) {
+            assert!(payload < (1 << 23), "payload exceeds 23 bits");
+            let entry = (payload << 8) | u32::from(len);
+            let len_u32 = u32::from(len);
+            if len_u32 <= ROOT_BITS {
+                let pad = ROOT_BITS - len_u32;
+                let base = (code << pad) as usize;
+                let count = 1usize << pad;
+                root[base..base + count].fill(entry);
+            } else {
+                let rem_bits = len_u32 - ROOT_BITS;
+                let prefix = (code >> rem_bits) as usize;
+                let jump = root[prefix];
+                let sub_bits = jump & 0xFF;
+                let sub_off = ((jump & 0x7FFF_FF00) >> 8) as usize;
+                let sub_code = code & ((1u32 << rem_bits) - 1);
+                let pad = sub_bits - rem_bits;
+                let base = sub_off + ((sub_code << pad) as usize);
+                let count = 1usize << pad;
+                sub[base..base + count].fill(entry);
+            }
+        }
+
+        assert!(
+            root.iter().all(|&e| e != 0),
+            "incomplete root huffman table"
+        );
+        assert!(sub.iter().all(|&e| e != 0), "incomplete sub huffman table");
+
+        Self {
+            root,
+            sub: sub.into_boxed_slice(),
+            max_code_len,
+        }
     }
-}
 
-/// Codebook for spectral pairs.
-#[derive(Default)]
-pub struct PairsCodebook {
-    codebook: Codebook<Entry16x16>,
-    values: Box<[(f32, f32)]>,
-}
-
-impl PairsCodebook {
     #[inline(always)]
-    pub fn read_dequant<B: ReadBitsLtr>(&self, bs: &mut B) -> std::io::Result<(f32, f32)> {
-        bs.read_codebook(&self.codebook)
-            .map(|(cw, _)| self.values[cw as usize])
+    pub const fn max_code_len(&self) -> u32 {
+        self.max_code_len
     }
-}
 
-impl MakeValueCodebook for PairsCodebook {
-    type ValueType = (f32, f32);
-
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self {
-        Self { codebook, values }
-    }
-}
-
-/// Codebook for spectral pairs with an escape code.
-pub struct EscapeCodebook {
-    codebook: Codebook<Entry16x16>,
-    values: Box<[(u16, u16)]>,
-}
-
-impl EscapeCodebook {
+    /// Looks up `(payload, code_len)` from left-aligned cached `bits`.
     #[inline(always)]
-    pub fn read_quant<B: ReadBitsLtr>(&self, bs: &mut B) -> std::io::Result<(u16, u16)> {
-        bs.read_codebook(&self.codebook)
-            .map(|(cw, _)| self.values[cw as usize])
+    pub fn lookup(&self, bits: u64) -> (u32, u32) {
+        let mut entry = self.root[(bits >> (64 - ROOT_BITS)) as usize];
+        if (entry as i32) < 0 {
+            let sub_bits = entry & 0xFF;
+            let sub_off = ((entry & 0x7FFF_FF00) >> 8) as usize;
+            let sub_idx = (bits << ROOT_BITS).wrapping_shr(64u32.wrapping_sub(sub_bits)) as usize;
+            entry = self.sub[sub_off.wrapping_add(sub_idx)];
+        }
+        (entry >> 8, entry & 0xFF)
     }
 }
 
-impl MakeValueCodebook for EscapeCodebook {
-    type ValueType = (u16, u16);
+fn build_direct_quad_signed<const BITS: u32, const LEN: usize>(
+    table: &VlcTable,
+) -> DirectVlc<BITS, LEN> {
+    let entries: Vec<u16> = table
+        .lens
+        .iter()
+        .enumerate()
+        .map(|(cw, &len)| {
+            let (a, b, c, d) = AAC_QUADS[cw];
+            let p = u16::from(a) | (u16::from(b) << 2) | (u16::from(c) << 4) | (u16::from(d) << 6);
+            (p << 4) | u16::from(len)
+        })
+        .collect();
+    DirectVlc::build(table.codes, table.lens, &entries)
+}
 
-    fn new(codebook: Codebook<Entry16x16>, values: Box<[Self::ValueType]>) -> Self {
-        Self { codebook, values }
+fn build_direct_quad_unsigned<const BITS: u32, const LEN: usize>(
+    table: &VlcTable,
+) -> DirectVlc<BITS, LEN> {
+    let entries: Vec<u16> = table
+        .lens
+        .iter()
+        .enumerate()
+        .map(|(cw, &len)| {
+            let (a, b, c, d) = AAC_QUADS[cw];
+            let p = u16::from(a) | (u16::from(b) << 2) | (u16::from(c) << 4) | (u16::from(d) << 6);
+            let n_signs =
+                u16::from(a != 0) + u16::from(b != 0) + u16::from(c != 0) + u16::from(d != 0);
+            let total = u16::from(len) + n_signs;
+            assert!(total <= 31, "unsigned quad total bits overflow");
+            (p << 8) | (n_signs << 5) | total
+        })
+        .collect();
+    DirectVlc::build(table.codes, table.lens, &entries)
+}
+
+fn build_fast_quad_unsigned(table: &VlcTable) -> FastVlc {
+    let payloads: Vec<u32> = (0..table.codes.len())
+        .map(|cw| {
+            let (a, b, c, d) = AAC_QUADS[cw];
+            let n_signs =
+                u32::from(a != 0) + u32::from(b != 0) + u32::from(c != 0) + u32::from(d != 0);
+            u32::from(a)
+                | (u32::from(b) << 2)
+                | (u32::from(c) << 4)
+                | (u32::from(d) << 6)
+                | (n_signs << 8)
+        })
+        .collect();
+    FastVlc::build(table.codes, table.lens, &payloads)
+}
+
+fn build_direct_pair_signed<const BITS: u32, const LEN: usize, const MOD: usize>(
+    table: &VlcTable,
+) -> DirectVlc<BITS, LEN> {
+    let entries: Vec<u16> = table
+        .lens
+        .iter()
+        .enumerate()
+        .map(|(cw, &len)| {
+            let a = (cw / MOD) as u16;
+            let b = (cw % MOD) as u16;
+            (b << 8) | (a << 4) | u16::from(len)
+        })
+        .collect();
+    DirectVlc::build(table.codes, table.lens, &entries)
+}
+
+fn build_direct_pair_unsigned<const BITS: u32, const LEN: usize, const MOD: usize>(
+    table: &VlcTable,
+) -> DirectVlc<BITS, LEN> {
+    let entries: Vec<u16> = table
+        .lens
+        .iter()
+        .enumerate()
+        .map(|(cw, &len)| {
+            let a = (cw / MOD) as u16;
+            let b = (cw % MOD) as u16;
+            let n_signs = u16::from(a != 0) + u16::from(b != 0);
+            let total = u16::from(len) + n_signs;
+            assert!(total <= 15, "unsigned pair total bits overflow");
+            (b << 12) | (a << 8) | (u16::from(len) << 4) | total
+        })
+        .collect();
+    DirectVlc::build(table.codes, table.lens, &entries)
+}
+
+fn build_fast_pair<const MOD: usize>(table: &VlcTable, unsigned: bool) -> FastVlc {
+    let payloads: Vec<u32> = (0..table.codes.len())
+        .map(|cw| {
+            let a = (cw / MOD) as u32;
+            let b = (cw % MOD) as u32;
+            let mut p = a | (b << 4);
+            if unsigned {
+                let n_signs = u32::from(a != 0) + u32::from(b != 0);
+                p |= n_signs << 8;
+            }
+            p
+        })
+        .collect();
+    FastVlc::build(table.codes, table.lens, &payloads)
+}
+
+fn build_direct_escape(table: &VlcTable) -> DirectVlc<12, 4096> {
+    let entries: Vec<u16> = table
+        .lens
+        .iter()
+        .enumerate()
+        .map(|(cw, &len)| {
+            let a = (cw / 17) as u16;
+            let b = (cw % 17) as u16;
+            let n_signs = u16::from(a != 0) + u16::from(b != 0);
+            let total = u16::from(len) + n_signs;
+            assert!(total <= 15, "escape pair total bits overflow");
+            (b << 11) | (a << 6) | (n_signs << 4) | total
+        })
+        .collect();
+    DirectVlc::build(table.codes, table.lens, &entries)
+}
+
+lazy_static! {
+    pub static ref CB1: DirectVlc<11, 2048> = build_direct_quad_signed(&SPECTRUM_TABLES[0]);
+    pub static ref CB2: DirectVlc<9, 512> = build_direct_quad_signed(&SPECTRUM_TABLES[1]);
+    pub static ref CB3: FastVlc = build_fast_quad_unsigned(&SPECTRUM_TABLES[2]);
+    pub static ref CB4: DirectVlc<12, 4096> = build_direct_quad_unsigned(&SPECTRUM_TABLES[3]);
+    pub static ref CB5: FastVlc = build_fast_pair::<9>(&SPECTRUM_TABLES[4], false);
+    pub static ref CB6: DirectVlc<11, 2048> =
+        build_direct_pair_signed::<11, 2048, 9>(&SPECTRUM_TABLES[5]);
+    pub static ref CB7: DirectVlc<12, 4096> =
+        build_direct_pair_unsigned::<12, 4096, 8>(&SPECTRUM_TABLES[6]);
+    pub static ref CB8: DirectVlc<10, 1024> =
+        build_direct_pair_unsigned::<10, 1024, 8>(&SPECTRUM_TABLES[7]);
+    pub static ref CB9: FastVlc = build_fast_pair::<13>(&SPECTRUM_TABLES[8], true);
+    pub static ref CB10: DirectVlc<12, 4096> =
+        build_direct_pair_unsigned::<12, 4096, 13>(&SPECTRUM_TABLES[9]);
+    pub static ref CB11: DirectVlc<12, 4096> = build_direct_escape(&SPECTRUM_TABLES[10]);
+    pub static ref SCALEFACTORS: FastVlc = {
+        let payloads: Vec<u32> = (0..SCF_CODEBOOK_CODES.len() as u32).collect();
+        FastVlc::build(&SCF_CODEBOOK_CODES, &SCF_CODEBOOK_LENS, &payloads)
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn padded_bits(code: u32, len: u8, fill_ones: bool) -> u64 {
+        let shift = 64 - u32::from(len);
+        let suffix = if fill_ones && shift > 0 {
+            (1u64 << shift) - 1
+        } else {
+            0
+        };
+        (u64::from(code) << shift) | suffix
     }
-}
 
-/// Given an AAC table containing a list of variable length codes and the length of each code,
-/// generate a codebook.
-fn make_raw_codebook(table: &VlcTable) -> Codebook<Entry16x16> {
-    assert_eq!(table.codes.len(), table.lens.len());
-
-    let len = table.codes.len() as u16;
-
-    // Generate the indicies for each code.
-    let indicies: Vec<u16> = (0..len).collect();
-
-    // Generate the codebook.
-    let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-    // Read in 8-bit blocks.
-    builder.bits_per_read(8);
-
-    builder
-        .make(table.codes, table.lens, &indicies)
-        .expect("valid static codebook data")
-}
-
-/// Generate a codebook, but also generate a list of values for each variable length code using
-/// the function `f`. The function `f` maps the index of a code to a value.
-fn make_value_codebook<C, F>(table: &VlcTable, f: F) -> C
-where
-    C: MakeValueCodebook,
-    F: Fn(usize) -> C::ValueType,
-{
-    let codebook = make_raw_codebook(table);
-
-    // Generate values for the codebook.
-    let values: Vec<C::ValueType> = (0..table.codes.len()).map(f).collect();
-
-    C::new(codebook, values.into_boxed_slice())
-}
-
-/// Generate a codebook without any stored values.
-fn make_basic_codebook<C>(table: &VlcTable) -> C
-where
-    C: MakeBasicCodebook,
-{
-    C::new(make_raw_codebook(table))
-}
-
-/// Inverse quantization.
-#[inline(always)]
-fn iquant(val: usize) -> f32 {
-    f32::powf(val as f32, 4.0 / 3.0)
-}
-
-fn signed_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
-    let modulo_2 = MOD >> 1;
-
-    let a = cw / MOD;
-    let b = cw % MOD;
-
-    let x = if modulo_2 > a {
-        -iquant(modulo_2 - a)
-    } else {
-        iquant(a - modulo_2)
-    };
-    let y = if modulo_2 > b {
-        -iquant(modulo_2 - b)
-    } else {
-        iquant(b - modulo_2)
-    };
-
-    (x, y)
-}
-
-fn unsigned_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
-    (iquant(cw / MOD), iquant(cw % MOD))
-}
-
-fn escape_pair<const MOD: usize>(cw: usize) -> (u16, u16) {
-    ((cw / MOD) as u16, (cw % MOD) as u16)
-}
-
-lazy_static! {
-    pub static ref QUADS: [QuadsCodebook; 4] = [
-        make_basic_codebook(&SPECTRUM_TABLES[0]),
-        make_basic_codebook(&SPECTRUM_TABLES[1]),
-        make_basic_codebook(&SPECTRUM_TABLES[2]),
-        make_basic_codebook(&SPECTRUM_TABLES[3]),
-    ];
-}
-
-lazy_static! {
-    pub static ref PAIRS: [PairsCodebook; 6] = [
-        make_value_codebook(&SPECTRUM_TABLES[4], signed_pair::<9>),
-        make_value_codebook(&SPECTRUM_TABLES[5], signed_pair::<9>),
-        make_value_codebook(&SPECTRUM_TABLES[6], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[7], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[8], unsigned_pair::<13>),
-        make_value_codebook(&SPECTRUM_TABLES[9], unsigned_pair::<13>),
-    ];
-}
-
-lazy_static! {
-    pub static ref ESC: EscapeCodebook =
-        make_value_codebook(&SPECTRUM_TABLES[10], escape_pair::<17>);
-}
-
-lazy_static! {
-    pub static ref SCALEFACTORS: Codebook<Entry8x16> = {
-        assert_eq!(SCF_CODEBOOK_CODES.len(), SCF_CODEBOOK_LENS.len());
-
-        let len = SCF_CODEBOOK_CODES.len() as u8;
-
-        // Generate the values for the codebook.
-        let values: Vec<u8> = (0..len).collect();
-
-        // Generate the codebook.
-        let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-        // Read in 8-bit blocks.
-        builder.bits_per_read(8);
-
-        builder.make(&SCF_CODEBOOK_CODES, &SCF_CODEBOOK_LENS, &values).expect("valid static codebook data")
-    };
+    #[test]
+    fn all_vlc_tables_roundtrip_every_codeword() {
+        for fill_ones in [false, true] {
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[0]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[0].lens.iter())
+                .enumerate()
+            {
+                let e = u32::from(CB1.lookup(padded_bits(code, len, fill_ones)));
+                assert_eq!(e & 0xF, u32::from(len));
+                let p = (e >> 4) as usize;
+                let (a, b, c, d) = AAC_QUADS[cw];
+                assert_eq!(
+                    (p & 3, (p >> 2) & 3, (p >> 4) & 3, (p >> 6) & 3),
+                    (a.into(), b.into(), c.into(), d.into())
+                );
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[1]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[1].lens.iter())
+                .enumerate()
+            {
+                let e = u32::from(CB2.lookup(padded_bits(code, len, fill_ones)));
+                assert_eq!(e & 0xF, u32::from(len));
+                let p = (e >> 4) as usize;
+                let (a, b, c, d) = AAC_QUADS[cw];
+                assert_eq!(
+                    (p & 3, (p >> 2) & 3, (p >> 4) & 3, (p >> 6) & 3),
+                    (a.into(), b.into(), c.into(), d.into())
+                );
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[2]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[2].lens.iter())
+                .enumerate()
+            {
+                let (payload, got_len) = CB3.lookup(padded_bits(code, len, fill_ones));
+                assert_eq!(got_len, u32::from(len));
+                let (a, b, c, d) = AAC_QUADS[cw];
+                let exp_signs =
+                    u32::from(a != 0) + u32::from(b != 0) + u32::from(c != 0) + u32::from(d != 0);
+                assert_eq!(payload >> 8, exp_signs);
+                let p = payload as usize;
+                assert_eq!(
+                    (p & 3, (p >> 2) & 3, (p >> 4) & 3, (p >> 6) & 3),
+                    (a.into(), b.into(), c.into(), d.into())
+                );
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[3]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[3].lens.iter())
+                .enumerate()
+            {
+                let e = u32::from(CB4.lookup(padded_bits(code, len, fill_ones)));
+                let (a, b, c, d) = AAC_QUADS[cw];
+                let exp_signs =
+                    u32::from(a != 0) + u32::from(b != 0) + u32::from(c != 0) + u32::from(d != 0);
+                assert_eq!(e & 0x1F, u32::from(len) + exp_signs);
+                assert_eq!((e >> 5) & 7, exp_signs);
+                let p = (e >> 8) as usize;
+                assert_eq!(
+                    (p & 3, (p >> 2) & 3, (p >> 4) & 3, (p >> 6) & 3),
+                    (a.into(), b.into(), c.into(), d.into())
+                );
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[4]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[4].lens.iter())
+                .enumerate()
+            {
+                let (payload, got_len) = CB5.lookup(padded_bits(code, len, fill_ones));
+                assert_eq!(got_len, u32::from(len));
+                assert_eq!(
+                    (payload & 15, (payload >> 4) & 15),
+                    ((cw / 9) as u32, (cw % 9) as u32)
+                );
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[5]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[5].lens.iter())
+                .enumerate()
+            {
+                let e = u32::from(CB6.lookup(padded_bits(code, len, fill_ones)));
+                assert_eq!(e & 0xF, u32::from(len));
+                assert_eq!(
+                    ((e >> 4) & 15, (e >> 8) & 15),
+                    ((cw / 9) as u32, (cw % 9) as u32)
+                );
+            }
+            for (cb_idx, modulus) in [(6usize, 8usize), (7, 8), (9, 13)] {
+                for (cw, (&code, &len)) in SPECTRUM_TABLES[cb_idx]
+                    .codes
+                    .iter()
+                    .zip(SPECTRUM_TABLES[cb_idx].lens.iter())
+                    .enumerate()
+                {
+                    let bits = padded_bits(code, len, fill_ones);
+                    let e = match cb_idx {
+                        6 => u32::from(CB7.lookup(bits)),
+                        7 => u32::from(CB8.lookup(bits)),
+                        9 => u32::from(CB10.lookup(bits)),
+                        _ => unreachable!(),
+                    };
+                    let a = (cw / modulus) as u32;
+                    let b = (cw % modulus) as u32;
+                    let exp_signs = u32::from(a != 0) + u32::from(b != 0);
+                    assert_eq!(e & 0xF, u32::from(len) + exp_signs);
+                    assert_eq!((e >> 4) & 0xF, u32::from(len));
+                    assert_eq!(((e >> 8) & 15, e >> 12), (a, b));
+                }
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[8]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[8].lens.iter())
+                .enumerate()
+            {
+                let (payload, got_len) = CB9.lookup(padded_bits(code, len, fill_ones));
+                assert_eq!(got_len, u32::from(len));
+                let a = (cw / 13) as u32;
+                let b = (cw % 13) as u32;
+                assert_eq!(payload >> 8, u32::from(a != 0) + u32::from(b != 0));
+                assert_eq!((payload & 15, (payload >> 4) & 15), (a, b));
+            }
+            for (cw, (&code, &len)) in SPECTRUM_TABLES[10]
+                .codes
+                .iter()
+                .zip(SPECTRUM_TABLES[10].lens.iter())
+                .enumerate()
+            {
+                let e = u32::from(CB11.lookup(padded_bits(code, len, fill_ones)));
+                let a = (cw / 17) as u32;
+                let b = (cw % 17) as u32;
+                let exp_signs = u32::from(a != 0) + u32::from(b != 0);
+                assert_eq!(e & 0xF, u32::from(len) + exp_signs);
+                assert_eq!((e >> 4) & 3, exp_signs);
+                assert_eq!(((e >> 6) & 31, e >> 11), (a, b));
+            }
+            for (cw, (&code, &len)) in SCF_CODEBOOK_CODES
+                .iter()
+                .zip(SCF_CODEBOOK_LENS.iter())
+                .enumerate()
+            {
+                let (val, got_len) = SCALEFACTORS.lookup(padded_bits(code, len, fill_ones));
+                assert_eq!((val, got_len), (cw as u32, u32::from(len)));
+            }
+        }
+    }
 }

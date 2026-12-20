@@ -245,19 +245,31 @@ fn silk_plc_conceal(
     // state must not produce a negative index (issue #27 deep-scan).
     let idx =
         (ltp_mem_length as i32 - lag - ps_dec.lpc_order - LTP_ORDER as i32 / 2).max(0) as usize;
-    // silk_LPC_analysis_filter(&sLTP[idx], &psDec->outBuf[idx], A_Q12, ltp_mem_length - idx, LPC_order)
-    silk_lpc_analysis_filter(
+    if !crate::silk::simd_dec::lpc_analysis_filter_simd(
         &mut s_ltp[idx..],
         &ps_dec.out_buf[idx..],
         &a_q12,
         ltp_mem_length - idx,
         ps_dec.lpc_order as usize,
-        0,
-    );
+    ) {
+        silk_lpc_analysis_filter(
+            &mut s_ltp[idx..],
+            &ps_dec.out_buf[idx..],
+            &a_q12,
+            ltp_mem_length - idx,
+            ps_dec.lpc_order as usize,
+            0,
+        );
+    }
     // Scale LTP state.
     let inv_gain_q30 = silk_inverse32_varq(ps_plc.prev_gain_q16[1], 46).min(i32::MAX >> 1);
-    for i in (idx + ps_dec.lpc_order as usize)..ltp_mem_length {
-        s_ltp_q14[i] = silk_smulwb(inv_gain_q30, s_ltp[i] as i32);
+    let scale_start = idx + ps_dec.lpc_order as usize;
+    if scale_start < ltp_mem_length {
+        crate::silk::simd_dec::scale_ltp_i16_simd(
+            &mut s_ltp_q14[scale_start..ltp_mem_length],
+            &s_ltp[scale_start..ltp_mem_length],
+            inv_gain_q30,
+        );
     }
 
     // LTP synthesis filtering.
@@ -299,28 +311,36 @@ fn silk_plc_conceal(
     s_ltp_q14[lpc_mem_start..lpc_mem_start + MAX_LPC_ORDER].copy_from_slice(&ps_dec.s_lpc_q14_buf);
 
     let order = ps_dec.lpc_order as usize;
-    for i in 0..frame_length {
-        let mut lpc_pred_q10 = silk_rshift(order as i32, 1);
-        for j in 0..order {
-            lpc_pred_q10 = silk_smlawb(
-                lpc_pred_q10,
-                s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i - j - 1],
-                a_q12[j] as i32,
-            );
-        }
-        // Add prediction to LPC excitation.
-        s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i] = silk_add_sat32(
-            s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i],
-            silk_lshift_sat32(lpc_pred_q10, 4),
-        );
-        // Scale with gain.
-        frame[i] = silk_sat16(silk_sat16(silk_rshift_round(
-            silk_smulww(
+    if !crate::silk::simd_dec::lpc_synth_inplace_simd(
+        &mut s_ltp_q14[lpc_mem_start..],
+        &a_q12,
+        order,
+        prev_gain_q10[1],
+        frame,
+        frame_length,
+        false,
+    ) {
+        for i in 0..frame_length {
+            let mut lpc_pred_q10 = silk_rshift(order as i32, 1);
+            for j in 0..order {
+                lpc_pred_q10 = silk_smlawb(
+                    lpc_pred_q10,
+                    s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i - j - 1],
+                    a_q12[j] as i32,
+                );
+            }
+            s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i] = silk_add_sat32(
                 s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i],
-                prev_gain_q10[1],
-            ),
-            8,
-        ))) as i16;
+                silk_lshift_sat32(lpc_pred_q10, 4),
+            );
+            frame[i] = silk_sat16(silk_sat16(silk_rshift_round(
+                silk_smulww(
+                    s_ltp_q14[lpc_mem_start + MAX_LPC_ORDER + i],
+                    prev_gain_q10[1],
+                ),
+                8,
+            ))) as i16;
+        }
     }
 
     let _ = lpcnet;

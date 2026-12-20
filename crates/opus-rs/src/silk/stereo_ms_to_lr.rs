@@ -79,9 +79,16 @@ pub fn silk_stereo_ms_to_lr(
         x2[n + 1] = silk_sat16(silk_rshift_round(sum, 8)) as i16;
     }
 
-    // Steady-state predictor for the remainder of the frame.
+    // Steady-state predictor and Mid/Side -> Left/Right conversion.
     pred0_q13 = pred_q13[0];
     pred1_q13 = pred_q13[1];
+    state.pred_prev_q13[0] = pred_q13[0];
+    state.pred_prev_q13[1] = pred_q13[1];
+    if crate::silk::simd_dec::stereo_steady_and_lr_simd(
+        x1, x2, pred0_q13, pred1_q13, interp_len, fl,
+    ) {
+        return;
+    }
     for n in interp_len..fl {
         let sum = silk_lshift(
             silk_add_lshift32(x1[n] as i32 + x1[n + 2] as i32, x1[n + 1] as i32, 1),
@@ -91,9 +98,6 @@ pub fn silk_stereo_ms_to_lr(
         let sum = silk_smlawb(sum, silk_lshift(x1[n + 1] as i32, 11), pred1_q13);
         x2[n + 1] = silk_sat16(silk_rshift_round(sum, 8)) as i16;
     }
-
-    state.pred_prev_q13[0] = pred_q13[0];
-    state.pred_prev_q13[1] = pred_q13[1];
 
     // Convert mid/side to left/right.
     for n in 0..fl {

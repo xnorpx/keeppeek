@@ -7,12 +7,19 @@ authors = [
 ]
 edition = "2024"
 license = "MPL-2.0"
-description = "Zero-dependency pure-Rust AAC-LC audio decoder forked from Symphonia for KeepPeek"
+description = "Pure-Rust SIMD-accelerated AAC-LC audio decoder forked from Symphonia for KeepPeek"
 repository = "https://github.com/pdeljanov/Symphonia"
 keywords = ["audio", "codec", "decoder", "aac"]
 categories = ["multimedia", "multimedia::audio"]
 
 [dependencies]
+fearless_simd = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+fearless_simd = { workspace = true, features = [
+  "std",
+  "force_support_fallback",
+] }
 
 [lints]
 workspace = true

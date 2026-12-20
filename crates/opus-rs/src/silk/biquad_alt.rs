@@ -16,21 +16,24 @@ pub fn silk_biquad_alt_stride1<T: Copy>(
     let a1_l_q28 = (-a_q28[1]) & 0x00003FFF;
     let a1_u_q28 = (-a_q28[1]) >> 14;
 
-    for k in 0..len {
-        let inval = sample(input[k]) as i32;
-        let out32_q14 = silk_smlawb(s[0], b_q28[0], inval) << 2;
+    let (mut s0, mut s1) = (s[0], s[1]);
+    let (b0, b1, b2) = (b_q28[0], b_q28[1], b_q28[2]);
+    for (&inp, out) in input[..len].iter().zip(&mut output[..len]) {
+        let inval = sample(inp) as i32;
+        let out32_q14 = silk_smlawb(s0, b0, inval) << 2;
 
-        s[0] = s[1] + silk_rshift_round(silk_smulwb(out32_q14, a0_l_q28), 14);
-        s[0] = silk_smlawb(s[0], out32_q14, a0_u_q28);
-        s[0] = silk_smlawb(s[0], b_q28[1], inval);
+        s0 = s1 + silk_rshift_round(silk_smulwb(out32_q14, a0_l_q28), 14);
+        s0 = silk_smlawb(s0, out32_q14, a0_u_q28);
+        s0 = silk_smlawb(s0, b1, inval);
 
-        s[1] = silk_rshift_round(silk_smulwb(out32_q14, a1_l_q28), 14);
-        s[1] = silk_smlawb(s[1], out32_q14, a1_u_q28);
-        s[1] = silk_smlawb(s[1], b_q28[2], inval);
+        s1 = silk_rshift_round(silk_smulwb(out32_q14, a1_l_q28), 14);
+        s1 = silk_smlawb(s1, out32_q14, a1_u_q28);
+        s1 = silk_smlawb(s1, b2, inval);
 
-        let out_val = silk_sat16(silk_rshift(out32_q14 + (1 << 14) - 1, 14)) as i16;
-        output[k] = out_val;
+        *out = silk_sat16(silk_rshift(out32_q14 + (1 << 14) - 1, 14)) as i16;
     }
+    s[0] = s0;
+    s[1] = s1;
 }
 
 /// `input` is read through `sample`, which yields the 16-bit input value.
@@ -47,28 +50,39 @@ pub fn silk_biquad_alt_stride2<T: Copy>(
     let a0_u_q28 = (-a_q28[0]) >> 14;
     let a1_l_q28 = (-a_q28[1]) & 0x00003FFF;
     let a1_u_q28 = (-a_q28[1]) >> 14;
+    let (mut s0, mut s1, mut s2, mut s3) = (s[0], s[1], s[2], s[3]);
+    let (b0, b1, b2) = (b_q28[0], b_q28[1], b_q28[2]);
 
-    for k in 0..len {
-        let in0 = sample(input[2 * k]) as i32;
-        let in1 = sample(input[2 * k + 1]) as i32;
-        let out32_q14_0 = silk_smlawb(s[0], b_q28[0], in0) << 2;
-        let out32_q14_1 = silk_smlawb(s[2], b_q28[0], in1) << 2;
+    for (inp, out) in input[..2 * len]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(output[..2 * len].as_chunks_mut::<2>().0)
+    {
+        let in0 = sample(inp[0]) as i32;
+        let in1 = sample(inp[1]) as i32;
+        let out32_q14_0 = silk_smlawb(s0, b0, in0) << 2;
+        let out32_q14_1 = silk_smlawb(s2, b0, in1) << 2;
 
-        s[0] = s[1] + silk_rshift_round(silk_smulwb(out32_q14_0, a0_l_q28), 14);
-        s[2] = s[3] + silk_rshift_round(silk_smulwb(out32_q14_1, a0_l_q28), 14);
-        s[0] = silk_smlawb(s[0], out32_q14_0, a0_u_q28);
-        s[2] = silk_smlawb(s[2], out32_q14_1, a0_u_q28);
-        s[0] = silk_smlawb(s[0], b_q28[1], in0);
-        s[2] = silk_smlawb(s[2], b_q28[1], in1);
+        s0 = s1 + silk_rshift_round(silk_smulwb(out32_q14_0, a0_l_q28), 14);
+        s2 = s3 + silk_rshift_round(silk_smulwb(out32_q14_1, a0_l_q28), 14);
+        s0 = silk_smlawb(s0, out32_q14_0, a0_u_q28);
+        s2 = silk_smlawb(s2, out32_q14_1, a0_u_q28);
+        s0 = silk_smlawb(s0, b1, in0);
+        s2 = silk_smlawb(s2, b1, in1);
 
-        s[1] = silk_rshift_round(silk_smulwb(out32_q14_0, a1_l_q28), 14);
-        s[3] = silk_rshift_round(silk_smulwb(out32_q14_1, a1_l_q28), 14);
-        s[1] = silk_smlawb(s[1], out32_q14_0, a1_u_q28);
-        s[3] = silk_smlawb(s[3], out32_q14_1, a1_u_q28);
-        s[1] = silk_smlawb(s[1], b_q28[2], in0);
-        s[3] = silk_smlawb(s[3], b_q28[2], in1);
+        s1 = silk_rshift_round(silk_smulwb(out32_q14_0, a1_l_q28), 14);
+        s3 = silk_rshift_round(silk_smulwb(out32_q14_1, a1_l_q28), 14);
+        s1 = silk_smlawb(s1, out32_q14_0, a1_u_q28);
+        s3 = silk_smlawb(s3, out32_q14_1, a1_u_q28);
+        s1 = silk_smlawb(s1, b2, in0);
+        s3 = silk_smlawb(s3, b2, in1);
 
-        output[2 * k] = silk_sat16(silk_rshift(out32_q14_0 + (1 << 14) - 1, 14)) as i16;
-        output[2 * k + 1] = silk_sat16(silk_rshift(out32_q14_1 + (1 << 14) - 1, 14)) as i16;
+        out[0] = silk_sat16(silk_rshift(out32_q14_0 + (1 << 14) - 1, 14)) as i16;
+        out[1] = silk_sat16(silk_rshift(out32_q14_1 + (1 << 14) - 1, 14)) as i16;
     }
+    s[0] = s0;
+    s[1] = s1;
+    s[2] = s2;
+    s[3] = s3;
 }

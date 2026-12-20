@@ -112,24 +112,24 @@ pub fn split_self_delimited<'a>(
                 }
             }
 
-            let mut sizes = Vec::with_capacity(m);
+            let mut sizes = [0usize; crate::OPUS_MAX_PACKET_FRAMES];
             if vbr {
-                for _ in 0..m - 1 {
+                for slot in sizes.iter_mut().take(m - 1) {
                     let (n, len_bytes) = parse_frame_size(&data[cursor..])?;
                     scratch.extend_from_slice(&data[cursor..cursor + len_bytes]); // kept: normal VBR has these
                     cursor += len_bytes;
-                    sizes.push(n);
+                    *slot = n;
                 }
                 let (n_last, len_bytes) = parse_frame_size(&data[cursor..])?;
                 cursor += len_bytes; // excised: Appendix B's extra length for the final frame
-                sizes.push(n_last);
+                sizes[m - 1] = n_last;
             } else {
                 let (n, len_bytes) = parse_frame_size(&data[cursor..])?;
                 cursor += len_bytes; // excised: normal CBR code 3 has no length field at all
-                sizes.extend(std::iter::repeat_n(n, m));
+                sizes[..m].fill(n);
             }
 
-            for n in sizes {
+            for &n in &sizes[..m] {
                 cursor = push_frame(data, cursor, n, scratch)?;
             }
             if data.len() < cursor + padding_bytes {
@@ -531,7 +531,7 @@ impl<'a> MultistreamDecoderView<'a> {
         self.layout.decoded_channels()
     }
 
-    fn decode_int<T: IntSample>(
+    fn decode_int<T: IntSample + Default>(
         &mut self,
         packet: &[u8],
         frame_size: usize,
@@ -539,13 +539,50 @@ impl<'a> MultistreamDecoderView<'a> {
         decode_fec: bool,
         soft_clip: bool,
     ) -> Result<usize, &'static str> {
-        let mut buf = vec![0.0f32; out.len()];
-        let n = self.decode_native(packet, frame_size, &mut buf, decode_fec, soft_clip)?;
-        let len = n * self.layout.channels();
-        for (o, &x) in out.iter_mut().zip(&buf[..len]) {
-            *o = T::from_float(x);
-        }
-        Ok(n)
+        let out_channels = self.layout.channels();
+        let mapping = *self.layout;
+        let has_silent = mapping.mapping().contains(&SILENT_CHANNEL);
+        const STACK_T: usize = 960 * 2;
+        let mut int_stack = [T::default(); STACK_T];
+        let mut int_heap = Vec::new();
+        self.decode_each_stream(
+            packet,
+            frame_size,
+            out.len(),
+            decode_fec,
+            soft_clip,
+            |decoded_offset, ch, n, stream_pcm| {
+                if decoded_offset == 0 && has_silent {
+                    for (out_c, &src) in mapping.mapping().iter().enumerate() {
+                        if src == SILENT_CHANNEL {
+                            for f in 0..n {
+                                out[f * out_channels + out_c] = T::default();
+                            }
+                        }
+                    }
+                }
+                let count = n * ch;
+                let conv: &mut [T] = if count <= STACK_T {
+                    &mut int_stack[..count]
+                } else {
+                    int_heap.resize(count, T::default());
+                    &mut int_heap[..count]
+                };
+                T::convert_slice(stream_pcm, conv);
+                for (out_c, &src) in mapping.mapping().iter().enumerate() {
+                    if src == SILENT_CHANNEL {
+                        continue;
+                    }
+                    let src_idx = src as usize;
+                    if src_idx >= decoded_offset && src_idx < decoded_offset + ch {
+                        let c = src_idx - decoded_offset;
+                        for f in 0..n {
+                            out[f * out_channels + out_c] = conv[f * ch + c];
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /// libopus `opus_multistream_decode_native`, soft clipping each stream
@@ -559,32 +596,52 @@ impl<'a> MultistreamDecoderView<'a> {
         soft_clip: bool,
     ) -> Result<usize, &'static str> {
         let out_channels = self.layout.channels();
-        let (frames_decoded, decoded) =
-            self.decode_checked(packet, frame_size, out.len(), decode_fec, soft_clip)?;
-        let decoded_channels = self.layout.decoded_channels();
-        for f in 0..frames_decoded {
-            for (out_c, &src) in self.layout.mapping().iter().enumerate() {
-                out[f * out_channels + out_c] = if src == SILENT_CHANNEL {
-                    0.0
-                } else {
-                    decoded[f * decoded_channels + src as usize]
-                };
-            }
-        }
-        Ok(frames_decoded)
+        let mapping = *self.layout;
+        let has_silent = mapping.mapping().contains(&SILENT_CHANNEL);
+        self.decode_each_stream(
+            packet,
+            frame_size,
+            out.len(),
+            decode_fec,
+            soft_clip,
+            |decoded_offset, ch, n, stream_pcm| {
+                if decoded_offset == 0 && has_silent {
+                    for (out_c, &src) in mapping.mapping().iter().enumerate() {
+                        if src == SILENT_CHANNEL {
+                            for f in 0..n {
+                                out[f * out_channels + out_c] = 0.0;
+                            }
+                        }
+                    }
+                }
+                for (out_c, &src) in mapping.mapping().iter().enumerate() {
+                    if src == SILENT_CHANNEL {
+                        continue;
+                    }
+                    let src_idx = src as usize;
+                    if src_idx >= decoded_offset && src_idx < decoded_offset + ch {
+                        let c = src_idx - decoded_offset;
+                        for f in 0..n {
+                            out[f * out_channels + out_c] = stream_pcm[f * ch + c];
+                        }
+                    }
+                }
+            },
+        )
     }
 
-    /// `opus_multistream_decode_native` up to the channel output: its
-    /// checks for an output of `out_len` samples, then the streams decoded
-    /// (see [`Self::decode_streams`]).
-    pub(crate) fn decode_checked(
+    /// Validates the multistream packet and decodes each elementary stream into
+    /// a small scratch buffer, invoking `on_stream(decoded_offset, ch, n, pcm)`
+    /// directly without allocating an intermediate multichannel buffer.
+    pub(crate) fn decode_each_stream(
         &mut self,
         packet: &[u8],
         frame_size: usize,
         out_len: usize,
         decode_fec: bool,
         soft_clip: bool,
-    ) -> Result<(usize, Vec<f32>), &'static str> {
+        mut on_stream: impl FnMut(usize, usize, usize, &[f32]),
+    ) -> Result<usize, &'static str> {
         if frame_size == 0 {
             return Err(crate::error::BAD_ARG);
         }
@@ -595,6 +652,7 @@ impl<'a> MultistreamDecoderView<'a> {
             return Err("output buffer too small for frame_size * channels");
         }
 
+        let mut packet_scratch = Vec::new();
         // libopus checks the whole packet before decoding any stream.
         if !packet.is_empty() {
             let nb_streams = self.decoders.len();
@@ -605,7 +663,7 @@ impl<'a> MultistreamDecoderView<'a> {
                 packet,
                 nb_streams,
                 self.decoders[0].sampling_rate,
-                &mut Vec::new(),
+                &mut packet_scratch,
             )
             .map_err(|_| crate::error::INVALID_PACKET)?;
             if samples > frame_size {
@@ -613,54 +671,30 @@ impl<'a> MultistreamDecoderView<'a> {
             }
         }
 
-        self.decode_streams(packet, frame_size, decode_fec, soft_clip)
-    }
-
-    /// The decoding of every stream of `opus_multistream_decode_native`
-    /// after its checks: the samples per channel and the decoded channels
-    /// (coupled streams' left and right, then mono streams) interleaved.
-    pub(crate) fn decode_streams(
-        &mut self,
-        packet: &[u8],
-        frame_size: usize,
-        decode_fec: bool,
-        soft_clip: bool,
-    ) -> Result<(usize, Vec<f32>), &'static str> {
-        let decoded_channels = self.layout.decoded_channels();
-        let mut decoded = vec![0.0f32; frame_size * decoded_channels];
+        const STACK_STREAM: usize = 960 * 2;
+        let mut stream_stack = [0.0f32; STACK_STREAM];
+        let mut stream_heap = Vec::new();
         let mut decoded_offset_channels = 0usize;
         let mut frames_decoded = 0usize;
-
         let mut rest = packet;
         let num_streams = self.decoders.len();
-        let (mut stream_scratch, mut packet_scratch) = (Vec::new(), Vec::new());
+
         for (i, decoder) in self.decoders.iter_mut().enumerate() {
             let ch = self.layout.stream_channels(i);
-            stream_scratch.clear();
-            stream_scratch.resize(frame_size * ch, 0.0);
+            let need = frame_size * ch;
+            let stream_buf: &mut [f32] = if need <= STACK_STREAM {
+                &mut stream_stack[..need]
+            } else {
+                stream_heap.resize(need, 0.0);
+                &mut stream_heap[..need]
+            };
 
-            // RFC 6716 Appendix B: only the last sub-packet is unframed —
-            // decode it directly. Every other sub-packet must first be
-            // reconstructed into a normal packet (split_self_delimited
-            // strips the injected Appendix B length field(s)). An empty
-            // packet is a loss: every stream conceals frame_size samples.
             let n = if packet.is_empty() || i + 1 == num_streams {
-                decoder.decode_native(
-                    rest,
-                    frame_size,
-                    &mut stream_scratch,
-                    decode_fec,
-                    soft_clip,
-                )?
+                decoder.decode_native(rest, frame_size, stream_buf, decode_fec, soft_clip)?
             } else {
                 let (pkt, consumed) = split_self_delimited(rest, &mut packet_scratch)?;
-                let n = decoder.decode_native(
-                    pkt,
-                    frame_size,
-                    &mut stream_scratch,
-                    decode_fec,
-                    soft_clip,
-                )?;
+                let n =
+                    decoder.decode_native(pkt, frame_size, stream_buf, decode_fec, soft_clip)?;
                 rest = &rest[consumed..];
                 n
             };
@@ -669,16 +703,10 @@ impl<'a> MultistreamDecoderView<'a> {
             } else if n != frames_decoded {
                 return Err("elementary streams decoded to different frame counts");
             }
-
-            for f in 0..n {
-                for c in 0..ch {
-                    decoded[f * decoded_channels + decoded_offset_channels + c] =
-                        stream_scratch[f * ch + c];
-                }
-            }
+            on_stream(decoded_offset_channels, ch, n, &stream_buf[..n * ch]);
             decoded_offset_channels += ch;
         }
-        Ok((frames_decoded, decoded))
+        Ok(frames_decoded)
     }
 }
 

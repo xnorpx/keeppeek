@@ -25,13 +25,17 @@ pub fn silk_corr_vector_flp(
 
 /// libopus `silk_corrMatrix_FLP`: the `order` x `order` correlation matrix
 /// `xx` of the delayed copies of `x` (`l + order - 1` samples).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+sub without libm fmaf calls"
+)]
 pub fn silk_corr_matrix_flp(x: &[f32], l: usize, order: usize, xx: &mut [f32], arch: crate::Arch) {
     let p1 = order - 1; // First sample of column 0.
     let mut energy = silk_energy_flp(&x[p1..p1 + l]);
     xx[0] = energy as f32;
     for j in 1..order {
         // The products in f32, their difference added in f64.
-        energy += f64::from(x[p1 + l - j].mul_add(-x[p1 + l - j], x[p1 - j] * x[p1 - j]));
+        energy += f64::from(x[p1 - j] * x[p1 - j] - x[p1 + l - j] * x[p1 + l - j]);
         xx[j * order + j] = energy as f32;
     }
     for lag in 1..order {
@@ -40,7 +44,7 @@ pub fn silk_corr_matrix_flp(x: &[f32], l: usize, order: usize, xx: &mut [f32], a
         xx[lag * order] = energy as f32;
         xx[lag] = energy as f32;
         for j in 1..order - lag {
-            energy += f64::from(x[p1 + l - j].mul_add(-x[p2 + l - j], x[p1 - j] * x[p2 - j]));
+            energy += f64::from(x[p1 - j] * x[p2 - j] - x[p1 + l - j] * x[p2 + l - j]);
             xx[(lag + j) * order + j] = energy as f32;
             xx[j * order + lag + j] = energy as f32;
         }
@@ -76,7 +80,11 @@ pub fn silk_find_ltp_flp(
             arch,
         );
         let e = silk_energy_flp(&r[r_ptr..r_ptr + subfr_length + LTP_ORDER]) as f32;
-        let temp = 1.0 / e.max((LTP_CORR_INV_MAX * 0.5).mul_add(xx_k[0] + xx_k[24], 1.0));
+        #[expect(
+            clippy::suboptimal_flops,
+            reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+        )]
+        let temp = 1.0 / e.max(1.0 + LTP_CORR_INV_MAX * 0.5 * (xx_k[0] + xx_k[24]));
         silk_scale_vector_flp(xx_k, temp);
         silk_scale_vector_flp(x_x_k, temp);
         r_ptr += subfr_length;
@@ -101,18 +109,18 @@ pub fn silk_ltp_analysis_filter_flp(
     let mut x_ptr = x_start;
     let mut res_ptr = 0;
     for k in 0..nb_subfr {
-        let x_lag_start = x_ptr - pitch_l[k] as usize;
+        let x_lag_start = x_ptr - pitch_l[k] as usize - LTP_ORDER / 2;
         let inv_gain = inv_gains[k];
-        let btmp = &b[k * LTP_ORDER..(k + 1) * LTP_ORDER];
-        for i in 0..subfr_length + pre_length {
-            let x_lag = x_lag_start + i;
-            let mut v = x[x_ptr + i];
-            for (j, &bj) in btmp.iter().enumerate() {
-                v = f32::mul_add(bj, -x[x_lag + LTP_ORDER / 2 - j], v);
-            }
-            ltp_res[res_ptr + i] = v * inv_gain;
-        }
-        res_ptr += subfr_length + pre_length;
+        let btmp: &[f32; LTP_ORDER] = b[k * LTP_ORDER..(k + 1) * LTP_ORDER].try_into().unwrap();
+        let len = subfr_length + pre_length;
+        crate::silk::simd_enc::silk_ltp_subfr_filter_flp(
+            &mut ltp_res[res_ptr..res_ptr + len],
+            &x[x_ptr..x_ptr + len],
+            &x[x_lag_start..x_lag_start + len + LTP_ORDER - 1],
+            btmp,
+            inv_gain,
+        );
+        res_ptr += len;
         x_ptr += subfr_length;
     }
 }

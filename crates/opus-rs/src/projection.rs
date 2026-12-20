@@ -351,6 +351,7 @@ impl<'a> ProjectionDecoderView<'a> {
         Ok(ProjectionDecoderView { ms, demixing })
     }
 
+    #[cfg(test)]
     fn matrix(&self) -> MappingMatrix<'_> {
         let rows = self.ms.layout.channels();
         MappingMatrix {
@@ -388,16 +389,39 @@ impl<'a> ProjectionDecoderView<'a> {
         out: &mut [f32],
         fec: bool,
     ) -> Result<usize, &'static str> {
-        let (n, decoded) = self
-            .ms
-            .decode_checked(packet, frame_size, out.len(), fec, false)?;
         let (ch, d) = (self.ms.layout.channels(), self.ms.decoded_channels());
-        out[..n * ch].fill(0.0);
-        let m = self.matrix();
-        for i in 0..d.min(ch) {
-            m.out_float(&decoded[i..], i, d, out, ch, n);
-        }
-        Ok(n)
+        let max_col = d.min(ch);
+        let m = MappingMatrix {
+            rows: ch,
+            cols: self.demixing.len() / ch.max(1),
+            gain: 0,
+            data: self.demixing,
+        };
+        self.ms.decode_each_stream(
+            packet,
+            frame_size,
+            out.len(),
+            fec,
+            false,
+            |offset, sch, n, pcm| {
+                if offset == 0 {
+                    out[..n * ch].fill(0.0);
+                }
+                if ch == 4 && sch == 2 && offset + 2 <= max_col {
+                    let col0 = &m.data[m.rows * offset..m.rows * offset + 4];
+                    let col1 = &m.data[m.rows * (offset + 1)..m.rows * (offset + 1) + 4];
+                    if crate::simd_dec::mapping_out_float_2col_foa_simd(col0, col1, pcm, out, n) {
+                        return;
+                    }
+                }
+                for c in 0..sch {
+                    let col = offset + c;
+                    if col < max_col {
+                        m.out_float(&pcm[c..], col, sch, out, ch, n);
+                    }
+                }
+            },
+        )
     }
 
     /// [`ProjectionDecoder::decode_i16`].
@@ -477,16 +501,32 @@ impl<'a> ProjectionDecoderView<'a> {
         soft_clip: bool,
         demix: impl Fn(&MappingMatrix<'_>, &[f32], usize, usize, &mut [T], usize, usize),
     ) -> Result<usize, &'static str> {
-        let (n, decoded) = self
-            .ms
-            .decode_checked(packet, frame_size, out.len(), fec, soft_clip)?;
         let (ch, d) = (self.ms.layout.channels(), self.ms.decoded_channels());
-        out[..n * ch].fill(T::default());
-        let m = self.matrix();
-        for i in 0..d.min(ch) {
-            demix(&m, &decoded[i..], i, d, out, ch, n);
-        }
-        Ok(n)
+        let max_col = d.min(ch);
+        let m = MappingMatrix {
+            rows: ch,
+            cols: self.demixing.len() / ch.max(1),
+            gain: 0,
+            data: self.demixing,
+        };
+        self.ms.decode_each_stream(
+            packet,
+            frame_size,
+            out.len(),
+            fec,
+            soft_clip,
+            |offset, sch, n, pcm| {
+                if offset == 0 {
+                    out[..n * ch].fill(T::default());
+                }
+                for c in 0..sch {
+                    let col = offset + c;
+                    if col < max_col {
+                        demix(&m, &pcm[c..], col, sch, out, ch, n);
+                    }
+                }
+            },
+        )
     }
 }
 

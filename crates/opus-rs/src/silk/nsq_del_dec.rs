@@ -1,7 +1,6 @@
 use crate::silk::define::*;
 use crate::silk::macros::*;
 use crate::silk::nsq::silk_quant_levels;
-use crate::silk::sigproc_fix::*;
 use crate::silk::structs::*;
 use crate::silk::tables::*;
 
@@ -124,35 +123,39 @@ fn silk_nsq_del_dec_scale_states(
 
     let inv_gain_q26 = silk_rshift_round(inv_gain_q31, 5);
     let n = ps_enc_c.subfr_length as usize;
-    for (x_out, &x_in) in x_sc_q10[..n].iter_mut().zip(x16[..n].iter()) {
-        *x_out = silk_smulww(x_in as i32, inv_gain_q26);
-    }
+    crate::silk::simd_enc::silk_scale_i16_smulww(&mut x_sc_q10[..n], &x16[..n], inv_gain_q26);
 
     if nsq.rewhite_flag != 0 {
         let mut inv_gain_q31_scaled = inv_gain_q31;
         if subfr == 0 {
             inv_gain_q31_scaled = silk_lshift(silk_smulwb(inv_gain_q31, ltp_scale_q14), 2);
         }
-        for i in (nsq.s_ltp_buf_idx as usize - lag - LTP_ORDER / 2)..(nsq.s_ltp_buf_idx as usize) {
-            s_ltp_q15[i] = silk_smulwb(inv_gain_q31_scaled, s_ltp[i] as i32);
-        }
+        let start = nsq.s_ltp_buf_idx as usize - lag - LTP_ORDER / 2;
+        let end = nsq.s_ltp_buf_idx as usize;
+        crate::silk::simd_enc::silk_scale_i16_smulwb(
+            &mut s_ltp_q15[start..end],
+            &s_ltp[start..end],
+            inv_gain_q31_scaled,
+        );
     }
 
     if gains_q16[subfr] != nsq.prev_gain_q16 {
         let gain_adj_q16 = silk_div32_varq(nsq.prev_gain_q16, gains_q16[subfr], 16);
 
-        for i in (nsq.s_ltp_shp_buf_idx as usize - ps_enc_c.ltp_mem_length as usize)
-            ..(nsq.s_ltp_shp_buf_idx as usize)
-        {
-            nsq.s_ltp_shp_q14[i] = silk_smulww(gain_adj_q16, nsq.s_ltp_shp_q14[i]);
-        }
+        let shp_start = nsq.s_ltp_shp_buf_idx as usize - ps_enc_c.ltp_mem_length as usize;
+        let shp_end = nsq.s_ltp_shp_buf_idx as usize;
+        crate::silk::simd_enc::silk_scale_i32_smulww_inplace(
+            &mut nsq.s_ltp_shp_q14[shp_start..shp_end],
+            gain_adj_q16,
+        );
 
         if signal_type == TYPE_VOICED && nsq.rewhite_flag == 0 {
             let ltp_start = nsq.s_ltp_buf_idx as usize - lag - LTP_ORDER / 2;
             let ltp_end = nsq.s_ltp_buf_idx as usize - decision_delay as usize;
-            for v in s_ltp_q15[ltp_start..ltp_end].iter_mut() {
-                *v = silk_smulww(gain_adj_q16, *v);
-            }
+            crate::silk::simd_enc::silk_scale_i32_smulww_inplace(
+                &mut s_ltp_q15[ltp_start..ltp_end],
+                gain_adj_q16,
+            );
         }
 
         let n_states = (n_states_delayed_decision as usize).min(NSQ_MAX_STATES_OPERATING);
@@ -249,6 +252,11 @@ fn short_prediction_and_shaping<const N: usize>(
 /// 32 bits above bit 16 first, or with `wide` NSQ_del_dec_avx2.c's
 /// `silk_sar_round_smulww`, which rounds the 64-bit product. They differ
 /// when the product reaches 2^47.
+#[inline(always)]
+pub(crate) const fn xq_out_pub(xq_q14: i32, gain: i32, bits: i32, wide: bool) -> i16 {
+    xq_out(xq_q14, gain, bits, wide)
+}
+
 const fn xq_out(xq_q14: i32, gain: i32, bits: i32, wide: bool) -> i16 {
     let v = if wide {
         ((xq_q14 as i64 * gain as i64 + (1i64 << (bits + 15))) >> (bits + 16)) as i32
@@ -290,6 +298,42 @@ pub fn silk_noise_shape_quantizer_del_dec<const N: usize>(
     smpl_buf_idx: &mut i32,
     decision_delay: i32,
 ) {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if let Some(avx2) = simd {
+        crate::silk::nsq_del_dec_x86::nsq_del_dec_subfr_avx2::<N>(
+            avx2,
+            nsq,
+            ps_del_dec,
+            filters,
+            wide_round,
+            signal_type,
+            x_q10,
+            pulses,
+            pulses_offset,
+            xq_ptr,
+            s_ltp_q15,
+            delayed_ga_q10,
+            a_q12,
+            b_q14,
+            ar_shp_q13,
+            lag,
+            harm_shape_fir_packed_q14,
+            tilt_q14,
+            lf_shp_q14,
+            gain_q16,
+            lambda_q10,
+            offset_q10,
+            length,
+            subfr,
+            shaping_lpc_order,
+            predict_lpc_order,
+            warping_q16,
+            smpl_buf_idx,
+            decision_delay,
+        );
+        return;
+    }
+
     let mut ps_sample_state = [[NSQSampleStruct::default(); 2]; N];
     let gain_q10 = silk_rshift(gain_q16, 6);
     let n_states = N;
@@ -712,13 +756,12 @@ pub fn silk_nsq_del_dec(
                 if start_idx + filter_len > s_ltp.len() || xq_start + filter_len > ps_nsq.xq.len() {
                     continue;
                 }
-                silk_lpc_analysis_filter(
+                crate::silk::simd_enc::silk_lpc_analysis_filter_i16(
                     &mut s_ltp[start_idx..],
                     &ps_nsq.xq[xq_start..],
                     a_q12,
                     filter_len,
                     ps_common.predict_lpc_order as usize,
-                    0,
                 );
                 ps_nsq.s_ltp_buf_idx = ps_common.ltp_mem_length;
                 ps_nsq.rewhite_flag = 1;
@@ -847,7 +890,7 @@ pub fn silk_nsq_del_dec(
     ps_del_dec[winner_ind].seed_init
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 
@@ -909,6 +952,205 @@ mod tests {
             );
             assert_eq!(simd, scalar, "round {round}");
             assert_eq!(s_ar2_simd, s_ar2, "round {round}");
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn fused_avx2_subfr_matches_scalar() {
+        fn check<const N: usize>(simd: fearless_simd::Avx2, round: usize) {
+            let mut seed = (0x9E37_79B9u32).wrapping_mul((round + 1) as u32 ^ (N as u32 * 17));
+            let mut rand = || {
+                seed = seed.wrapping_mul(196_314_165).wrapping_add(907_633_515);
+                seed as i32
+            };
+            let length = 80i32;
+            let predict_order = [10, 16][round % 2];
+            let shaping_order = [12, 16, 24][round % 3];
+            let signal_type = if round.is_multiple_of(2) {
+                TYPE_VOICED
+            } else {
+                TYPE_UNVOICED
+            };
+            let wide_round = round.is_multiple_of(3);
+            let decision_delay = 40i32;
+            let lag = 45 + (round as i32 % 40);
+
+            let mut nsq_a = SilkNSQState {
+                s_ltp_buf_idx: 160,
+                s_ltp_shp_buf_idx: 160,
+                ..Default::default()
+            };
+            for v in &mut nsq_a.s_ltp_shp_q14 {
+                *v = rand() >> 14;
+            }
+            for v in &mut nsq_a.xq {
+                *v = (rand() >> 18) as i16;
+            }
+            let mut nsq_b = nsq_a;
+
+            let mut dd_a = [NSQDelDecStruct::default(); N];
+            for st in &mut dd_a {
+                st.seed = rand();
+                st.seed_init = st.seed;
+                st.rd_q10 = (rand() & 0xFFFF) + 100;
+                st.diff_q14 = rand() >> 14;
+                st.lf_ar_q14 = rand() >> 14;
+                for v in &mut st.rand_state {
+                    *v = rand();
+                }
+                for v in &mut st.pred_q15 {
+                    *v = rand() >> 14;
+                }
+                for v in &mut st.xq_q14 {
+                    *v = rand() >> 14;
+                }
+                for v in &mut st.q_q10 {
+                    *v = rand() >> 18;
+                }
+                for v in &mut st.shape_q14 {
+                    *v = rand() >> 14;
+                }
+            }
+            let mut dd_b = dd_a;
+
+            let mut flt_a = NSQDelDecFilters {
+                s_lpc_q14: [[0; NSQ_MAX_STATES_OPERATING];
+                    MAX_SUB_FRAME_LENGTH + NSQ_LPC_BUF_LENGTH],
+                s_ar2_q14: [[0; NSQ_MAX_STATES_OPERATING]; MAX_SHAPE_LPC_ORDER],
+            };
+            for row in &mut flt_a.s_lpc_q14[..NSQ_LPC_BUF_LENGTH] {
+                *row = core::array::from_fn(|_| rand() >> 14);
+            }
+            for row in &mut flt_a.s_ar2_q14[..shaping_order] {
+                *row = core::array::from_fn(|_| rand() >> 14);
+            }
+            let mut flt_b = flt_a;
+
+            let x_q10: Vec<i32> = (0..length as usize).map(|_| rand() >> 16).collect();
+            let mut pulses_a = vec![0i8; length as usize];
+            let mut pulses_b = vec![0i8; length as usize];
+            let mut s_ltp_a: Vec<i32> = (0..400).map(|_| rand() >> 12).collect();
+            let mut s_ltp_b = s_ltp_a.clone();
+            let mut dga_a = [1024i32; DECISION_DELAY];
+            for v in &mut dga_a {
+                *v = (rand().abs() & 0x3FFF) + 64;
+            }
+            let mut dga_b = dga_a;
+
+            let a_q12: [i16; MAX_LPC_ORDER] = core::array::from_fn(|_| (rand() >> 19) as i16);
+            let b_q14: [i16; LTP_ORDER] = core::array::from_fn(|_| (rand() >> 18) as i16);
+            let ar_shp_q13: [i16; MAX_SHAPE_LPC_ORDER] =
+                core::array::from_fn(|_| (rand() >> 19) as i16);
+            let harm_shape = rand() >> 18;
+            let tilt_q14 = (rand() >> 18) as i16 as i32;
+            let lf_shp_q14 = rand();
+            let gain_q16 = (rand().abs() & 0x7FFF) + 4096;
+            let lambda_q10 = 1024;
+            let offset_q10 = 100;
+            let mut smpl_a = (round as i32) % decision_delay;
+            let mut smpl_b = smpl_a;
+
+            silk_noise_shape_quantizer_del_dec::<N>(
+                &mut nsq_a,
+                &mut dd_a,
+                &mut flt_a,
+                Some(simd),
+                wide_round,
+                signal_type,
+                &x_q10,
+                &mut pulses_a,
+                0,
+                160,
+                &mut s_ltp_a,
+                &mut dga_a,
+                &a_q12,
+                &b_q14,
+                &ar_shp_q13,
+                lag,
+                harm_shape,
+                tilt_q14,
+                lf_shp_q14,
+                gain_q16,
+                lambda_q10,
+                offset_q10,
+                length,
+                (round % 4) as i32,
+                shaping_order as i32,
+                predict_order,
+                4096,
+                &mut smpl_a,
+                decision_delay,
+            );
+            silk_noise_shape_quantizer_del_dec::<N>(
+                &mut nsq_b,
+                &mut dd_b,
+                &mut flt_b,
+                None,
+                wide_round,
+                signal_type,
+                &x_q10,
+                &mut pulses_b,
+                0,
+                160,
+                &mut s_ltp_b,
+                &mut dga_b,
+                &a_q12,
+                &b_q14,
+                &ar_shp_q13,
+                lag,
+                harm_shape,
+                tilt_q14,
+                lf_shp_q14,
+                gain_q16,
+                lambda_q10,
+                offset_q10,
+                length,
+                (round % 4) as i32,
+                shaping_order as i32,
+                predict_order,
+                4096,
+                &mut smpl_b,
+                decision_delay,
+            );
+
+            assert_eq!(pulses_a, pulses_b, "pulses mismatch N={N} round={round}");
+            assert_eq!(nsq_a.xq, nsq_b.xq, "xq mismatch N={N} round={round}");
+            assert_eq!(
+                nsq_a.s_ltp_shp_q14, nsq_b.s_ltp_shp_q14,
+                "s_ltp_shp mismatch N={N} round={round}"
+            );
+            for k in 0..NSQ_LPC_BUF_LENGTH {
+                assert_eq!(
+                    flt_a.s_lpc_q14[k][..N],
+                    flt_b.s_lpc_q14[k][..N],
+                    "s_lpc head[{k}] mismatch N={N} round={round}"
+                );
+                assert_eq!(
+                    flt_a.s_lpc_q14[length as usize + k][..N],
+                    flt_b.s_lpc_q14[length as usize + k][..N],
+                    "s_lpc tail[{k}] mismatch N={N} round={round}"
+                );
+            }
+            for k in 0..shaping_order {
+                assert_eq!(
+                    flt_a.s_ar2_q14[k][..N],
+                    flt_b.s_ar2_q14[k][..N],
+                    "s_ar2[{k}] mismatch N={N} round={round}"
+                );
+            }
+            assert_eq!(dga_a, dga_b, "delayed_ga mismatch N={N} round={round}");
+            assert_eq!(smpl_a, smpl_b, "smpl_buf_idx mismatch N={N} round={round}");
+        }
+
+        let Some(token) = detect_simd() else {
+            return;
+        };
+        for round in 0..12 {
+            check::<1>(token, round);
+            check::<2>(token, round);
+            check::<3>(token, round);
+            check::<4>(token, round);
         }
     }
 }

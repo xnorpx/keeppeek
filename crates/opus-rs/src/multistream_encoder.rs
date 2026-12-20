@@ -1054,6 +1054,10 @@ const fn channel_pos(channels: usize) -> [usize; 8] {
 }
 
 /// libopus `logSum`: about log2(2^a + 2^b).
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus logSum non-fused IEEE-754 mul+add"
+)]
 fn log_sum(a: f32, b: f32) -> f32 {
     const DIFF_TABLE: [f32; 17] = [
         0.5, 0.2924813, 0.160_964, 0.0849625, 0.0437314, 0.0221971, 0.0111839, 0.0056136,
@@ -1064,6 +1068,6 @@ fn log_sum(a: f32, b: f32) -> f32 {
         return max;
     }
     let low = (2.0 * diff).floor() as usize;
-    let frac = 2.0f32.mul_add(diff, -(low as f32));
-    frac.mul_add(DIFF_TABLE[low + 1] - DIFF_TABLE[low], max + DIFF_TABLE[low])
+    let frac = 2.0 * diff - (low as f32);
+    max + DIFF_TABLE[low] + frac * (DIFF_TABLE[low + 1] - DIFF_TABLE[low])
 }

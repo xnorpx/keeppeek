@@ -10,16 +10,29 @@ use crate::{OpusDecoder, OpusMode, frame_samples_from_toc, mode_from_toc, opus_p
 /// multiples of every frame duration (120 ms at 48 kHz), which conceal
 /// what one call does.
 const BUF: usize = 5760 * 2;
+/// Fast-path float buffer: 20 ms of stereo at 48 kHz, avoiding 46 KiB zeroing per call.
+const FAST_BUF: usize = 960 * 2;
 
 /// An integer sample of the integer entry points.
 pub trait IntSample: Copy {
     /// libopus `FLOAT2INT16` / `FLOAT2INT24`.
     fn from_float(x: f32) -> Self;
+
+    /// Converts a float PCM slice into integer samples.
+    fn convert_slice(src: &[f32], dst: &mut [Self]) {
+        for (o, &x) in dst.iter_mut().zip(src) {
+            *o = Self::from_float(x);
+        }
+    }
 }
 
 impl IntSample for i16 {
     fn from_float(x: f32) -> Self {
         crate::float2int16(x)
+    }
+
+    fn convert_slice(src: &[f32], dst: &mut [Self]) {
+        crate::simd_dec::float_slice_to_i16(src, dst);
     }
 }
 
@@ -31,6 +44,10 @@ impl IntSample for i32 {
         let x = if x > -16_777_216.0 { x } else { -16_777_216.0 };
         let x = if x < 16_777_216.0 { x } else { 16_777_216.0 };
         ((x as f64 + 6_755_399_441_055_744.0) - 6_755_399_441_055_744.0) as Self
+    }
+
+    fn convert_slice(src: &[f32], dst: &mut [Self]) {
+        crate::simd_dec::float_slice_to_i24(src, dst);
     }
 }
 
@@ -99,14 +116,31 @@ impl OpusDecoder {
             frame_size = frame_size.min(n.ok_or(INVALID_PACKET)?);
         }
         let ch = self.channels;
-        let mut buf = [0.0f32; BUF];
-        if frame_size.checked_mul(ch).is_some_and(|n| n <= BUF) {
-            // The float output the caller's buffer stands for.
+        if frame_size.checked_mul(ch).is_some_and(|n| n <= FAST_BUF) {
+            let mut buf = [0.0f32; FAST_BUF];
             let len = output.len().min(frame_size * ch);
             let n = self.decode_native(data, frame_size, &mut buf[..len], fec, soft_clip)?;
-            for (o, &x) in output.iter_mut().zip(&buf[..n * ch]) {
-                *o = T::from_float(x);
-            }
+            T::convert_slice(&buf[..n * ch], &mut output[..n * ch]);
+            return Ok(n);
+        }
+        self.decode_int_large(data, frame_size, output, fec, soft_clip)
+    }
+
+    #[cold]
+    fn decode_int_large<T: IntSample>(
+        &mut self,
+        data: &[u8],
+        frame_size: usize,
+        output: &mut [T],
+        fec: bool,
+        soft_clip: bool,
+    ) -> Result<usize, &'static str> {
+        let ch = self.channels;
+        let mut buf = [0.0f32; BUF];
+        if frame_size.checked_mul(ch).is_some_and(|n| n <= BUF) {
+            let len = output.len().min(frame_size * ch);
+            let n = self.decode_native(data, frame_size, &mut buf[..len], fec, soft_clip)?;
+            T::convert_slice(&buf[..n * ch], &mut output[..n * ch]);
             return Ok(n);
         }
         // A concealment longer than the buffer, of a loss or before FEC:
@@ -144,9 +178,7 @@ impl OpusDecoder {
                 self.last_packet_duration = duration;
                 return Err(e);
             }
-            for (o, &x) in output[pos * ch..].iter_mut().zip(out.iter()) {
-                *o = T::from_float(x);
-            }
+            T::convert_slice(out, &mut output[pos * ch..(pos + n) * ch]);
             pos += n;
         }
         self.last_packet_duration = plc;
@@ -154,9 +186,7 @@ impl OpusDecoder {
             let n = frame_size - plc;
             let out = &mut buf[..n * ch];
             self.decode_native(data, n, out, true, false)?;
-            for (o, &x) in output[plc * ch..].iter_mut().zip(out.iter()) {
-                *o = T::from_float(x);
-            }
+            T::convert_slice(out, &mut output[plc * ch..(plc + n) * ch]);
         }
         self.last_packet_duration = frame_size;
         Ok(frame_size)

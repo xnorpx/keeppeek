@@ -8,9 +8,14 @@ repository = "https://github.com/xnorpx/keeppeek"
 
 [dependencies]
 aac-lc = { path = "../aac-lc" }
+fearless_simd = { workspace = true, features = ["std"] }
 g711 = { path = "../g711" }
 opus-rs = { path = "../opus-rs" }
 rubato = "5.1.1"
+
+[[bench]]
+name = "transcode_bench"
+harness = false
 
 [lints]
 workspace = true

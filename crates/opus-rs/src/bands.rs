@@ -119,22 +119,9 @@ pub fn spreading_decision(
                 continue;
             }
 
-            let mut tcount = [0; 3];
             let offset = m_val * m.e_bands[i] as usize + c * n0;
             let x = &x_buf[offset..offset + n];
-
-            for xv in x.iter().copied() {
-                let x2n = xv * xv * (n as f32);
-                if x2n < 0.25 {
-                    tcount[0] += 1;
-                }
-                if x2n < 0.0625 {
-                    tcount[1] += 1;
-                }
-                if x2n < 0.015625 {
-                    tcount[2] += 1;
-                }
-            }
+            let tcount = crate::simd_enc::spreading_counts(x);
 
             if i > m.nb_ebands - 4 {
                 hf_sum += 32 * (tcount[1] + tcount[0]) / (n as i32);
@@ -201,10 +188,7 @@ pub fn haar1(x: &mut [f32], n0: usize, stride: usize) {
         *b = tmp1 - tmp2;
     };
     if stride == 1 {
-        for pair in x[..2 * n].as_chunks_mut::<2>().0 {
-            let (a, b) = pair.split_at_mut(1);
-            step(&mut a[0], &mut b[0]);
-        }
+        crate::simd_enc::haar1_stride1(&mut x[..2 * n]);
         return;
     }
     for i in 0..stride {
@@ -243,6 +227,10 @@ pub fn compute_qn(n: usize, b: i32, offset: i32, pulse_cap: i32, stereo: bool) -
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus stereo_itheta non-fused IEEE-754 mul+add"
+)]
 pub fn stereo_itheta(x: &[f32], y: &[f32], stereo: bool, n: usize, arch: crate::Arch) -> i32 {
     let (x, y) = (&x[..n], &y[..n]);
     let mut emid = 0.0f32;
@@ -251,8 +239,8 @@ pub fn stereo_itheta(x: &[f32], y: &[f32], stereo: bool, n: usize, arch: crate::
         for (&a, &b) in x.iter().zip(y) {
             let m = a + b;
             let s = a - b;
-            emid = f32::mul_add(m, m, emid);
-            eside = f32::mul_add(s, s, eside);
+            emid += m * m;
+            eside += s * s;
         }
     } else {
         emid += crate::pitch::inner_prod(x, x, n, arch);
@@ -261,12 +249,14 @@ pub fn stereo_itheta(x: &[f32], y: &[f32], stereo: bool, n: usize, arch: crate::
     let mid = emid.sqrt();
     let side = eside.sqrt();
     // The angle in Q30 (vq.c:749); compute_theta keeps its Q14 part.
-    (65536.0f32 * 16384.0)
-        .mul_add(celt_atan2p_norm(side, mid), 0.5f32)
-        .floor() as i32
+    ((65536.0f32 * 16384.0) * celt_atan2p_norm(side, mid) + 0.5f32).floor() as i32
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus celt_atan2p_norm non-fused IEEE-754 Horner polynomial"
+)]
 fn celt_atan2p_norm(y: f32, x: f32) -> f32 {
     #[inline(always)]
     fn atan_norm(x: f32) -> f32 {
@@ -280,18 +270,10 @@ fn celt_atan2p_norm(y: f32, x: f32) -> f32 {
         const A15: f32 = -4.355_406e-3_f32;
         let x2 = x * x;
         ATAN2_2_OVER_PI
-            * (x * x2).mul_add(
-                x2.mul_add(
-                    x2.mul_add(
-                        x2.mul_add(x2.mul_add(x2.mul_add(x2.mul_add(A15, A13), A11), A09), A07),
-                        A05,
-                    ),
-                    A03,
-                ),
-                x,
-            )
+            * (x + (x * x2)
+                * (A03 + x2 * (A05 + x2 * (A07 + x2 * (A09 + x2 * (A11 + x2 * (A13 + x2 * A15)))))))
     }
-    if y.mul_add(y, x * x) < 1e-18 {
+    if x * x + y * y < 1e-18 {
         return 0.0;
     }
     if y < x {
@@ -1438,26 +1420,24 @@ pub fn stereo_merge(
 
 #[inline(always)]
 fn stereo_split(x: &mut [f32], y: &mut [f32], n: usize) {
-    let scale = core::f32::consts::FRAC_1_SQRT_2;
-    for i in 0..n {
-        let l = scale * x[i];
-        let r = scale * y[i];
-        x[i] = l + r;
-        y[i] = r - l;
-    }
+    crate::simd_enc::stereo_split_f32(&mut x[..n], &mut y[..n]);
 }
 
 #[inline(always)]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus intensity_stereo non-fused IEEE-754 mul+add"
+)]
 fn intensity_stereo(m: &CeltMode, x: &mut [f32], y: &[f32], band_e: &[f32], band: usize, n: usize) {
     // bands.c:391 (float build): EPSILON inside and outside the root.
     const EPSILON: f32 = 1e-15;
     let left = band_e[band];
     let right = band_e[m.nb_ebands + band];
-    let norm = EPSILON + right.mul_add(right, left.mul_add(left, EPSILON)).sqrt();
+    let norm = EPSILON + (EPSILON + left * left + right * right).sqrt();
     let a1 = left / norm;
     let a2 = right / norm;
     for i in 0..n {
-        x[i] = a2.mul_add(y[i], a1 * x[i]);
+        x[i] = a1 * x[i] + a2 * y[i];
     }
 }
 
@@ -1606,17 +1586,23 @@ pub fn quant_band_stereo(
         let mut sign = 0;
         if sbits != 0 {
             if ctx.encode {
-                sign = if c {
-                    if y[1].mul_add(-x[0], y[0] * x[1]) < 0.0 {
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus quant_band_stereo non-fused IEEE-754 mul+sub"
+                )]
+                {
+                    sign = if c {
+                        if y[0] * x[1] - y[1] * x[0] < 0.0 {
+                            1
+                        } else {
+                            0
+                        }
+                    } else if x[0] * y[1] - x[1] * y[0] < 0.0 {
                         1
                     } else {
                         0
-                    }
-                } else if x[1].mul_add(-y[0], x[0] * y[1]) < 0.0 {
-                    1
-                } else {
-                    0
-                };
+                    };
+                }
                 ctx.rc.enc_bits(sign as u32, 1);
             } else {
                 sign = ctx.rc.dec_bits(1) as i32;
@@ -2034,11 +2020,12 @@ pub fn quant_all_bands(
                 let cm_down = quant_band_stereo(
                     &mut ctx, x_slice, y_slice, n, b, b_blocks, lb, lm, lb_out, 1.0, cm,
                 );
-                let dist_down = f32::mul_add(
-                    w[1],
-                    crate::pitch::inner_prod(&y_save[..], y_slice, n, arch),
-                    w[0] * crate::pitch::inner_prod(&x_save[..], x_slice, n, arch),
-                );
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus RDO distortion non-fused IEEE-754 mul+add"
+                )]
+                let dist_down = w[0] * crate::pitch::inner_prod(&x_save[..], x_slice, n, arch)
+                    + w[1] * crate::pitch::inner_prod(&y_save[..], y_slice, n, arch);
 
                 let rc_down = ctx.rc.state();
                 let (seed_down, bits_down) = (ctx.seed, ctx.remaining_bits);
@@ -2071,11 +2058,12 @@ pub fn quant_all_bands(
                 x_cm = quant_band_stereo(
                     &mut ctx, x_slice, y_slice, n, b, b_blocks, lb, lm, lb_out, 1.0, cm,
                 );
-                let dist_up = f32::mul_add(
-                    w[1],
-                    crate::pitch::inner_prod(&y_save[..], y_slice, n, arch),
-                    w[0] * crate::pitch::inner_prod(&x_save[..], x_slice, n, arch),
-                );
+                #[expect(
+                    clippy::suboptimal_flops,
+                    reason = "matches libopus RDO distortion non-fused IEEE-754 mul+add"
+                )]
+                let dist_up = w[0] * crate::pitch::inner_prod(&x_save[..], x_slice, n, arch)
+                    + w[1] * crate::pitch::inner_prod(&y_save[..], y_slice, n, arch);
                 dumpi!("rdo_band", &[i as i32]);
                 dumpf!("rdo_dist", &[dist_down, dist_up]);
                 dumpf!("rdo_x", x_slice);
@@ -2218,9 +2206,7 @@ pub fn normalise_bands(
             let norm = 1.0 / (1e-27 + band_e[c * m.nb_ebands + i]);
             let src = &freq[base..base + n];
             let dst = &mut x[base..base + n];
-            for (d, &s) in dst.iter_mut().zip(src) {
-                *d = s * norm;
-            }
+            crate::simd_enc::scale_copy_f32(dst, src, norm);
         }
     }
 }

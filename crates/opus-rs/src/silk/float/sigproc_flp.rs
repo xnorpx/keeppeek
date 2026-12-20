@@ -39,9 +39,7 @@ pub fn silk_float2short_array(out: &mut [i16], input: &[f32]) {
 
 /// libopus `silk_short2float_array`.
 pub fn silk_short2float_array(out: &mut [f32], input: &[i16]) {
-    for (o, &x) in out.iter_mut().zip(input) {
-        *o = f32::from(x);
-    }
+    crate::silk::simd_enc::silk_short2float_simd(out, input);
 }
 
 /// libopus `silk_log2` (SigProc_FLP.h): `3.32192809488736 * log10(x)`,
@@ -54,27 +52,7 @@ pub fn silk_log2(x: f64) -> f32 {
 
 /// libopus `silk_energy_FLP`: the sum of squares in `f64`, four at a time.
 pub fn silk_energy_flp(data: &[f32]) -> f64 {
-    let mut result = 0.0f64;
-    let (quads, rest) = data.as_chunks::<4>();
-    for d in quads {
-        result += f64::mul_add(
-            f64::from(d[3]),
-            f64::from(d[3]),
-            f64::mul_add(
-                f64::from(d[2]),
-                f64::from(d[2]),
-                f64::mul_add(
-                    f64::from(d[1]),
-                    f64::from(d[1]),
-                    f64::from(d[0]) * f64::from(d[0]),
-                ),
-            ),
-        );
-    }
-    for &d in rest {
-        result = f64::mul_add(f64::from(d), f64::from(d), result);
-    }
-    result
+    crate::silk::simd_enc::silk_energy_flp_simd(data)
 }
 
 /// libopus `silk_inner_product_FLP` at `arch`: the inner product of `data1`
@@ -85,65 +63,11 @@ pub fn silk_inner_product_flp(data1: &[f32], data2: &[f32], arch: crate::Arch) -
     let data2 = &data2[..data1.len()];
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if let Some(avx2) = arch.avx2() {
-        use fearless_simd::Simd;
-        return avx2.vectorize(|| inner_product_fma(data1, data2));
+        return crate::silk::simd_enc::silk_inner_product_flp_avx2(avx2, data1, data2);
     }
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     let _ = arch;
-    let mut result = 0.0f64;
-    let (a, a_rest) = data1.as_chunks::<4>();
-    let (b, b_rest) = data2.as_chunks::<4>();
-    for (x, y) in a.iter().zip(b) {
-        result += f64::mul_add(
-            f64::from(x[3]),
-            f64::from(y[3]),
-            f64::mul_add(
-                f64::from(x[2]),
-                f64::from(y[2]),
-                f64::mul_add(
-                    f64::from(x[1]),
-                    f64::from(y[1]),
-                    f64::from(x[0]) * f64::from(y[0]),
-                ),
-            ),
-        );
-    }
-    for (&x, &y) in a_rest.iter().zip(b_rest) {
-        result = f64::mul_add(f64::from(x), f64::from(y), result);
-    }
-    result
-}
-
-/// libopus `silk_inner_product_FLP_avx2` (silk/float/x86/): two vectors of
-/// four f64 accumulators take fused multiply-adds of eight products a
-/// step, then one vector four, then the lanes are summed as
-/// `(a0 + a2) + (a1 + a3)` and the rest added one product at a time.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[inline(always)]
-fn inner_product_fma(data1: &[f32], data2: &[f32]) -> f64 {
-    let n = data1.len();
-    let (mut acc1, mut acc2) = ([0.0f64; 4], [0.0f64; 4]);
-    let fma = |acc: &mut [f64; 4], x: &[f32], y: &[f32]| {
-        for k in 0..4 {
-            acc[k] = f64::from(x[k]).mul_add(f64::from(y[k]), acc[k]);
-        }
-    };
-    let mut i = 0;
-    while i + 8 <= n {
-        fma(&mut acc1, &data1[i..i + 4], &data2[i..i + 4]);
-        fma(&mut acc2, &data1[i + 4..i + 8], &data2[i + 4..i + 8]);
-        i += 8;
-    }
-    if i + 4 <= n {
-        fma(&mut acc1, &data1[i..i + 4], &data2[i..i + 4]);
-        i += 4;
-    }
-    let s: [f64; 4] = core::array::from_fn(|k| acc1[k] + acc2[k]);
-    let mut result = (s[0] + s[2]) + (s[1] + s[3]);
-    for (&x, &y) in data1[i..].iter().zip(&data2[i..]) {
-        result = f64::mul_add(f64::from(x), f64::from(y), result);
-    }
-    result
+    crate::silk::simd_enc::silk_inner_product_flp_c_simd(data1, data2)
 }
 
 /// libopus `silk_autocorrelation_FLP`: `results[i]` for the lags
@@ -168,13 +92,17 @@ pub fn silk_bwexpander_flp(ar: &mut [f32], chirp: f32) {
 
 /// libopus `silk_k2a_FLP`: prediction coefficients `a` from the reflection
 /// coefficients `rc`.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fmaf calls"
+)]
 pub fn silk_k2a_flp(a: &mut [f32], rc: &[f32]) {
     for (k, &rck) in rc.iter().enumerate() {
         for n in 0..(k + 1) >> 1 {
             let tmp1 = a[n];
             let tmp2 = a[k - n - 1];
-            a[n] = tmp2.mul_add(rck, tmp1);
-            a[k - n - 1] = tmp1.mul_add(rck, tmp2);
+            a[n] = tmp1 + tmp2 * rck;
+            a[k - n - 1] = tmp2 + tmp1 * rck;
         }
         a[k] = -rck;
     }
@@ -182,6 +110,10 @@ pub fn silk_k2a_flp(a: &mut [f32], rc: &[f32]) {
 
 /// libopus `silk_schur_FLP`: reflection coefficients from the
 /// autocorrelation `auto_corr[..=order]`; returns the residual energy.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fma calls"
+)]
 pub fn silk_schur_flp(refl_coef: &mut [f32], auto_corr: &[f32], order: usize) -> f32 {
     let mut c = [[0.0f64; 2]; SILK_MAX_ORDER_LPC + 1];
     for k in 0..=order {
@@ -193,8 +125,8 @@ pub fn silk_schur_flp(refl_coef: &mut [f32], auto_corr: &[f32], order: usize) ->
         for n in 0..order - k {
             let ctmp1 = c[n + k + 1][0];
             let ctmp2 = c[n][1];
-            c[n + k + 1][0] = f64::mul_add(ctmp2, rc_tmp, ctmp1);
-            c[n][1] = f64::mul_add(ctmp1, rc_tmp, ctmp2);
+            c[n + k + 1][0] = ctmp1 + ctmp2 * rc_tmp;
+            c[n][1] = ctmp2 + ctmp1 * rc_tmp;
         }
     }
     c[0][1] as f32
@@ -203,6 +135,10 @@ pub fn silk_schur_flp(refl_coef: &mut [f32], auto_corr: &[f32], order: usize) ->
 /// libopus `silk_LPC_inverse_pred_gain_FLP`: the inverse prediction gain of
 /// `a`, or 0 if the filter is unstable or its gain exceeds
 /// `MAX_PREDICTION_POWER_GAIN`.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fma calls"
+)]
 pub fn silk_lpc_inverse_pred_gain_flp(a: &[f32]) -> f32 {
     let order = a.len();
     let mut atmp = [0.0f32; SILK_MAX_ORDER_LPC];
@@ -211,7 +147,7 @@ pub fn silk_lpc_inverse_pred_gain_flp(a: &[f32]) -> f32 {
     let mut inv_gain = 1.0f64;
     for k in (1..order).rev() {
         let rc = -f64::from(atmp[k]);
-        let rc_mult1 = f64::mul_add(rc, -rc, 1.0);
+        let rc_mult1 = 1.0 - rc * rc;
         inv_gain *= rc_mult1;
         if inv_gain * max_gain < 1.0 {
             return 0.0;
@@ -220,12 +156,12 @@ pub fn silk_lpc_inverse_pred_gain_flp(a: &[f32]) -> f32 {
         for n in 0..(k + 1) >> 1 {
             let tmp1 = f64::from(atmp[n]);
             let tmp2 = f64::from(atmp[k - n - 1]);
-            atmp[n] = (f64::mul_add(tmp2, -rc, tmp1) * rc_mult2) as f32;
-            atmp[k - n - 1] = (f64::mul_add(tmp1, -rc, tmp2) * rc_mult2) as f32;
+            atmp[n] = ((tmp1 - tmp2 * rc) * rc_mult2) as f32;
+            atmp[k - n - 1] = ((tmp2 - tmp1 * rc) * rc_mult2) as f32;
         }
     }
     let rc = -f64::from(atmp[0]);
-    let rc_mult1 = f64::mul_add(rc, -rc, 1.0);
+    let rc_mult1 = 1.0 - rc * rc;
     inv_gain *= rc_mult1;
     if inv_gain * max_gain < 1.0 {
         return 0.0;
@@ -255,21 +191,17 @@ pub fn silk_lpc_analysis_filter_flp(
 #[inline(always)]
 fn lpc_filter<const D: usize>(r_lpc: &mut [f32], pred_coef: &[f32], s: &[f32], length: usize) {
     let c: &[f32; D] = pred_coef.try_into().unwrap();
-    for ix in D..length {
-        // The products summed from the latest sample back.
-        let mut pred = s[ix - 1] * c[0];
-        for j in 1..D {
-            pred = s[ix - 1 - j].mul_add(c[j], pred);
-        }
-        r_lpc[ix] = s[ix] - pred;
-    }
-    r_lpc[..D].fill(0.0);
+    crate::silk::simd_enc::silk_lpc_filter_flp(r_lpc, c, s, length);
 }
 
 /// libopus `silk_burg_modified_FLP`: prediction coefficients `a[..d]` of the
 /// `nb_subfr` subframes of `x`, each `subfr_length` long including its `d`
 /// preceding samples, with the prediction gain capped at `1 /
 /// min_inv_gain`; returns the residual energy.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "matches libopus non-fused IEEE-754 mul+add without libm fma calls"
+)]
 pub fn silk_burg_modified_flp(
     a: &mut [f32],
     x: &[f32],
@@ -296,7 +228,7 @@ pub fn silk_burg_modified_flp(
     }
     let mut c_last_row = c_first_row;
 
-    caf[0] = f64::mul_add(cond, c0, c0) + 1e-1;
+    caf[0] = c0 + cond * c0 + 1e-1;
     cab[0] = caf[0];
     let mut inv_gain = 1.0f64;
     let mut reached_max_gain = false;
@@ -311,20 +243,20 @@ pub fn silk_burg_modified_flp(
                 c_first_row[k] -= f64::from(xn * x_ptr[n - k - 1]);
                 c_last_row[k] -= f64::from(xl * x_ptr[subfr_length - n + k]);
                 let atmp = af[k];
-                tmp1 = f64::mul_add(f64::from(x_ptr[n - k - 1]), atmp, tmp1);
-                tmp2 = f64::mul_add(f64::from(x_ptr[subfr_length - n + k]), atmp, tmp2);
+                tmp1 += f64::from(x_ptr[n - k - 1]) * atmp;
+                tmp2 += f64::from(x_ptr[subfr_length - n + k]) * atmp;
             }
             for k in 0..=n {
-                caf[k] = f64::mul_add(tmp1, -f64::from(x_ptr[n - k]), caf[k]);
-                cab[k] = f64::mul_add(tmp2, -f64::from(x_ptr[subfr_length - n + k - 1]), cab[k]);
+                caf[k] -= tmp1 * f64::from(x_ptr[n - k]);
+                cab[k] -= tmp2 * f64::from(x_ptr[subfr_length - n + k - 1]);
             }
         }
         let mut tmp1 = c_first_row[n];
         let mut tmp2 = c_last_row[n];
         for k in 0..n {
             let atmp = af[k];
-            tmp1 = f64::mul_add(c_last_row[n - k - 1], atmp, tmp1);
-            tmp2 = f64::mul_add(c_first_row[n - k - 1], atmp, tmp2);
+            tmp1 += c_last_row[n - k - 1] * atmp;
+            tmp2 += c_first_row[n - k - 1] * atmp;
         }
         caf[n + 1] = tmp1;
         cab[n + 1] = tmp2;
@@ -334,13 +266,13 @@ pub fn silk_burg_modified_flp(
         let mut nrg_f = caf[0];
         for k in 0..n {
             let atmp = af[k];
-            num = f64::mul_add(cab[n - k], atmp, num);
-            nrg_b = f64::mul_add(cab[k + 1], atmp, nrg_b);
-            nrg_f = f64::mul_add(caf[k + 1], atmp, nrg_f);
+            num += cab[n - k] * atmp;
+            nrg_b += cab[k + 1] * atmp;
+            nrg_f += caf[k + 1] * atmp;
         }
 
         let mut rc = -2.0 * num / (nrg_f + nrg_b);
-        let tmp1 = inv_gain * f64::mul_add(rc, -rc, 1.0);
+        let tmp1 = inv_gain * (1.0 - rc * rc);
         if tmp1 <= min_inv_gain {
             // Hit the maximum prediction gain exactly, with rc's sign.
             rc = (1.0 - min_inv_gain / inv_gain).sqrt();
@@ -356,8 +288,8 @@ pub fn silk_burg_modified_flp(
         for k in 0..(n + 1) >> 1 {
             let tmp1 = af[k];
             let tmp2 = af[n - k - 1];
-            af[k] = f64::mul_add(rc, tmp2, tmp1);
-            af[n - k - 1] = f64::mul_add(rc, tmp1, tmp2);
+            af[k] = tmp1 + rc * tmp2;
+            af[n - k - 1] = tmp2 + rc * tmp1;
         }
         af[n] = rc;
 
@@ -368,8 +300,8 @@ pub fn silk_burg_modified_flp(
 
         for k in 0..=n + 1 {
             let tmp1 = caf[k];
-            caf[k] = f64::mul_add(rc, cab[n + 1 - k], caf[k]);
-            cab[n + 1 - k] = f64::mul_add(rc, tmp1, cab[n + 1 - k]);
+            caf[k] += rc * cab[n + 1 - k];
+            cab[n + 1 - k] += rc * tmp1;
         }
     }
 
@@ -386,27 +318,23 @@ pub fn silk_burg_modified_flp(
         let mut tmp1 = 1.0f64;
         for k in 0..d {
             let atmp = af[k];
-            nrg_f = f64::mul_add(caf[k + 1], atmp, nrg_f);
-            tmp1 = f64::mul_add(atmp, atmp, tmp1);
+            nrg_f += caf[k + 1] * atmp;
+            tmp1 += atmp * atmp;
             a[k] = (-atmp) as f32;
         }
-        (cond * c0).mul_add(-tmp1, nrg_f)
+        nrg_f - cond * c0 * tmp1
     };
     nrg_f as f32
 }
 
 /// libopus `silk_scale_copy_vector_FLP`.
 pub fn silk_scale_copy_vector_flp(data_out: &mut [f32], data_in: &[f32], gain: f32) {
-    for (o, &x) in data_out.iter_mut().zip(data_in) {
-        *o = gain * x;
-    }
+    crate::simd_enc::scale_copy_f32(data_out, data_in, gain);
 }
 
 /// libopus `silk_scale_vector_FLP`.
 pub fn silk_scale_vector_flp(data: &mut [f32], gain: f32) {
-    for x in data {
-        *x *= gain;
-    }
+    crate::silk::simd_enc::silk_scale_vector_simd(data, gain);
 }
 
 /// libopus `silk_insertion_sort_decreasing_FLP`: the `idx.len()` largest
@@ -445,10 +373,12 @@ pub fn silk_insertion_sort_decreasing_flp(a: &mut [f32], idx: &mut [usize]) {
 /// libopus `silk_apply_sine_window_FLP`: `px_win` is `px[..length]` times a
 /// sine window from 0 to pi/2 (`win_type` 1) or from pi/2 to pi (2);
 /// `length` is a multiple of 4.
+// Matches libopus non-fused IEEE-754 mul+add without libm fmaf calls.
+#[allow(clippy::suboptimal_flops)]
 pub fn silk_apply_sine_window_flp(px_win: &mut [f32], px: &[f32], win_type: i32, length: usize) {
     let freq = PI / (length + 1) as f32;
     // Approximation of 2 * cos(f).
-    let c = freq.mul_add(-freq, 2.0f32);
+    let c = 2.0f32 - freq * freq;
     let (mut s0, mut s1) = if win_type < 2 {
         (0.0f32, freq)
     } else {
@@ -458,10 +388,10 @@ pub fn silk_apply_sine_window_flp(px_win: &mut [f32], px: &[f32], win_type: i32,
     for k in (0..length).step_by(4) {
         px_win[k] = px[k] * 0.5 * (s0 + s1);
         px_win[k + 1] = px[k + 1] * s1;
-        s0 = c.mul_add(s1, -s0);
+        s0 = c * s1 - s0;
         px_win[k + 2] = px[k + 2] * 0.5 * (s1 + s0);
         px_win[k + 3] = px[k + 3] * s0;
-        s1 = c.mul_add(s0, -s1);
+        s1 = c * s0 - s1;
     }
 }
 
@@ -473,33 +403,5 @@ pub fn silk_warped_autocorrelation_flp(
     warping: f32,
     order: usize,
 ) {
-    const N: usize = crate::silk::define::MAX_SHAPE_LPC_ORDER + 1;
-    let mut state = [0.0f64; N];
-    let mut c = [0.0f64; N];
-    let warping = f64::from(warping);
-    for &x in input {
-        let mut tmp1 = f64::from(x);
-        for i in (0..order).step_by(2) {
-            // Two products, as in libopus, for a shorter dependency chain.
-            let tmp2 = f64::mul_add(
-                warping,
-                -tmp1,
-                f64::mul_add(warping, state[i + 1], state[i]),
-            );
-            state[i] = tmp1;
-            c[i] = f64::mul_add(state[0], tmp1, c[i]);
-            tmp1 = f64::mul_add(
-                warping,
-                -tmp2,
-                f64::mul_add(warping, state[i + 2], state[i + 1]),
-            );
-            state[i + 1] = tmp2;
-            c[i + 1] = f64::mul_add(state[0], tmp2, c[i + 1]);
-        }
-        state[order] = tmp1;
-        c[order] = f64::mul_add(state[0], tmp1, c[order]);
-    }
-    for (o, &v) in corr[..=order].iter_mut().zip(&c) {
-        *o = v as f32;
-    }
+    crate::silk::simd_enc::silk_warped_autocorr_flp_simd(corr, input, warping, order);
 }

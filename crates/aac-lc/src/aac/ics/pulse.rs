@@ -12,7 +12,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::errors::Result;
-use crate::io::ReadBitsLtr;
+use crate::io::BitReaderLtr;
 
 use crate::aac::common::{MAX_SFBS, MAX_WINDOWS};
 
@@ -48,7 +48,7 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    pub fn read<B: ReadBitsLtr>(bs: &mut B) -> Result<Option<Self>> {
+    pub fn read(bs: &mut BitReaderLtr<'_>) -> Result<Option<Self>> {
         let pulse_data_present = bs.read_bool()?;
 
         if !pulse_data_present {

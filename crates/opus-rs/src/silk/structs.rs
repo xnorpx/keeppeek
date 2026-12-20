@@ -234,8 +234,12 @@ impl Default for SilkLPState {
 /// float encoder, `opus_int16` in the fixed-point one (`silk-fixed`).
 #[cfg(not(feature = "silk-fixed"))]
 pub type SilkXBufSample = f32;
+#[cfg(not(feature = "silk-fixed"))]
+const ZERO_X_BUF_SAMPLE: SilkXBufSample = 0.0;
 #[cfg(feature = "silk-fixed")]
 pub type SilkXBufSample = i16;
+#[cfg(feature = "silk-fixed")]
+const ZERO_X_BUF_SAMPLE: SilkXBufSample = 0;
 
 pub struct SilkEncoderStateCommon {
     /// libopus `silk_encoder_state.arch`: the level whose arithmetic the
@@ -340,7 +344,7 @@ impl SilkEncoderStateCommon {
         input_tilt_q15: 0,
         n_states_delayed_decision: 0,
         prev_lag: 0,
-        x_buf: [0 as SilkXBufSample; 2 * MAX_FRAME_LENGTH + LA_SHAPE_MAX],
+        x_buf: [ZERO_X_BUF_SAMPLE; 2 * MAX_FRAME_LENGTH + LA_SHAPE_MAX],
         x_buf_idx: 0,
         prev_nlsf_q15: [0; MAX_LPC_ORDER],
         nlsf_mu_q20: 0,

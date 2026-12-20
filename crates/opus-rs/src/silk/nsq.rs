@@ -1,6 +1,5 @@
 use crate::silk::define::*;
 use crate::silk::macros::*;
-use crate::silk::sigproc_fix::*;
 use crate::silk::structs::*;
 use crate::silk::tables::*;
 
@@ -70,13 +69,12 @@ pub fn silk_nsq(
                     .max(0);
                 start_idx = start_idx_signed as usize;
 
-                silk_lpc_analysis_filter(
+                crate::silk::simd_enc::silk_lpc_analysis_filter_i16(
                     &mut s_ltp[start_idx..],
                     &nsq.xq[start_idx + k * ps_enc_c.subfr_length as usize..],
                     a_q12,
                     (ps_enc_c.ltp_mem_length as usize) - start_idx,
                     ps_enc_c.predict_lpc_order as usize,
-                    0,
                 );
                 nsq.rewhite_flag = 1;
                 nsq.s_ltp_buf_idx = ps_enc_c.ltp_mem_length;
@@ -159,9 +157,11 @@ pub fn silk_nsq_scale_states(
     let mut inv_gain_q31 = silk_inverse32_varq(if gains_q16[k] > 1 { gains_q16[k] } else { 1 }, 47);
 
     let inv_gain_q26 = silk_rshift_round(inv_gain_q31, 5);
-    for i in 0..subfr_length {
-        x_sc_q10[i] = silk_smulww(x16[i] as i32, inv_gain_q26);
-    }
+    crate::silk::simd_enc::silk_scale_i16_smulww(
+        &mut x_sc_q10[..subfr_length],
+        &x16[..subfr_length],
+        inv_gain_q26,
+    );
 
     if nsq.rewhite_flag != 0 {
         if k == 0 {
@@ -170,9 +170,12 @@ pub fn silk_nsq_scale_states(
         let start = (nsq.s_ltp_buf_idx as usize)
             .wrapping_sub(lag)
             .wrapping_sub(LTP_ORDER / 2);
-        for i in start..nsq.s_ltp_buf_idx as usize {
-            s_ltp_q15[i] = silk_smulwb(inv_gain_q31, s_ltp[i] as i32);
-        }
+        let end = nsq.s_ltp_buf_idx as usize;
+        crate::silk::simd_enc::silk_scale_i16_smulwb(
+            &mut s_ltp_q15[start..end],
+            &s_ltp[start..end],
+            inv_gain_q31,
+        );
     }
 
     if gains_q16[k] != nsq.prev_gain_q16 {
@@ -183,17 +186,21 @@ pub fn silk_nsq_scale_states(
         );
 
         let shp_start = (nsq.s_ltp_shp_buf_idx - ltp_mem_length as i32) as usize;
-        for i in shp_start..nsq.s_ltp_shp_buf_idx as usize {
-            nsq.s_ltp_shp_q14[i] = silk_smulww(gain_adj_q16, nsq.s_ltp_shp_q14[i]);
-        }
+        let shp_end = nsq.s_ltp_shp_buf_idx as usize;
+        crate::silk::simd_enc::silk_scale_i32_smulww_inplace(
+            &mut nsq.s_ltp_shp_q14[shp_start..shp_end],
+            gain_adj_q16,
+        );
 
         if signal_type == TYPE_VOICED && nsq.rewhite_flag == 0 {
             let ltp_start = (nsq.s_ltp_buf_idx as usize)
                 .wrapping_sub(lag)
                 .wrapping_sub(LTP_ORDER / 2);
-            for slot in &mut s_ltp_q15[ltp_start..nsq.s_ltp_buf_idx as usize] {
-                *slot = silk_smulww(gain_adj_q16, *slot);
-            }
+            let ltp_end = nsq.s_ltp_buf_idx as usize;
+            crate::silk::simd_enc::silk_scale_i32_smulww_inplace(
+                &mut s_ltp_q15[ltp_start..ltp_end],
+                gain_adj_q16,
+            );
         }
 
         nsq.s_lf_ar_q14 = silk_smulww(gain_adj_q16, nsq.s_lf_ar_q14);

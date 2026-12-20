@@ -121,24 +121,34 @@ pub fn silk_cng(
 
     // Shape it with the background's spectrum and add it.
     sig_q14[..MAX_LPC_ORDER].copy_from_slice(&cng.cng_synth_state);
-    for i in 0..length {
-        let mut lpc_pred_q10 = silk_rshift(order as i32, 1);
-        for j in 0..order {
-            lpc_pred_q10 = silk_smlawb(
-                lpc_pred_q10,
-                sig_q14[MAX_LPC_ORDER + i - j - 1],
-                a_q12[j] as i32,
+    if !crate::silk::simd_dec::lpc_synth_inplace_simd(
+        &mut sig_q14,
+        &a_q12,
+        order,
+        gain_q10,
+        frame,
+        length,
+        true,
+    ) {
+        for i in 0..length {
+            let mut lpc_pred_q10 = silk_rshift(order as i32, 1);
+            for j in 0..order {
+                lpc_pred_q10 = silk_smlawb(
+                    lpc_pred_q10,
+                    sig_q14[MAX_LPC_ORDER + i - j - 1],
+                    a_q12[j] as i32,
+                );
+            }
+            sig_q14[MAX_LPC_ORDER + i] = silk_add_sat32(
+                sig_q14[MAX_LPC_ORDER + i],
+                silk_lshift_sat32(lpc_pred_q10, 4),
             );
+            let noise = silk_sat16(silk_rshift_round(
+                silk_smulww(sig_q14[MAX_LPC_ORDER + i], gain_q10),
+                8,
+            )) as i16;
+            frame[i] = silk_add_sat16(frame[i], noise);
         }
-        sig_q14[MAX_LPC_ORDER + i] = silk_add_sat32(
-            sig_q14[MAX_LPC_ORDER + i],
-            silk_lshift_sat32(lpc_pred_q10, 4),
-        );
-        let noise = silk_sat16(silk_rshift_round(
-            silk_smulww(sig_q14[MAX_LPC_ORDER + i], gain_q10),
-            8,
-        )) as i16;
-        frame[i] = silk_add_sat16(frame[i], noise);
     }
     cng.cng_synth_state
         .copy_from_slice(&sig_q14[length..length + MAX_LPC_ORDER]);

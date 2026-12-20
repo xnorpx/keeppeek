@@ -469,37 +469,62 @@ impl SilkDecoder {
         // Number of output samples.
         let n_out =
             n_dec * ctrl.api_sample_rate as usize / (self.channel_state[0].fs_khz as usize * 1000);
-        let mut resampled = [0i16; 48 * MAX_FRAME_LENGTH_MS];
-        let resample_out = &mut resampled[..n_out];
-
+        let mut resampled0 = [0i16; 48 * MAX_FRAME_LENGTH_MS];
         let resample = |state: &mut SilkDecoderState, out: &mut [i16], inp: &[i16]| {
             state.resampler_state.process(out, inp, inp.len() as i32)
         };
-        for n in 0..api_channels.min(ctrl.n_channels_internal as usize) {
+        let n_int = ctrl.n_channels_internal as usize;
+        if api_channels == 1 {
+            let r0 = &mut resampled0[..n_out];
             ret += resample(
-                &mut self.channel_state[n],
-                resample_out,
-                &self.w_silk_buf[n][1..1 + n_dec],
+                &mut self.channel_state[0],
+                r0,
+                &self.w_silk_buf[0][1..1 + n_dec],
             );
-            // Interleave if stereo output and stereo stream.
-            to_float(&mut samples_out[n..], api_channels, resample_out);
-        }
-
-        // Create two channel output from a mono stream.
-        if api_channels == 2 && ctrl.n_channels_internal == 1 {
+            crate::silk::simd_dec::i16_to_f32_simd(r0, samples_out);
+        } else if api_channels == 2 && n_int == 2 {
+            let mut resampled1 = [0i16; 48 * MAX_FRAME_LENGTH_MS];
+            let r0 = &mut resampled0[..n_out];
+            let r1 = &mut resampled1[..n_out];
+            ret += resample(
+                &mut self.channel_state[0],
+                r0,
+                &self.w_silk_buf[0][1..1 + n_dec],
+            );
+            ret += resample(
+                &mut self.channel_state[1],
+                r1,
+                &self.w_silk_buf[1][1..1 + n_dec],
+            );
+            crate::silk::simd_dec::i16_stereo_to_f32_simd(r0, r1, samples_out);
+        } else if api_channels == 2 && n_int == 1 {
+            let r0 = &mut resampled0[..n_out];
+            ret += resample(
+                &mut self.channel_state[0],
+                r0,
+                &self.w_silk_buf[0][1..1 + n_dec],
+            );
             if stereo_to_mono {
-                // Resample the right channel for a newly collapsed stereo
-                // stream, in case it was not collapsing when it switched.
+                let mut resampled1 = [0i16; 48 * MAX_FRAME_LENGTH_MS];
+                let r1 = &mut resampled1[..n_out];
                 ret += resample(
                     &mut self.channel_state[1],
-                    resample_out,
+                    r1,
                     &self.w_silk_buf[0][1..1 + n_dec],
                 );
-                to_float(&mut samples_out[1..], 2, resample_out);
+                crate::silk::simd_dec::i16_stereo_to_f32_simd(r0, r1, samples_out);
             } else {
-                for i in 0..n_out {
-                    samples_out[1 + 2 * i] = samples_out[2 * i];
-                }
+                crate::silk::simd_dec::i16_mono_to_stereo_f32_simd(r0, samples_out);
+            }
+        } else {
+            let resample_out = &mut resampled0[..n_out];
+            for n in 0..api_channels.min(n_int) {
+                ret += resample(
+                    &mut self.channel_state[n],
+                    resample_out,
+                    &self.w_silk_buf[n][1..1 + n_dec],
+                );
+                to_float(&mut samples_out[n..], api_channels, resample_out);
             }
         }
 

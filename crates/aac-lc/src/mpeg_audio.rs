@@ -1,7 +1,7 @@
 //! Minimal MPEG-4 AudioSpecificConfig and ADTS header parser for AAC-LC.
 
 use crate::errors::{Result, decode_error, unsupported_error};
-use crate::io::{BitReaderLtr, ReadBitsLtr};
+use crate::io::BitReaderLtr;
 
 /// MPEG-4 Audio Object Types referenced by the AAC-LC decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
