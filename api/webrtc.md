@@ -23,16 +23,15 @@ being checked.
 
 ## Channels
 
-| SCTP stream ID | Label             | Delivery                       | Payload                           |
-| -------------- | ----------------- | ------------------------------ | --------------------------------- |
-| `0`            | `control-channel` | Ordered and reliable           | Binary protobuf `ControlEnvelope` |
-| `1`            | `reliable-data`   | Ordered and reliable           | Binary protobuf `Message`         |
-| `2`            | `unreliable-data` | Unordered, `maxRetransmits: 0` | Binary protobuf `Message`         |
+| SCTP stream ID | Label                | Delivery                       | Payload                           |
+| -------------- | -------------------- | ------------------------------ | --------------------------------- |
+| `0`            | `control-channel`    | Ordered and reliable           | Binary protobuf `ControlEnvelope` |
+| `1`            | `reliable-data`      | Ordered and reliable           | Binary protobuf `Message`         |
+| `2`            | `unreliable-data`    | Unordered, `maxRetransmits: 0` | Binary protobuf `Message`         |
+| `3`            | `stored-media`       | Unordered and reliable         | Binary protobuf `Message`         |
+| `4`            | `stored-media-scrub` | Unordered, `maxRetransmits: 2` | Binary protobuf `Message`         |
 
-All three channels are pre-negotiated. Both peers create the matching channels locally before
-offer/answer exchange. The complete SCTP topology, RTP `StreamId` allocation, and ICE Lite
-offer/answer rules are defined in [sdp-offer.md](sdp-offer.md). KeepPeek always answers a
-client offer and does not use trickle ICE.
+Base channels `0` through `2` are required. Channels `3` and `4` isolate stored-media delivery from `reliable-data` and avoid head-of-line blocking across seeks and fragments when the server advertises `keeppeek.stored-media-channels.v1`. Both peers create their supported channels locally before offer/answer exchange. The complete SCTP topology, RTP `StreamId` allocation, and ICE Lite offer/answer rules are defined in [sdp-offer.md](sdp-offer.md). KeepPeek always answers a client offer and does not use trickle ICE.
 
 All messages on the `control-channel` are binary protobuf `ControlEnvelope` messages. This avoids
 heavy JSON serialization over the unthrottled WebRTC connection and allows native clients to use
@@ -998,9 +997,15 @@ seeks.
 `OpenStoredMedia` creates one cursor identified by the client-chosen `stored_media_id`. That ID
 must be unique among the connection's active stored-media cursors and is distinct from source,
 subscription, stream-binding, and HTTP session IDs. The request selects a stable `source_id`, a
-stored stream, an absolute Unix timestamp in milliseconds, an optional exclusive end timestamp,
+stored stream (`"main"`, `"sub"`, or `"auto"`/`"recorded"`/empty when `keeppeek.stored-media-auto-stream.v1` is advertised), an absolute Unix timestamp in milliseconds, an optional exclusive end timestamp,
 a mode, a media channel, and zero or more timed-data routes. A finite positive
 `playback_rate` is required. When present, the end timestamp must follow the initial timestamp.
+
+When `stream_id` selects automatic best-stream playback (`"auto"`, `"recorded"`, or empty), the
+server prefers `"main"` wherever indexed and silently bridges missing `"main"` spans with `"sub"`.
+When a cursor opens in `SCRUB` mode on `DATA_CHANNEL_KIND_STORED_MEDIA_SCRUB` and later switches
+to `PLAYBACK` via `SetStoredMediaPlayback`, playback fMP4 delivery automatically upgrades to the
+lossless `DATA_CHANNEL_KIND_STORED_MEDIA` channel.
 
 KeepPeek answers a successful open with `StoredMediaState` using the same request ID. The initial
 generation is nonzero. `requested_timestamp_ms` is the requested cursor position, while

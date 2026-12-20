@@ -70,6 +70,7 @@ impl Fixture {
             source_id: "127.0.0.1",
             stream_id: "main",
             recording_stream_id: "front-door/sub",
+            fallback_recording_stream_id: None,
             requested_time_ms: 10_000,
             end_time_ms: None,
             mode: proto::StoredMediaMode::Playback,

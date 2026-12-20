@@ -145,6 +145,14 @@
 	let recordedPlayer = $state<HTMLElement | null>(null);
 	let decodedVideoWidth = $state(0);
 	let decodedVideoHeight = $state(0);
+	let decodedQualityBadge = $derived.by(() => {
+		const maxEdge = Math.max(decodedVideoWidth, decodedVideoHeight);
+		if (maxEdge <= 0) return null;
+		if (maxEdge >= 3800) return '4K';
+		if (maxEdge >= 2500) return '2K';
+		if (maxEdge >= 1280) return 'HD';
+		return 'SD';
+	});
 	let playbackVolume = $state(1);
 	let storedPlayback = $state.raw<StoredMediaPlayback | null>(null);
 	let playbackUrl: string | null = $state(null);
@@ -232,6 +240,7 @@
 	let eventSearchAvailable = $state(false);
 	let eventWorkflowAvailable = $state(false);
 	let bookmarksAvailable = $state(false);
+	let autoStreamSupported = $state(false);
 	let stillPreviewUrl = $state<string | null>(null);
 	let stillPreviewBitmap = $state.raw<ImageBitmap | null>(null);
 	let scrubPreviewCanvas = $state<HTMLCanvasElement | null>(null);
@@ -558,6 +567,7 @@
 			eventSearchAvailable = capabilityIds.includes('keeppeek.event-search');
 			eventWorkflowAvailable = capabilityIds.includes(EVENT_WORKFLOW_CAPABILITY);
 			bookmarksAvailable = capabilityIds.includes('keeppeek.bookmarks.v1');
+			autoStreamSupported = capabilityIds.includes('keeppeek.stored-media-auto-stream.v1');
 			if (capabilityIds.length === 0) {
 				if (capabilitiesSeen) reconnectPending = true;
 				return;
@@ -1177,10 +1187,14 @@
 		if (rejected) {
 			return `${streamLabel(rejected.stream)} uses ${rejected.encoding}, which this browser cannot decode. Playing ${streamLabel(selection.selectedStream)} instead.`;
 		}
-		if (requestedStream && requestedStream !== selection.selectedStream) {
-			return `${streamLabel(requestedStream)} has no indexed recording near this moment. Playing ${streamLabel(selection.selectedStream)} instead.`;
-		}
 		return null;
+	}
+
+	function requestedOpenStreamId(segmentStream: RecordedStreamId): RecordedStreamId | 'auto' {
+		if (autoStreamSupported && displayedQualityPreference !== 'sub') {
+			return 'auto';
+		}
+		return segmentStream;
 	}
 
 	function unsupportedRecordedPlaybackMessage(selection: RecordedStreamSelection): string {
@@ -1673,7 +1687,7 @@
 		try {
 			playback = await controlClient.openStoredMedia({
 				sourceId: cameraId,
-				streamId: segment.stream,
+				streamId: requestedOpenStreamId(segment.stream),
 				timestampMs,
 				endTimeMs: dayEndMs,
 				playing: false,
@@ -2080,7 +2094,7 @@
 				selectedPlaybackVariant = fallbackStream;
 				stream = fallbackStream;
 				playerError = null;
-				playbackNotice = `${safePlaybackFailure(message, failedSegment.stream)} Playing ${streamLabel(fallbackStream)} instead.`;
+				playbackNotice = null;
 				playbackFailureHandling = false;
 				await selectSegment(target.segment, target.offsetSeconds, play);
 				updateUrl();
@@ -2337,13 +2351,8 @@
 		}
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
-			if (!selection.rejectedStreams.some((candidate) => candidate.stream === next)) {
-				playbackNotice = `${streamLabel(next)} has no indexed recording on this date. Playing ${streamLabel(selection.selectedStream)} instead.`;
-			}
-			return;
-		}
-		if (playbackNotice?.includes('has no indexed recording on this date.')) {
 			playbackNotice = null;
+			return;
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
 		savePlaybackPreferences(window.localStorage, playbackPreferences);
@@ -2722,7 +2731,7 @@
 		try {
 			playback = await controlClient.openStoredMedia({
 				sourceId: cameraId,
-				streamId: segment.stream,
+				streamId: requestedOpenStreamId(segment.stream),
 				timestampMs: requestedTimestampMs,
 				endTimeMs: dayEndMs,
 				playing: play,
@@ -4166,9 +4175,19 @@
 									</FocusedMediaViewport>
 									<span
 										data-camera-name
-										class="pointer-events-none absolute right-3 bottom-3 z-20 max-w-[calc(100%-1.5rem)] truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+										class="pointer-events-none absolute right-3 bottom-3 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
 									>
-										{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}
+										<span class="truncate"
+											>{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}</span
+										>
+										{#if decodedQualityBadge}
+											<span
+												data-recording-quality
+												class="shrink-0 rounded-xs bg-white/15 px-1 py-0.5 font-mono text-[10px] leading-none font-medium tracking-wide text-white/90"
+											>
+												{decodedQualityBadge}
+											</span>
+										{/if}
 									</span>
 									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
 										<div

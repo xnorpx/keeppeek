@@ -30,6 +30,8 @@ describe('server capability contract', () => {
 			'keeppeek.usage-reporting.v1',
 			'keeppeek.mcp-access.v1',
 			'stored-media-keyframe-preview.v1',
+			'keeppeek.stored-media-channels.v1',
+			'keeppeek.stored-media-auto-stream.v1',
 			'keeppeek.identity.v1',
 			'keeppeek.camera-access.v1',
 			'keeppeek.rules.v1',

@@ -110,6 +110,12 @@ const MAX_TRACK_ID_BYTES: usize = 64;
 const CONTROL_CHANNEL_LABEL: &str = "control-channel";
 const RELIABLE_DATA_CHANNEL_LABEL: &str = "reliable-data";
 const UNRELIABLE_DATA_CHANNEL_LABEL: &str = "unreliable-data";
+const STORED_MEDIA_CHANNEL_LABEL: &str = "stored-media";
+const STORED_MEDIA_SCRUB_CHANNEL_LABEL: &str = "stored-media-scrub";
+const STORED_MEDIA_SCRUB_MAX_RETRANSMITS: u16 = 2;
+/// Caps in-flight SCTP bytes per stored-media channel so seeks drop stale queued chunks locally.
+const STORED_MEDIA_SCTP_BUFFER_CAP_BYTES: usize = 256 * 1_024;
+const STORED_MEDIA_SCTP_LOW_WATERMARK_BYTES: usize = 64 * 1_024;
 pub(crate) const MAX_CONTROL_MESSAGE_BYTES: usize = 64 * 1_024;
 const MAX_DATA_MESSAGE_BYTES: usize = 64 * 1_024;
 const API_MEDIA_FRAME_CHUNK_BYTES: usize = 48 * 1_024;
@@ -119,9 +125,11 @@ struct SessionChannels {
     control: ChannelId,
     reliable_data: ChannelId,
     unreliable_data: ChannelId,
+    stored_media: ChannelId,
+    stored_media_scrub: ChannelId,
 }
 
-fn session_channel_configs() -> [ChannelConfig; 3] {
+fn session_channel_configs() -> [ChannelConfig; 5] {
     [
         ChannelConfig {
             label: CONTROL_CHANNEL_LABEL.to_owned(),
@@ -140,19 +148,45 @@ fn session_channel_configs() -> [ChannelConfig; 3] {
             negotiated: Some(2),
             ..ChannelConfig::default()
         },
+        ChannelConfig {
+            label: STORED_MEDIA_CHANNEL_LABEL.to_owned(),
+            ordered: false,
+            reliability: Reliability::Reliable,
+            negotiated: Some(3),
+            ..ChannelConfig::default()
+        },
+        ChannelConfig {
+            label: STORED_MEDIA_SCRUB_CHANNEL_LABEL.to_owned(),
+            ordered: false,
+            reliability: Reliability::MaxRetransmits {
+                retransmits: STORED_MEDIA_SCRUB_MAX_RETRANSMITS,
+            },
+            negotiated: Some(4),
+            ..ChannelConfig::default()
+        },
     ]
 }
 
 fn configure_session_channels(rtc: &mut Rtc) -> SessionChannels {
     let mut direct = rtc.direct_api();
-    let [control_config, reliable_config, unreliable_config] = session_channel_configs();
+    let [
+        control_config,
+        reliable_config,
+        unreliable_config,
+        stored_media_config,
+        stored_media_scrub_config,
+    ] = session_channel_configs();
     let control = direct.create_data_channel(control_config);
     let reliable_data = direct.create_data_channel(reliable_config);
     let unreliable_data = direct.create_data_channel(unreliable_config);
+    let stored_media = direct.create_data_channel(stored_media_config);
+    let stored_media_scrub = direct.create_data_channel(stored_media_scrub_config);
     SessionChannels {
         control,
         reliable_data,
         unreliable_data,
+        stored_media,
+        stored_media_scrub,
     }
 }
 
@@ -290,6 +324,23 @@ pub(crate) struct ControlDispatch {
 pub(crate) enum DataChannelTarget {
     Reliable,
     Unreliable,
+    StoredMedia,
+    StoredMediaScrub,
+}
+
+impl DataChannelTarget {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Reliable => 1 << 0,
+            Self::Unreliable => 1 << 1,
+            Self::StoredMedia => 1 << 2,
+            Self::StoredMediaScrub => 1 << 3,
+        }
+    }
+
+    const fn is_stored_media_paced(self) -> bool {
+        matches!(self, Self::StoredMedia | Self::StoredMediaScrub)
+    }
 }
 
 #[derive(Debug)]
@@ -1534,10 +1585,17 @@ impl ApiMediaRuntime {
             let channel_id = match target {
                 DataChannelTarget::Reliable => channels.reliable_data,
                 DataChannelTarget::Unreliable => channels.unreliable_data,
+                DataChannelTarget::StoredMedia => channels.stored_media,
+                DataChannelTarget::StoredMediaScrub => channels.stored_media_scrub,
             };
             let Some(mut channel) = rtc.channel(channel_id) else {
                 anyhow::bail!("WebRTC data channel disappeared before queued delivery");
             };
+            if target.is_stored_media_paced()
+                && channel.buffered_amount() >= STORED_MEDIA_SCTP_BUFFER_CAP_BYTES
+            {
+                return Ok(false);
+            }
             Ok(channel.write(true, payload)?)
         })
     }
@@ -1547,13 +1605,19 @@ impl ApiMediaRuntime {
         now: impl Fn() -> Instant,
         mut write: impl FnMut(DataChannelTarget, &[u8]) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
+        let mut blocked_targets: u8 = 0;
+        let mut deferred = VecDeque::new();
         while let Some(queued) = self.outbound.pop_front() {
             let message = match queued {
-                QueuedApiData::Complete {
-                    group: _,
-                    completion,
-                } => {
-                    completion.finish();
+                QueuedApiData::Complete { group, completion } => {
+                    if deferred
+                        .iter()
+                        .any(|item: &QueuedApiData| item.group() == group)
+                    {
+                        deferred.push_back(QueuedApiData::Complete { group, completion });
+                    } else {
+                        completion.finish();
+                    }
                     continue;
                 }
                 QueuedApiData::Message(message) => message,
@@ -1568,6 +1632,10 @@ impl ApiMediaRuntime {
                     .saturating_sub(message.payload.value.len());
                 continue;
             }
+            if blocked_targets & message.target.bit() != 0 {
+                deferred.push_back(QueuedApiData::Message(message));
+                continue;
+            }
             let wrote = message
                 .payload
                 .deliver(|payload| write(message.target, payload))
@@ -1576,13 +1644,15 @@ impl ApiMediaRuntime {
                 self.permits.remember(message.payload.permit.as_ref())?;
             }
             if wrote == Some(false) {
-                self.outbound.push_front(QueuedApiData::Message(message));
-                break;
+                blocked_targets |= message.target.bit();
+                deferred.push_back(QueuedApiData::Message(message));
+                continue;
             }
             self.outbound_bytes = self
                 .outbound_bytes
                 .saturating_sub(message.payload.value.len());
         }
+        self.outbound = deferred;
         Ok(())
     }
 
@@ -6415,6 +6485,10 @@ fn drain_api_outputs(
                     RELIABLE_DATA_CHANNEL_LABEL
                 } else if channel_id == channels.unreliable_data {
                     UNRELIABLE_DATA_CHANNEL_LABEL
+                } else if channel_id == channels.stored_media {
+                    STORED_MEDIA_CHANNEL_LABEL
+                } else if channel_id == channels.stored_media_scrub {
+                    STORED_MEDIA_SCRUB_CHANNEL_LABEL
                 } else {
                     anyhow::bail!("unexpected WebRTC data channel opened");
                 };
@@ -6422,6 +6496,13 @@ fn drain_api_outputs(
                     anyhow::bail!(
                         "WebRTC data channel label '{label}' does not match '{expected_label}'"
                     );
+                }
+                if (channel_id == channels.stored_media
+                    || channel_id == channels.stored_media_scrub)
+                    && let Some(mut channel) = rtc.channel(channel_id)
+                {
+                    channel
+                        .set_buffered_amount_low_threshold(STORED_MEDIA_SCTP_LOW_WATERMARK_BYTES);
                 }
                 if channel_id == channels.control {
                     let handler = control
@@ -6503,6 +6584,9 @@ fn drain_api_outputs(
                         "rejected API data message"
                     );
                 }
+            }
+            Output::Event(Event::ChannelBufferedAmountLow(_)) => {
+                flushed_pending = false;
             }
             Output::Event(Event::ChannelClose(channel_id)) if channel_id == channels.control => {
                 anyhow::bail!("WebRTC control channel closed")
@@ -9125,7 +9209,13 @@ mod tests {
 
     #[test]
     fn canonical_session_channels_use_the_documented_sctp_topology() {
-        let [control, reliable, unreliable] = session_channel_configs();
+        let [
+            control,
+            reliable,
+            unreliable,
+            stored_media,
+            stored_media_scrub,
+        ] = session_channel_configs();
 
         assert_eq!(control.label, "control-channel");
         assert_eq!(control.negotiated, Some(0));
@@ -9142,6 +9232,52 @@ mod tests {
             unreliable.reliability,
             Reliability::MaxRetransmits { retransmits: 0 }
         );
+        assert_eq!(stored_media.label, "stored-media");
+        assert_eq!(stored_media.negotiated, Some(3));
+        assert!(!stored_media.ordered);
+        assert_eq!(stored_media.reliability, Reliability::Reliable);
+        assert_eq!(stored_media_scrub.label, "stored-media-scrub");
+        assert_eq!(stored_media_scrub.negotiated, Some(4));
+        assert!(!stored_media_scrub.ordered);
+        assert_eq!(
+            stored_media_scrub.reliability,
+            Reliability::MaxRetransmits { retransmits: 2 }
+        );
+    }
+
+    #[test]
+    fn blocked_stored_media_channel_does_not_head_of_line_block_reliable_data() {
+        let mut media = ApiMediaRuntime::default();
+        media
+            .enqueue(vec![
+                OutboundDataMessage {
+                    permit: None,
+                    target: DataChannelTarget::StoredMedia,
+                    group: "stored:1".into(),
+                    message: test_event_data_message(),
+                },
+                OutboundDataMessage {
+                    permit: None,
+                    target: DataChannelTarget::Reliable,
+                    group: "snapshot:front".into(),
+                    message: test_event_data_message(),
+                },
+            ])
+            .unwrap();
+
+        let mut delivered = Vec::new();
+        media
+            .flush_data_queue(Instant::now, |target, _| {
+                if target == DataChannelTarget::StoredMedia {
+                    return Ok(false);
+                }
+                delivered.push(target);
+                Ok(true)
+            })
+            .unwrap();
+
+        assert_eq!(delivered, vec![DataChannelTarget::Reliable]);
+        assert_eq!(media.outbound.len(), 1);
     }
 
     #[test]

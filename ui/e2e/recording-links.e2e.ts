@@ -149,16 +149,12 @@ test('same-route links and browser back/forward restore each moment without relo
 	expect(requests.createAuthorizations).toHaveLength(1);
 });
 
-test('an unavailable requested stream is explained without changing the linked preference', async ({
+test('an unavailable requested stream silently plays the available recording without changing the linked preference', async ({
 	page
 }) => {
 	const requests = await mockKeepModes(page, 1);
 	await page.goto(`/keep?camera=front-door&stream=sub&at=${momentMs}`);
-	await expect(
-		page.getByRole('status').filter({
-			hasText: 'Sub has no indexed recording near this moment. Playing Main instead.'
-		})
-	).toBeVisible();
+	await expect(page.getByText(/Playing Main instead\./)).toHaveCount(0);
 	await expect(page.getByLabel('Quality')).toHaveValue('sub');
 	await expect(page).toHaveURL(/stream=sub/);
 	await expect

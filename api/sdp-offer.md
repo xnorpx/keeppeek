@@ -50,13 +50,17 @@ for, request, or accept later candidates. Client candidates present in the offer
 The offer must contain exactly one SCTP-capable `m=application` section for WebRTC data
 channels. It must have an SDP `a=mid` distinct from every RTP media MID in the offer.
 
-The client and server each create these three channels locally before offer/answer exchange:
+The client and server pre-negotiate these base channels locally before offer/answer exchange, plus optional stored-media channels when supported:
 
-| SCTP stream ID | Label             | Negotiated | Delivery                           | Payload                                    |
-| -------------- | ----------------- | ---------- | ---------------------------------- | ------------------------------------------ |
-| `0`            | `control-channel` | `true`     | Ordered and reliable               | Binary protobuf `ControlEnvelope` messages |
-| `1`            | `reliable-data`   | `true`     | Ordered and reliable               | Binary `Message` messages                  |
-| `2`            | `unreliable-data` | `true`     | Unordered with `maxRetransmits: 0` | Binary `Message` messages                  |
+| SCTP stream ID | Label                | Negotiated | Delivery                           | Payload                                    |
+| -------------- | -------------------- | ---------- | ---------------------------------- | ------------------------------------------ |
+| `0`            | `control-channel`    | `true`     | Ordered and reliable               | Binary protobuf `ControlEnvelope` messages |
+| `1`            | `reliable-data`      | `true`     | Ordered and reliable               | Binary `Message` messages                  |
+| `2`            | `unreliable-data`    | `true`     | Unordered with `maxRetransmits: 0` | Binary `Message` messages                  |
+| `3`            | `stored-media`       | `true`     | Unordered and reliable             | Binary `Message` stored playback chunks    |
+| `4`            | `stored-media-scrub` | `true`     | Unordered with `maxRetransmits: 2` | Binary `Message` scrub preview chunks      |
+
+Channels `3` and `4` are optional for compatibility with older peers. A client selects `DATA_CHANNEL_KIND_STORED_MEDIA` or `DATA_CHANNEL_KIND_STORED_MEDIA_SCRUB` only when the server advertises `keeppeek.stored-media-channels.v1`. Older clients that create only channels `0` through `2` continue using `reliable-data` without interruption.
 
 The SCTP stream ID namespace is separate from the SDP MID namespace. A data-channel stream ID
 and an SDP MID may happen to contain the same characters, but they identify unrelated protocol

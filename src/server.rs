@@ -1618,6 +1618,8 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
         "keeppeek.event-search".to_owned(),
         "keeppeek.event-publication.v1".to_owned(),
         "stored-media-keyframe-preview.v1".to_owned(),
+        "keeppeek.stored-media-channels.v1".to_owned(),
+        "keeppeek.stored-media-auto-stream.v1".to_owned(),
     ];
     if state.catalog.is_some() {
         capability_ids.push(stored_frame_step::CAPABILITY_ID.to_owned());
@@ -1919,6 +1921,8 @@ fn proto_camera_stored_media_source(
             delivery_channels: vec![
                 proto::DataChannelKind::ReliableData as i32,
                 proto::DataChannelKind::UnreliableData as i32,
+                proto::DataChannelKind::StoredMedia as i32,
+                proto::DataChannelKind::StoredMediaScrub as i32,
             ],
         })
         .collect::<Vec<_>>();
@@ -4088,6 +4092,7 @@ struct StoredMediaBatchRequest<'a> {
     source_id: &'a str,
     stream_id: &'a str,
     recording_stream_id: &'a str,
+    fallback_recording_stream_id: Option<&'a str>,
     requested_time_ms: i64,
     end_time_ms: Option<i64>,
     mode: proto::StoredMediaMode,
@@ -5029,13 +5034,13 @@ fn stored_media_batch(
         .end_time_ms
         .map_or(buffer_end, |end_time_ms| end_time_ms.min(buffer_end));
     let query_end = delivery_end.max(lookup_end);
-    let (mut fragments, _fragment_leases) = catalog
-        .leased_media_fragments_in_range(
-            request.recording_stream_id,
-            request.requested_time_ms,
-            query_end,
-        )
-        .map_err(|error| stored_catalog_error("query stored media fragments", error))?;
+    let (mut fragments, _fragment_leases) = leased_stored_media_fragments(
+        catalog,
+        request.recording_stream_id,
+        request.fallback_recording_stream_id,
+        request.requested_time_ms,
+        query_end,
+    )?;
     let selected = fragments
         .iter()
         .filter(|fragment| fragment.start_ms < lookup_end)
@@ -5048,7 +5053,9 @@ fn stored_media_batch(
                 "stored media timestamp is unavailable",
             )
         })?;
-    fragments.retain(|fragment| fragment.start_ms < delivery_end);
+    fragments.retain(|fragment| {
+        fragment.start_ms >= selected.start_ms && fragment.start_ms < delivery_end
+    });
     if fragments.is_empty() {
         fragments.push(selected.clone());
     }
@@ -5062,6 +5069,80 @@ fn stored_media_batch(
     )
 }
 
+fn fragment_end_ms(fragment: &CatalogMediaFragment) -> i64 {
+    fragment
+        .start_ms
+        .saturating_add(i64::try_from(fragment.duration_ms).unwrap_or(i64::MAX))
+}
+
+fn merge_preferred_fragments(
+    preferred: Vec<CatalogMediaFragment>,
+    fallback: Vec<CatalogMediaFragment>,
+) -> Vec<CatalogMediaFragment> {
+    if fallback.is_empty() {
+        return preferred;
+    }
+    if preferred.is_empty() {
+        return fallback;
+    }
+    let mut merged = Vec::with_capacity(preferred.len() + fallback.len());
+    for candidate in fallback {
+        let start = candidate.start_ms;
+        let end = fragment_end_ms(&candidate).max(start.saturating_add(1));
+        let duration = end.saturating_sub(start);
+        let mut covered_ms = 0_i64;
+        let mut start_covered = false;
+        for primary in &preferred {
+            let primary_start = primary.start_ms;
+            let primary_end = fragment_end_ms(primary).max(primary_start.saturating_add(1));
+            if primary_start <= start && start < primary_end {
+                start_covered = true;
+            }
+            let overlap_start = start.max(primary_start);
+            let overlap_end = end.min(primary_end);
+            if overlap_end > overlap_start {
+                covered_ms = covered_ms.saturating_add(overlap_end - overlap_start);
+            }
+        }
+        // Keep a fallback fragment when the preferred stream misses its start and covers under half of it.
+        if !start_covered && covered_ms.saturating_mul(2) < duration {
+            merged.push((candidate, true));
+        }
+    }
+    for primary in preferred {
+        merged.push((primary, false));
+    }
+    merged.sort_by_key(|(fragment, is_fallback)| (fragment.start_ms, *is_fallback));
+    merged.into_iter().map(|(fragment, _)| fragment).collect()
+}
+
+fn leased_stored_media_fragments(
+    catalog: &crate::storage::RecordingCatalogHandle,
+    primary_stream_id: &str,
+    fallback_stream_id: Option<&str>,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<
+    (
+        Vec<CatalogMediaFragment>,
+        Vec<crate::storage::catalog::readers::LeaseSet>,
+    ),
+    ControlCommandError,
+> {
+    let (primary, primary_lease) = catalog
+        .leased_media_fragments_in_range(primary_stream_id, start_ms, end_ms)
+        .map_err(|error| stored_catalog_error("query stored media fragments", error))?;
+    let mut leases = vec![primary_lease];
+    let Some(fallback_id) = fallback_stream_id.filter(|id| *id != primary_stream_id) else {
+        return Ok((primary, leases));
+    };
+    let (fallback, fallback_lease) = catalog
+        .leased_media_fragments_in_range(fallback_id, start_ms, end_ms)
+        .map_err(|error| stored_catalog_error("query fallback stored media fragments", error))?;
+    leases.push(fallback_lease);
+    Ok((merge_preferred_fragments(primary, fallback), leases))
+}
+
 fn encode_stored_media_keyframe(
     state: &ServerState,
     request: StoredMediaBatchRequest<'_>,
@@ -5073,21 +5154,51 @@ fn encode_stored_media_keyframe(
             "recording catalog is unavailable",
         )
     })?;
-    let (resolved, _location_lease) = catalog
+    let primary_keyframe = catalog
         .leased_scrub_keyframe_at(
             request.source_id,
             request.stream_id,
             request.recording_stream_id,
             request.requested_time_ms,
         )
-        .map_err(|error| stored_catalog_error("resolve stored media keyframe", error))?
-        .ok_or_else(|| {
-            ControlCommandError::new(
-                proto::ErrorCode::NotFound,
-                404,
-                "stored media timestamp is unavailable",
-            )
-        })?;
+        .map_err(|error| stored_catalog_error("resolve stored media keyframe", error))?;
+    let (resolved, _location_lease) = match primary_keyframe {
+        Some(found) => found,
+        None => {
+            let Some(fallback_id) = request
+                .fallback_recording_stream_id
+                .filter(|id| *id != request.recording_stream_id)
+            else {
+                return Err(ControlCommandError::new(
+                    proto::ErrorCode::NotFound,
+                    404,
+                    "stored media timestamp is unavailable",
+                ));
+            };
+            let fallback_stream = if request.stream_id == "main" {
+                "sub"
+            } else {
+                "main"
+            };
+            catalog
+                .leased_scrub_keyframe_at(
+                    request.source_id,
+                    fallback_stream,
+                    fallback_id,
+                    request.requested_time_ms,
+                )
+                .map_err(|error| {
+                    stored_catalog_error("resolve fallback stored media keyframe", error)
+                })?
+                .ok_or_else(|| {
+                    ControlCommandError::new(
+                        proto::ErrorCode::NotFound,
+                        404,
+                        "stored media timestamp is unavailable",
+                    )
+                })?
+        }
+    };
     let fragment_start_ms = resolved.fragment_start_ms;
     let location = resolved.location;
     if location.keyframe_len > MAX_STORED_KEYFRAME_BYTES {
@@ -5332,13 +5443,14 @@ fn stored_media_continuation_batch(
             "recording catalog is unavailable",
         )
     })?;
-    let (fragments, _fragment_leases) = catalog
-        .leased_media_fragments_in_range(
-            request.recording_stream_id,
-            request.requested_time_ms,
-            end_time_ms,
-        )
-        .map_err(|error| stored_catalog_error("refill stored media fragments", error))?;
+    let (mut fragments, _fragment_leases) = leased_stored_media_fragments(
+        catalog,
+        request.recording_stream_id,
+        request.fallback_recording_stream_id,
+        request.requested_time_ms,
+        end_time_ms,
+    )?;
+    fragments.retain(|fragment| fragment_end_ms(fragment) > request.requested_time_ms);
     let Some(time_ms) = fragments.first().map(|fragment| fragment.start_ms) else {
         return Ok(None);
     };
@@ -9400,6 +9512,7 @@ struct StoredMediaCursor {
     source_id: String,
     stream_id: String,
     recording_stream_id: String,
+    fallback_recording_stream_id: Option<String>,
     requested_time_ms: i64,
     end_time_ms: Option<i64>,
     mode: proto::StoredMediaMode,
@@ -9414,6 +9527,7 @@ struct StoredMediaCursor {
     delivered_through_ms: i64,
     status: proto::StoredMediaStatus,
     _demand: RecordingDemandGuard,
+    _fallback_demand: Option<RecordingDemandGuard>,
 }
 
 #[derive(Clone)]

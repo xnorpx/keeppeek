@@ -3520,7 +3520,9 @@ describe('ControlClient', () => {
 		expect(peer?.channels.map((channel) => [channel.label, channel.options])).toEqual([
 			['control-channel', { negotiated: true, id: 0, ordered: true }],
 			['reliable-data', { negotiated: true, id: 1, ordered: true }],
-			['unreliable-data', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 }]
+			['unreliable-data', { negotiated: true, id: 2, ordered: false, maxRetransmits: 0 }],
+			['stored-media', { negotiated: true, id: 3, ordered: false }],
+			['stored-media-scrub', { negotiated: true, id: 4, ordered: false, maxRetransmits: 2 }]
 		]);
 		expect(peer?.channels[0]?.ptzActions).toEqual([
 			'continuous',
@@ -4946,6 +4948,134 @@ describe('ControlClient', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('reorders out-of-order initializations and fragments received on unordered stored-media SCTP', () => {
+		const appended: Uint8Array[] = [];
+		const updateEndListeners: Array<() => void> = [];
+		const fakeBuffer = {
+			updating: false,
+			appendBuffer(data: BufferSource) {
+				const bytes =
+					data instanceof ArrayBuffer
+						? new Uint8Array(data)
+						: new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+				appended.push(new Uint8Array(bytes));
+				for (const listener of updateEndListeners) listener();
+			},
+			addEventListener(event: string, listener: () => void) {
+				if (event === 'updateend') updateEndListeners.push(listener);
+			},
+			removeEventListener: vi.fn()
+		};
+		class FakeMediaSource {
+			static isTypeSupported = () => true;
+			readyState = 'open';
+			duration = 0;
+			addEventListener(_event: string, listener: () => void) {
+				listener();
+			}
+			addSourceBuffer() {
+				return fakeBuffer;
+			}
+			endOfStream = vi.fn();
+		}
+		vi.stubGlobal('MediaSource', FakeMediaSource);
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:unordered');
+		vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+		const anchorMs = Date.parse('2026-04-12T10:00:00Z');
+		const playback = new StoredMediaPlayback(
+			'unordered-test',
+			'front-gate',
+			'auto',
+			vi.fn(),
+			vi.fn(),
+			vi.fn(),
+			vi.fn()
+		);
+		playback.configure(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'unordered-test',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: DataChannelKind.STORED_MEDIA,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(10_000)
+				})
+			})
+		);
+
+		// Deliver sequence 2 and its chunks before sequence 1 and before initialization 1 arrives.
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-test',
+				generation: 1n,
+				initializationId: 2n,
+				sequence: 2n,
+				startTime: timestampFromDate(new Date(anchorMs + 2_000)),
+				duration: durationFromMs(2_000),
+				chunkIndex: 1,
+				chunkCount: 2,
+				payload: new Uint8Array([22])
+			})
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-test',
+				generation: 1n,
+				initializationId: 2n,
+				sequence: 2n,
+				startTime: timestampFromDate(new Date(anchorMs + 2_000)),
+				duration: durationFromMs(2_000),
+				chunkIndex: 0,
+				chunkCount: 2,
+				payload: new Uint8Array([21])
+			})
+		);
+		playback.receiveInitialization(
+			create(StoredMediaInitializationSchema, {
+				storedMediaId: 'unordered-test',
+				generation: 1n,
+				initializationId: 2n,
+				contentType: 'video/mp4; codecs="avc1.42E01E"',
+				chunkCount: 1,
+				payload: new Uint8Array([20])
+			})
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'unordered-test',
+				generation: 1n,
+				initializationId: 1n,
+				sequence: 1n,
+				startTime: timestampFromDate(new Date(anchorMs)),
+				duration: durationFromMs(2_000),
+				chunkCount: 1,
+				payload: new Uint8Array([11])
+			})
+		);
+		expect(appended).toEqual([]);
+
+		// Initialization 1 completes last and unlocks strict [init1, frag1, init2, frag2] emission.
+		playback.receiveInitialization(
+			create(StoredMediaInitializationSchema, {
+				storedMediaId: 'unordered-test',
+				generation: 1n,
+				initializationId: 1n,
+				contentType: 'video/mp4; codecs="avc1.42E01E"',
+				chunkCount: 1,
+				payload: new Uint8Array([10])
+			})
+		);
+		expect(appended.map((chunk) => Array.from(chunk))).toEqual([[10], [11], [20], [21, 22]]);
+		playback.dispose();
 	});
 
 	it('fetches inline and DataChannel-chunked camera still snapshots over protobuf control', async () => {

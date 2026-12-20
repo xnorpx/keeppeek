@@ -11,6 +11,7 @@ fn cursor(state: &ServerState) -> StoredMediaCursor {
         source_id: "camera".into(),
         stream_id: "main".into(),
         recording_stream_id: "camera/main".into(),
+        fallback_recording_stream_id: None,
         requested_time_ms: 10_000,
         end_time_ms: None,
         mode: proto::StoredMediaMode::Playback,
@@ -25,6 +26,7 @@ fn cursor(state: &ServerState) -> StoredMediaCursor {
         delivered_through_ms: 11_000,
         status: proto::StoredMediaStatus::Active,
         _demand: state.recording_demand.acquire("camera/main"),
+        _fallback_demand: None,
     }
 }
 
@@ -374,4 +376,102 @@ fn refill_allows_codec_change_for_unadjusted_playback_and_rejects_for_corrected_
 
     catalog.shutdown();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn stored_media_channel_selection_allows_dedicated_channels_and_rejects_scrub_playback() {
+    let (playback_target, playback_kind) = stored_media_data_channel_target(
+        proto::DataChannelKind::StoredMedia as i32,
+        proto::StoredMediaMode::Playback,
+    )
+    .unwrap();
+    assert_eq!(playback_target, DataChannelTarget::StoredMedia);
+    assert_eq!(playback_kind, proto::DataChannelKind::StoredMedia);
+
+    let (scrub_target, scrub_kind) = stored_media_data_channel_target(
+        proto::DataChannelKind::StoredMediaScrub as i32,
+        proto::StoredMediaMode::Scrub,
+    )
+    .unwrap();
+    assert_eq!(scrub_target, DataChannelTarget::StoredMediaScrub);
+    assert_eq!(scrub_kind, proto::DataChannelKind::StoredMediaScrub);
+
+    let err = stored_media_data_channel_target(
+        proto::DataChannelKind::StoredMediaScrub as i32,
+        proto::StoredMediaMode::Playback,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, proto::ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn merge_preferred_fragments_keeps_main_and_bridges_gaps_with_sub() {
+    let make = |recording_id: &str, start_ms: i64, duration_ms: u64| CatalogMediaFragment {
+        recording_id: recording_id.to_owned(),
+        recording_started_at_ms: 0,
+        path: format!("/{recording_id}.mp4"),
+        init_offset: 0,
+        init_len: 100,
+        sequence: 1,
+        start_ms,
+        duration_ms,
+        byte_offset: 100,
+        byte_len: 100,
+        archive: None,
+    };
+    let preferred = vec![make("main", 5_000, 2_000), make("main", 7_000, 2_000)];
+    let fallback = vec![
+        make("sub", 1_000, 2_000),
+        make("sub", 3_000, 2_200),
+        make("sub", 5_200, 2_000),
+        make("sub", 7_200, 2_000),
+        make("sub", 9_200, 2_000),
+    ];
+
+    let merged = merge_preferred_fragments(preferred, fallback);
+    let summary: Vec<(&str, i64)> = merged
+        .iter()
+        .map(|fragment| (fragment.recording_id.as_str(), fragment.start_ms))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("sub", 1_000),
+            ("sub", 3_000),
+            ("main", 5_000),
+            ("main", 7_000),
+            ("sub", 9_200),
+        ]
+    );
+}
+
+#[test]
+fn auto_stream_resolution_handles_event_boost_sub_and_both_modes() {
+    let state = super::super::tests::media_test_state();
+    let make_camera = |mode: CameraRecordingMode| {
+        let mut entry = state.camera("127.0.0.1").unwrap();
+        entry.configuration.recording_mode = mode;
+        entry
+    };
+
+    let boost = resolve_stream(&make_camera(CameraRecordingMode::EventBoost), "auto").unwrap();
+    assert_eq!(boost.stream_id, "sub");
+    assert_eq!(boost.fallback_recording_stream_id, None);
+
+    let both = resolve_stream(&make_camera(CameraRecordingMode::Both), "recorded").unwrap();
+    assert_eq!(both.stream_id, "main");
+    assert!(both.recording_stream_id.ends_with("/main"));
+    assert!(
+        both.fallback_recording_stream_id
+            .as_deref()
+            .is_some_and(|id| id.ends_with("/sub"))
+    );
+
+    let sub = resolve_stream(&make_camera(CameraRecordingMode::Sub), "").unwrap();
+    assert_eq!(sub.stream_id, "sub");
+    assert!(
+        sub.fallback_recording_stream_id
+            .as_deref()
+            .is_some_and(|id| id.ends_with("/main"))
+    );
 }

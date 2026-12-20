@@ -722,7 +722,7 @@ it('clears a transient startup error once fallback playback decodes and avoids d
 		await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());
 		failedMain.emitError('Main stream failed before its first frame.');
 		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
-		await expect.element(page.getByText(/Playing Sub instead\./)).toBeVisible();
+		await expect.element(page.getByText(/Playing Sub instead\./)).not.toBeInTheDocument();
 		await vi.waitFor(() => expect(recoveredSub.playback.setPlaying).toHaveBeenCalled());
 		recoveredSub.emitError('Sub stream delayed before first frame.');
 		await expect.element(page.getByText('Playback unavailable', { exact: true })).toBeVisible();

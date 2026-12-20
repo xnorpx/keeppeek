@@ -297,7 +297,7 @@ test('tries one visible compatible fallback after startup failure', async ({ pag
 		'data-recording-fallback-variant',
 		'sub'
 	);
-	await expect(page.getByRole('status')).toContainText('Playing Sub instead.');
+	await expect(page.getByText(/Playing Sub instead\./)).toHaveCount(0);
 
 	await dispatchIntentionalMediaError(page.locator('video'));
 	await expect(page.getByRole('alert')).toContainText('The compatible fallback also failed.');
@@ -322,11 +322,7 @@ test('starts one visible fallback within the bounded startup deadline', async ({
 		'data-recording-fallback-variant',
 		'sub'
 	);
-	await expect(
-		page.getByText('No recording initialization arrived within 3 seconds. Playing Sub instead.', {
-			exact: true
-		})
-	).toBeVisible();
+	await expect(page.getByText(/Playing Sub instead\./)).toHaveCount(0);
 });
 
 test('aborts and closes a stored open when the route changes', async ({ page }) => {
@@ -787,7 +783,7 @@ test('falls back once when the media element rejects playback during a cold seek
 		'data-recording-fallback-variant',
 		'sub'
 	);
-	await expect(page.getByRole('status')).toContainText('Playing Sub instead.');
+	await expect(page.getByText(/Playing Sub instead\./)).toHaveCount(0);
 	await expect.poll(() => video.getAttribute('src')).not.toBe(currentSource);
 });
 

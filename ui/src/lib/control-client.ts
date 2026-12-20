@@ -427,7 +427,7 @@ export type MediaExportJob = {
 type StoredMediaOpenOptions = {
 	schedule?: <T>(operation: (beforeSend?: () => void) => Promise<T>) => Promise<T>;
 	sourceId: string;
-	streamId: 'main' | 'sub';
+	streamId: 'main' | 'sub' | 'auto';
 	timestampMs: number;
 	endTimeMs: number;
 	playing: boolean;
@@ -732,6 +732,8 @@ export class ControlClient {
 	#controlChannel: RTCDataChannel | null = null;
 	#reliableChannel: RTCDataChannel | null = null;
 	#unreliableChannel: RTCDataChannel | null = null;
+	#storedMediaChannel: RTCDataChannel | null = null;
+	#storedMediaScrubChannel: RTCDataChannel | null = null;
 	#sessionId: string | null = null;
 	#connecting: Promise<void> | null = null;
 	#disconnectTimer: { peer: RTCPeerConnection; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -2013,6 +2015,14 @@ export class ControlClient {
 		this.#playbacks.set(storedMediaId, playback);
 		try {
 			const mode = options.mode === 'scrub' ? StoredMediaMode.SCRUB : StoredMediaMode.PLAYBACK;
+			const hasDedicatedStoredChannels = this.#capabilityIds.includes(
+				'keeppeek.stored-media-channels.v1'
+			);
+			const mediaChannel = hasDedicatedStoredChannels
+				? mode === StoredMediaMode.SCRUB
+					? DataChannelKind.STORED_MEDIA_SCRUB
+					: DataChannelKind.STORED_MEDIA
+				: DataChannelKind.RELIABLE_DATA;
 			const command = create(StoredMediaCommandSchema, {
 				action: {
 					case: 'open',
@@ -2029,7 +2039,7 @@ export class ControlClient {
 								: recordedAudioPreview(options.recordedAudioPreview),
 						playing: mode === StoredMediaMode.SCRUB ? false : options.playing,
 						playbackRate: options.playbackRate,
-						mediaChannel: DataChannelKind.RELIABLE_DATA,
+						mediaChannel,
 						dataPayloadRoutes: [],
 						maxBufferDuration: durationFromMs(10_000)
 					})
@@ -3803,17 +3813,38 @@ export class ControlClient {
 			ordered: false,
 			maxRetransmits: 0
 		});
+		const storedMedia = peer.createDataChannel('stored-media', {
+			negotiated: true,
+			id: 3,
+			ordered: false
+		});
+		const storedMediaScrub = peer.createDataChannel('stored-media-scrub', {
+			negotiated: true,
+			id: 4,
+			ordered: false,
+			maxRetransmits: 2
+		});
 		control.binaryType = 'arraybuffer';
 		reliable.binaryType = 'arraybuffer';
 		unreliable.binaryType = 'arraybuffer';
+		storedMedia.binaryType = 'arraybuffer';
+		storedMediaScrub.binaryType = 'arraybuffer';
 		this.#controlChannel = control;
 		this.#reliableChannel = reliable;
 		this.#unreliableChannel = unreliable;
+		this.#storedMediaChannel = storedMedia;
+		this.#storedMediaScrubChannel = storedMediaScrub;
 
 		control.onmessage = (event) => {
 			if (peer === this.#peer) this.receive(event);
 		};
 		reliable.onmessage = (event) => {
+			if (peer === this.#peer) this.receiveData(event);
+		};
+		storedMedia.onmessage = (event) => {
+			if (peer === this.#peer) this.receiveData(event);
+		};
+		storedMediaScrub.onmessage = (event) => {
 			if (peer === this.#peer) this.receiveData(event);
 		};
 		reliable.onclose = () => this.controlTransportLost(peer);
@@ -4718,15 +4749,21 @@ export class ControlClient {
 		const controlChannel = this.#controlChannel;
 		const reliableChannel = this.#reliableChannel;
 		const unreliableChannel = this.#unreliableChannel;
+		const storedMediaChannel = this.#storedMediaChannel;
+		const storedMediaScrubChannel = this.#storedMediaScrubChannel;
 		const peer = this.#peer;
 		this.#sessionId = null;
 		this.#controlChannel = null;
 		this.#reliableChannel = null;
 		this.#unreliableChannel = null;
+		this.#storedMediaChannel = null;
+		this.#storedMediaScrubChannel = null;
 		this.#peer = null;
 		controlChannel?.close();
 		reliableChannel?.close();
 		unreliableChannel?.close();
+		storedMediaChannel?.close();
+		storedMediaScrubChannel?.close();
 		peer?.close();
 		this.#serverCapabilities = null;
 		for (const waiter of this.#capabilityWaiters) {
@@ -4868,11 +4905,17 @@ type StoredAppend = {
 	sourceBufferContentType?: string;
 };
 
-type CompletedStoredObject = StoredAppend & { generation: bigint };
+type CompletedStoredObject = StoredAppend & {
+	generation: bigint;
+	initializationId?: bigint;
+	sequence?: bigint;
+};
 
 type StoredChunkAccumulator = ChunkAccumulator & {
 	catalogStartMs?: number;
 	generation: bigint;
+	initializationId?: bigint;
+	sequence?: bigint;
 	deliveredThroughMs?: number;
 	sourceBufferContentType?: string;
 };
@@ -4902,7 +4945,7 @@ export class StoredMediaPlayback {
 
 	readonly id: string;
 	readonly sourceId: string;
-	readonly streamId: 'main' | 'sub';
+	readonly streamId: 'main' | 'sub' | 'auto';
 	url: string;
 	anchorTimeMs = 0;
 	initialOffsetSeconds = 0;
@@ -4917,6 +4960,11 @@ export class StoredMediaPlayback {
 	#generation = 0n;
 	#chunks = new Map<string, StoredChunkAccumulator>();
 	#completed: CompletedStoredObject[] = [];
+	#completedInits = new Map<string, CompletedStoredObject>();
+	#completedFragments = new Map<string, CompletedStoredObject>();
+	#nextExpectedSequence = 1n;
+	#emittedInitId: bigint | null = null;
+	#unorderedDelivery = false;
 	#appendQueue: StoredAppend[] = [];
 	#appending?: StoredAppend;
 	#frameClock = new StoredFrameClock();
@@ -4970,7 +5018,7 @@ export class StoredMediaPlayback {
 	constructor(
 		id: string,
 		sourceId: string,
-		streamId: 'main' | 'sub',
+		streamId: 'main' | 'sub' | 'auto',
 		seek: (timestampMs: number) => Promise<StoredMediaState>,
 		refill: (timestampMs: number) => Promise<StoredMediaState>,
 		updatePlayback: (
@@ -5101,15 +5149,21 @@ export class StoredMediaPlayback {
 		this.recordedAudio = state.recordedAudio;
 		this.publishArchive(state.archive);
 		const nextMode = state.mode as StoredMediaMode;
+		const generationChanged = this.#generation !== state.generation;
 		if (
 			nextMode === StoredMediaMode.PLAYBACK &&
 			this.#generation !== 0n &&
-			(state.generation !== this.#generation || this.#mode !== StoredMediaMode.PLAYBACK)
+			(generationChanged || this.#mode !== StoredMediaMode.PLAYBACK)
 		) {
 			this.replaceMediaSource();
 		}
+		if (generationChanged || this.#mode !== nextMode) {
+			this.#nextExpectedSequence = 1n;
+			this.#emittedInitId = null;
+		}
 		this.#generation = state.generation;
 		this.#mode = nextMode;
+		this.#unorderedDelivery = state.delivery.mediaChannel === DataChannelKind.STORED_MEDIA;
 		this.#contentType = state.delivery.contentType;
 		this.reportStartup('metadata', state.delivery.contentType);
 		this.anchorTimeMs = timestampDate(state.fragmentTime).getTime();
@@ -5128,6 +5182,12 @@ export class StoredMediaPlayback {
 		this.#lastObservedTimeSeconds = this.initialOffsetSeconds;
 		this.clearRefillRetry();
 		this.#completed = this.#completed.filter((object) => object.generation === this.#generation);
+		for (const [key, item] of this.#completedInits) {
+			if (item.generation !== this.#generation) this.#completedInits.delete(key);
+		}
+		for (const [key, item] of this.#completedFragments) {
+			if (item.generation !== this.#generation) this.#completedFragments.delete(key);
+		}
 		for (const [key, chunks] of this.#chunks) {
 			if (chunks.generation !== this.#generation) this.#chunks.delete(key);
 		}
@@ -5137,13 +5197,21 @@ export class StoredMediaPlayback {
 		if (this.#latestKeyFrame && this.#latestKeyFrame.generation < this.#generation) {
 			this.#latestKeyFrame = null;
 		}
-		for (const object of this.#completed) {
-			this.#appendQueue.push(object);
-			if (object.deliveredThroughMs !== undefined) {
-				this.#deliveredThroughMs = Math.max(this.#deliveredThroughMs, object.deliveredThroughMs);
+		if (this.#unorderedDelivery) {
+			for (const object of this.#completed) {
+				this.stageOrderedObject(object);
 			}
+			this.#completed = [];
+			this.drainOrderedMedia();
+		} else {
+			for (const object of this.#completed) {
+				this.#appendQueue.push(object);
+				if (object.deliveredThroughMs !== undefined) {
+					this.#deliveredThroughMs = Math.max(this.#deliveredThroughMs, object.deliveredThroughMs);
+				}
+			}
+			this.#completed = [];
 		}
-		this.#completed = [];
 		if (this.#mode === StoredMediaMode.PLAYBACK) this.initializeSourceBuffer();
 		this.syncMediaSourceDuration();
 		this.flushAppendQueue();
@@ -5268,7 +5336,10 @@ export class StoredMediaPlayback {
 			initialization.contentType,
 			initialization.payload,
 			undefined,
-			initialization.contentType
+			initialization.contentType,
+			undefined,
+			initialization.initializationId,
+			undefined
 		);
 	}
 
@@ -5286,7 +5357,9 @@ export class StoredMediaPlayback {
 			fragment.payload,
 			deliveredThroughMs,
 			undefined,
-			fragment.startTime ? timestampDate(fragment.startTime).getTime() : undefined
+			fragment.startTime ? timestampDate(fragment.startTime).getTime() : undefined,
+			fragment.initializationId,
+			fragment.sequence
 		);
 	}
 
@@ -5568,6 +5641,10 @@ export class StoredMediaPlayback {
 		this.#appending = undefined;
 		this.#frameClock.reset();
 		this.#completed = [];
+		this.#completedInits.clear();
+		this.#completedFragments.clear();
+		this.#nextExpectedSequence = 1n;
+		this.#emittedInitId = null;
 		this.#appendQueue = [];
 		this.#refillInFlight = false;
 		this.clearRefillRetry();
@@ -5591,11 +5668,15 @@ export class StoredMediaPlayback {
 		payload: Uint8Array,
 		deliveredThroughMs: number | undefined,
 		sourceBufferContentType?: string,
-		catalogStartMs?: number
+		catalogStartMs?: number,
+		initializationId?: bigint,
+		sequence?: bigint
 	): void {
 		if (this.#closed || chunkCount === 0 || chunkIndex >= chunkCount) return;
 		const accumulator = this.#chunks.get(key) ?? {
 			generation,
+			initializationId,
+			sequence,
 			chunkCount,
 			chunks: Array.from<Uint8Array | undefined>({ length: chunkCount }),
 			contentType,
@@ -5605,6 +5686,8 @@ export class StoredMediaPlayback {
 		};
 		if (
 			accumulator.generation !== generation ||
+			accumulator.initializationId !== initializationId ||
+			accumulator.sequence !== sequence ||
 			accumulator.chunkCount !== chunkCount ||
 			accumulator.contentType !== contentType ||
 			accumulator.deliveredThroughMs !== deliveredThroughMs ||
@@ -5624,8 +5707,10 @@ export class StoredMediaPlayback {
 		} else if (accumulator.deliveredThroughMs !== undefined) {
 			this.reportStartup('first-fragment', accumulator.contentType);
 		}
-		const completed = {
+		const completed: CompletedStoredObject = {
 			generation,
+			initializationId,
+			sequence,
 			payload: concatenateChunks(accumulator.chunks),
 			deliveredThroughMs: accumulator.deliveredThroughMs,
 			sourceBufferContentType: accumulator.sourceBufferContentType,
@@ -5640,6 +5725,11 @@ export class StoredMediaPlayback {
 			return;
 		}
 		if (generation !== this.#generation || generation === this.#blockedGeneration) return;
+		if (this.#unorderedDelivery) {
+			this.stageOrderedObject(completed);
+			this.drainOrderedMedia();
+			return;
+		}
 		if (accumulator.deliveredThroughMs !== undefined) {
 			if (accumulator.deliveredThroughMs > this.#deliveredThroughMs) this.clearRefillRetry();
 			this.#deliveredThroughMs = Math.max(this.#deliveredThroughMs, accumulator.deliveredThroughMs);
@@ -5655,6 +5745,60 @@ export class StoredMediaPlayback {
 				cursorId: this.id,
 				generation: String(generation)
 			});
+		}
+		this.flushAppendQueue();
+	}
+
+	private stageOrderedObject(completed: CompletedStoredObject): void {
+		if (completed.sequence === undefined) {
+			this.#completedInits.set(
+				`${completed.generation}:${completed.initializationId ?? 0n}`,
+				completed
+			);
+		} else {
+			this.#completedFragments.set(`${completed.generation}:${completed.sequence}`, completed);
+		}
+	}
+
+	private drainOrderedMedia(): void {
+		if (this.#generation === 0n || this.#generation === this.#blockedGeneration) return;
+		// Warm up the SourceBuffer with the initial period header before fragment 1 finishes arriving.
+		if (this.#emittedInitId === null) {
+			const firstInit = this.#completedInits.get(`${this.#generation}:1`);
+			if (firstInit) {
+				this.#appendQueue.push(firstInit);
+				this.#emittedInitId = 1n;
+			}
+		}
+		while (true) {
+			const fragmentKey = `${this.#generation}:${this.#nextExpectedSequence}`;
+			const fragment = this.#completedFragments.get(fragmentKey);
+			if (!fragment) break;
+			const initId = fragment.initializationId;
+			if (initId !== undefined && initId !== this.#emittedInitId) {
+				const init = this.#completedInits.get(`${this.#generation}:${initId}`);
+				if (!init) break;
+				this.#appendQueue.push(init);
+				this.#emittedInitId = initId;
+			}
+			this.#completedFragments.delete(fragmentKey);
+			this.#nextExpectedSequence += 1n;
+			if (fragment.deliveredThroughMs !== undefined) {
+				if (fragment.deliveredThroughMs > this.#deliveredThroughMs) this.clearRefillRetry();
+				this.#deliveredThroughMs = Math.max(this.#deliveredThroughMs, fragment.deliveredThroughMs);
+			}
+			this.#appendQueue.push(fragment);
+			if (
+				fragment.deliveredThroughMs !== undefined &&
+				!this.#firstFragmentGenerations.has(this.#generation)
+			) {
+				this.#firstFragmentGenerations.add(this.#generation);
+				emitTimelinePerformanceEvent('ReplayFirstFragment', {
+					sourceId: this.sourceId,
+					cursorId: this.id,
+					generation: String(this.#generation)
+				});
+			}
 		}
 		this.flushAppendQueue();
 	}

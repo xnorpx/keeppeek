@@ -18,6 +18,12 @@ struct OpenOptions {
     buffer_ms: u64,
 }
 
+struct ResolvedStream {
+    stream_id: String,
+    recording_stream_id: String,
+    fallback_recording_stream_id: Option<String>,
+}
+
 #[derive(Clone)]
 struct Snapshot {
     incarnation: Uuid,
@@ -25,12 +31,14 @@ struct Snapshot {
     source_id: String,
     stream_id: String,
     recording_stream_id: String,
+    fallback_recording_stream_id: Option<String>,
     requested_time_ms: i64,
     end_ms: Option<i64>,
     mode: proto::StoredMediaMode,
     playing: bool,
     playback_rate: f64,
     target: DataChannelTarget,
+    channel: proto::DataChannelKind,
     buffer_ms: u64,
     generation: u64,
     origin_ms: i64,
@@ -42,24 +50,84 @@ struct Snapshot {
 
 const STORED_MEDIA_OPEN_INITIAL_BUFFER_MS: u64 = 4_000;
 
+fn is_auto_stream_id(stream_id: &str) -> bool {
+    matches!(stream_id, "" | "auto" | "recorded")
+}
+
+fn resolve_stream(
+    camera: &CameraEntry,
+    requested_stream_id: &str,
+) -> Result<ResolvedStream, ControlCommandError> {
+    let has_main = camera
+        .info
+        .profiles
+        .iter()
+        .any(|profile| profile.stream == "main");
+    let has_sub = camera
+        .info
+        .profiles
+        .iter()
+        .any(|profile| profile.stream == "sub");
+    if is_auto_stream_id(requested_stream_id) {
+        if !has_main && !has_sub {
+            return Err(missing());
+        }
+        let (primary, fallback) = match camera.configuration.recording_mode {
+            CameraRecordingMode::EventBoost => ("sub", None),
+            CameraRecordingMode::Sub if has_sub => ("sub", has_main.then_some("main")),
+            _ if has_main => ("main", has_sub.then_some("sub")),
+            _ => ("sub", None),
+        };
+        let recording = recording_stream_id(camera, primary);
+        let fallback_recording = fallback
+            .map(|stream| recording_stream_id(camera, stream))
+            .filter(|id| *id != recording);
+        return Ok(ResolvedStream {
+            stream_id: primary.to_owned(),
+            recording_stream_id: recording,
+            fallback_recording_stream_id: fallback_recording,
+        });
+    }
+    if !matches!(requested_stream_id, "main" | "sub")
+        || !camera
+            .info
+            .profiles
+            .iter()
+            .any(|profile| profile.stream == requested_stream_id)
+    {
+        return Err(missing());
+    }
+    Ok(ResolvedStream {
+        stream_id: recording_stream(camera, requested_stream_id).to_owned(),
+        recording_stream_id: recording_stream_id(camera, requested_stream_id),
+        fallback_recording_stream_id: None,
+    })
+}
+
 pub(super) fn open(
     state: &ServerState,
     open: proto::OpenStoredMedia,
 ) -> Result<Opened, ControlCommandError> {
     validate_client_id(&open.stored_media_id, "stored media cursor ID")?;
     let camera = camera(state, &open)?;
+    let resolved = resolve_stream(&camera, &open.stream_id)?;
     let options = options(&open)?;
-    let stream = recording_stream(&camera, &open.stream_id).to_owned();
-    let recording = recording_stream_id(&camera, &open.stream_id);
-    let configured = recorded_audio::configured(&camera, &stream)?;
+    let configured = recorded_audio::configured(&camera, &resolved.stream_id)?;
     let mut timing = recorded_audio::preview(&configured, open.recorded_audio_preview.as_ref())?;
-    let demand = state.recording_demand.acquire_playback(recording.clone());
+    let demand = state
+        .recording_demand
+        .acquire_playback(resolved.recording_stream_id.clone());
+    let fallback_demand = resolved
+        .fallback_recording_stream_id
+        .as_ref()
+        .map(|id| state.recording_demand.acquire_playback(id.clone()));
     let build_request = |generation| StoredMediaBatchRequest {
         identifiers: StoredMediaIdentifiers::default(),
         stored_media_id: &open.stored_media_id,
         source_id: &open.source_id,
-        stream_id: &stream,
-        recording_stream_id: &recording,
+        stream_id: &resolved.stream_id,
+        recording_stream_id: &resolved.recording_stream_id,
+        fallback_recording_stream_id: resolved.fallback_recording_stream_id.as_deref(),
         requested_time_ms: options.time_ms,
         end_time_ms: options.end_ms,
         mode: options.mode,
@@ -99,7 +167,14 @@ pub(super) fn open(
     let messages = std::mem::take(&mut batch.messages);
     let id = open.stored_media_id.clone();
     let cursor = initial_cursor(
-        state, open, options, batch, timing, stream, recording, demand,
+        state,
+        open,
+        options,
+        batch,
+        timing,
+        resolved,
+        demand,
+        fallback_demand,
     );
     let result = proto_stored_media_state(&id, &cursor);
     Ok((cursor, result, messages))
@@ -115,9 +190,9 @@ fn initial_cursor(
     options: OpenOptions,
     batch: StoredMediaBatch,
     timing: proto::RecordedAudioTiming,
-    stream: String,
-    recording: String,
+    resolved: ResolvedStream,
     demand: crate::storage::RecordingDemandGuard,
+    fallback_demand: Option<crate::storage::RecordingDemandGuard>,
 ) -> StoredMediaCursor {
     StoredMediaCursor {
         frames: Default::default(),
@@ -127,8 +202,9 @@ fn initial_cursor(
         archive: batch.archive,
         source_id: open.source_id,
         requested_stream_id: open.stream_id,
-        stream_id: stream,
-        recording_stream_id: recording,
+        stream_id: resolved.stream_id,
+        recording_stream_id: resolved.recording_stream_id,
+        fallback_recording_stream_id: resolved.fallback_recording_stream_id,
         requested_time_ms: options.time_ms,
         end_time_ms: options.end_ms,
         mode: options.mode,
@@ -143,6 +219,7 @@ fn initial_cursor(
         delivered_through_ms: batch.delivered_through_ms,
         status: stored_media_status(options.end_ms, batch.delivered_through_ms),
         _demand: demand,
+        _fallback_demand: fallback_demand,
     }
 }
 
@@ -151,15 +228,6 @@ fn camera(
     open: &proto::OpenStoredMedia,
 ) -> Result<CameraEntry, ControlCommandError> {
     let camera = state.camera(&open.source_id).ok_or_else(missing)?;
-    if !matches!(open.stream_id.as_str(), "main" | "sub")
-        || !camera
-            .info
-            .profiles
-            .iter()
-            .any(|profile| profile.stream == open.stream_id)
-    {
-        return Err(missing());
-    }
     if !open.data_payload_routes.is_empty() {
         return Err(ControlCommandError::new(
             proto::ErrorCode::UnsupportedRequest,
@@ -168,6 +236,36 @@ fn camera(
         ));
     }
     Ok(camera)
+}
+
+fn stored_media_data_channel_target(
+    value: i32,
+    mode: proto::StoredMediaMode,
+) -> Result<(DataChannelTarget, proto::DataChannelKind), ControlCommandError> {
+    match proto::DataChannelKind::try_from(value) {
+        Ok(proto::DataChannelKind::ReliableData) => Ok((
+            DataChannelTarget::Reliable,
+            proto::DataChannelKind::ReliableData,
+        )),
+        Ok(proto::DataChannelKind::UnreliableData) => Ok((
+            DataChannelTarget::Unreliable,
+            proto::DataChannelKind::UnreliableData,
+        )),
+        Ok(proto::DataChannelKind::StoredMedia) => Ok((
+            DataChannelTarget::StoredMedia,
+            proto::DataChannelKind::StoredMedia,
+        )),
+        Ok(proto::DataChannelKind::StoredMediaScrub) => {
+            if mode != proto::StoredMediaMode::Scrub {
+                return Err(invalid("stored-media-scrub channel requires scrub mode"));
+            }
+            Ok((
+                DataChannelTarget::StoredMediaScrub,
+                proto::DataChannelKind::StoredMediaScrub,
+            ))
+        }
+        _ => Err(invalid("stored media requires a negotiated data channel")),
+    }
 }
 
 fn options(open: &proto::OpenStoredMedia) -> Result<OpenOptions, ControlCommandError> {
@@ -185,7 +283,7 @@ fn options(open: &proto::OpenStoredMedia) -> Result<OpenOptions, ControlCommandE
     validate_rate(open.playback_rate)?;
     let mode = mode(open.mode)?;
     validate_playing(mode, open.playing)?;
-    let (target, channel) = data_channel_target(open.media_channel)?;
+    let (target, channel) = stored_media_data_channel_target(open.media_channel, mode)?;
     let requested = optional_duration_ms(open.max_buffer_duration.as_ref())?;
     let buffer_ms = if requested == 0 {
         DEFAULT_STORED_MEDIA_BUFFER.as_millis() as u64
@@ -213,12 +311,14 @@ impl Snapshot {
             source_id: cursor.source_id.clone(),
             stream_id: cursor.stream_id.clone(),
             recording_stream_id: cursor.recording_stream_id.clone(),
+            fallback_recording_stream_id: cursor.fallback_recording_stream_id.clone(),
             requested_time_ms: cursor.requested_time_ms,
             end_ms: cursor.end_time_ms,
             mode: cursor.mode,
             playing: cursor.playing,
             playback_rate: cursor.playback_rate,
             target: cursor.media_target,
+            channel: cursor.media_channel,
             buffer_ms: cursor.max_buffer_ms,
             generation: cursor.generation,
             origin_ms: cursor.fragment_time_ms,
@@ -236,6 +336,7 @@ impl Snapshot {
             source_id: &self.source_id,
             stream_id: &self.stream_id,
             recording_stream_id: &self.recording_stream_id,
+            fallback_recording_stream_id: self.fallback_recording_stream_id.as_deref(),
             requested_time_ms: self.requested_time_ms,
             end_time_ms: self.end_ms,
             mode: self.mode,
@@ -340,6 +441,10 @@ pub(super) fn update(
     }
     let starts_playback = before.mode == proto::StoredMediaMode::Scrub
         && next.mode == proto::StoredMediaMode::Playback;
+    if starts_playback && next.target == DataChannelTarget::StoredMediaScrub {
+        next.target = DataChannelTarget::StoredMedia;
+        next.channel = proto::DataChannelKind::StoredMedia;
+    }
     let preview_changes = update.recorded_audio_preview.is_some();
     let reload = starts_playback || preview_changes;
     let batch = if reload {
@@ -442,6 +547,8 @@ fn commit(
     cursor.mode = next.mode;
     cursor.playing = next.playing;
     cursor.playback_rate = next.playback_rate;
+    cursor.media_target = next.target;
+    cursor.media_channel = next.channel;
     cursor.generation = next.generation;
     cursor.recorded_audio = next.timing;
     let messages = if let Some(batch) = batch {
@@ -477,7 +584,7 @@ pub(super) fn batch(
         .requested_time_ms
         .checked_add(1)
         .ok_or_else(|| invalid("stored media time is out of range"))?;
-    let (selected, _lease) = catalog
+    let (primary_fragments, _lease) = catalog
         .leased_media_fragments_in_range_bounded(
             request.recording_stream_id,
             request.requested_time_ms,
@@ -485,17 +592,42 @@ pub(super) fn batch(
             32,
         )
         .map_err(|error| stored_catalog_error("locate corrected stored media", error))?;
-    let selected = selected
+    let (selected, _fallback_lease, active_stream_id) = match primary_fragments
         .into_iter()
         .max_by_key(|fragment| fragment.start_ms)
-        .ok_or_else(missing)?;
+    {
+        Some(fragment) => (fragment, None, request.recording_stream_id),
+        None => {
+            let fallback_id = request
+                .fallback_recording_stream_id
+                .filter(|id| *id != request.recording_stream_id)
+                .ok_or_else(missing)?;
+            let (fallback_fragments, fallback_lease) = catalog
+                .leased_media_fragments_in_range_bounded(
+                    fallback_id,
+                    request.requested_time_ms,
+                    lookup_end,
+                    32,
+                )
+                .map_err(|error| {
+                    stored_catalog_error("locate fallback corrected stored media", error)
+                })?;
+            let fragment = fallback_fragments
+                .into_iter()
+                .max_by_key(|fragment| fragment.start_ms)
+                .ok_or_else(missing)?;
+            (fragment, Some(fallback_lease), fallback_id)
+        }
+    };
     let end = request.requested_time_ms.saturating_add(
         i64::try_from(request.max_buffer_ms.min(STORED_MEDIA_TARGET_BUFFER_MS)).unwrap_or(i64::MAX),
     );
     let end = request.end_time_ms.map_or(end, |limit| limit.min(end));
+    let mut active_request = request;
+    active_request.recording_stream_id = active_stream_id;
     recorded_audio_media::batch(
         state,
-        &request,
+        &active_request,
         &selected,
         end,
         origin_ms.unwrap_or(selected.start_ms),
@@ -523,14 +655,38 @@ fn continuation(
             32,
         )
         .map_err(|error| stored_catalog_error("refill corrected stored media", error))?;
-    let Some(selected) = fragments.first() else {
-        return Ok(None);
+    let (selected, _fallback_lease, active_stream_id) = match fragments.into_iter().next() {
+        Some(fragment) => (fragment, None, snapshot.recording_stream_id.as_str()),
+        None => {
+            let Some(fallback_id) = snapshot
+                .fallback_recording_stream_id
+                .as_deref()
+                .filter(|id| *id != snapshot.recording_stream_id)
+            else {
+                return Ok(None);
+            };
+            let (fallback_fragments, fallback_lease) = catalog
+                .leased_media_fragments_in_range_bounded(
+                    fallback_id,
+                    snapshot.delivered_through_ms,
+                    end,
+                    32,
+                )
+                .map_err(|error| {
+                    stored_catalog_error("refill fallback corrected stored media", error)
+                })?;
+            let Some(fragment) = fallback_fragments.into_iter().next() else {
+                return Ok(None);
+            };
+            (fragment, Some(fallback_lease), fallback_id)
+        }
     };
-    let request = snapshot.request(id);
+    let mut request = snapshot.request(id);
+    request.recording_stream_id = active_stream_id;
     recorded_audio_media::batch(
         state,
         &request,
-        selected,
+        &selected,
         end,
         snapshot.origin_ms,
         &snapshot.timing,

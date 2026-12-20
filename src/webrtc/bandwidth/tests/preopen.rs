@@ -199,10 +199,18 @@ impl ApiHandshake {
             None,
             None,
         );
-        let [control_config, reliable_config, unreliable_config] = session_channel_configs();
+        let [
+            control_config,
+            reliable_config,
+            unreliable_config,
+            stored_media_config,
+            stored_media_scrub_config,
+        ] = session_channel_configs();
         let peer_control = changes.add_channel_with_config(control_config);
         changes.add_channel_with_config(reliable_config);
         changes.add_channel_with_config(unreliable_config);
+        changes.add_channel_with_config(stored_media_config);
+        changes.add_channel_with_config(stored_media_scrub_config);
         let (offer, pending) = changes.apply().unwrap();
         assert!(!offer.to_sdp_string().contains("a=sctp-init:"));
         let answer = server.sdp_api().accept_offer(offer).unwrap();

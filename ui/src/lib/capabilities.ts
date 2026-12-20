@@ -180,6 +180,25 @@ export const serverCapabilityCatalog = {
 		whenMissing: 'Scrub preview falls back to one keyframe-aligned fMP4 fragment',
 		failureGuarantee: 'Generation checks prevent an older preview from replacing the current target'
 	},
+	'keeppeek.stored-media-channels.v1': {
+		delivery: 'ships',
+		serverOwns:
+			'Dedicated unordered reliable stored-media (stream 3) and bounded-retry scrub (stream 4) SCTP channels with paced send buffers',
+		unlocks:
+			'Zero head-of-line blocking between stored playback bursts, seeks, scrub previews, and reliable-data RPC traffic',
+		whenMissing: 'Stored playback and scrub previews continue using reliable-data (stream 1)',
+		failureGuarantee:
+			'Older peers that negotiate only streams 0 through 2 never receive traffic on streams 3 or 4'
+	},
+	'keeppeek.stored-media-auto-stream.v1': {
+		delivery: 'ships',
+		serverOwns:
+			'Automatic best-available recorded stream selection that prefers Main and silently bridges missing spans with Sub',
+		unlocks: 'Seamless unified recorded playback without Main-to-Sub fallback warning banners',
+		whenMissing: 'Playback requests explicit Main or Sub streams using timeline coverage',
+		failureGuarantee:
+			'Explicit Main and Sub stream requests keep exact backward-compatible behavior'
+	},
 	'keeppeek.identity.v1': {
 		delivery: 'ships',
 		serverOwns: 'Remote sign-in, sessions, two roles, invitations, and access-token CRUD',
