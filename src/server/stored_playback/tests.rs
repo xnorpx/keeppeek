@@ -12,6 +12,7 @@ fn cursor(state: &ServerState) -> StoredMediaCursor {
         stream_id: "main".into(),
         recording_stream_id: "camera/main".into(),
         fallback_recording_stream_id: None,
+        splice_fallback: false,
         requested_time_ms: 10_000,
         end_time_ms: None,
         mode: proto::StoredMediaMode::Playback,
@@ -428,7 +429,7 @@ fn merge_preferred_fragments_keeps_main_and_bridges_gaps_with_sub() {
         make("sub", 9_200, 2_000),
     ];
 
-    let merged = merge_preferred_fragments(preferred, fallback);
+    let merged = merge_preferred_fragments(preferred, fallback, Some(1_500));
     let summary: Vec<(&str, i64)> = merged
         .iter()
         .map(|fragment| (fragment.recording_id.as_str(), fragment.start_ms))
@@ -442,6 +443,48 @@ fn merge_preferred_fragments_keeps_main_and_bridges_gaps_with_sub() {
             ("main", 7_000),
             ("sub", 9_200),
         ]
+    );
+
+    // Covers requested timestamp in fallback lead-in without duplicating main [5000, 7000).
+    let lead_in = merge_preferred_fragments(
+        vec![make("main", 5_000, 2_000), make("main", 7_000, 2_000)],
+        vec![make("sub", 3_000, 4_000)],
+        Some(4_000),
+    );
+    assert_eq!(
+        lead_in
+            .iter()
+            .map(|f| (f.recording_id.as_str(), f.start_ms))
+            .collect::<Vec<_>>(),
+        vec![("sub", 3_000), ("main", 7_000)]
+    );
+
+    // Bridges tail gap when fallback starts slightly before main ends (8900 < 9000, 1.9s uncovered).
+    let tail_gap = merge_preferred_fragments(
+        vec![make("main", 7_000, 2_000)],
+        vec![make("sub", 8_900, 2_000)],
+        Some(7_500),
+    );
+    assert_eq!(
+        tail_gap
+            .iter()
+            .map(|f| (f.recording_id.as_str(), f.start_ms))
+            .collect::<Vec<_>>(),
+        vec![("main", 7_000), ("sub", 8_900)]
+    );
+
+    // Suppresses normal simultaneous GOP phase jitter (<500ms offset).
+    let phase_jitter = merge_preferred_fragments(
+        vec![make("main", 5_000, 2_000), make("main", 7_000, 2_000)],
+        vec![make("sub", 5_150, 2_000), make("sub", 7_150, 2_000)],
+        Some(5_200),
+    );
+    assert_eq!(
+        phase_jitter
+            .iter()
+            .map(|f| (f.recording_id.as_str(), f.start_ms))
+            .collect::<Vec<_>>(),
+        vec![("main", 5_000), ("main", 7_000)]
     );
 }
 

@@ -415,6 +415,7 @@ impl Encoded {
                 request.generation,
                 self.initialization_id,
                 &content_type,
+                request.media_target,
                 &period.initialization,
             )?;
             self.last_period = Some(key);

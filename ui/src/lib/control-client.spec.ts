@@ -5078,6 +5078,134 @@ describe('ControlClient', () => {
 		playback.dispose();
 	});
 
+	it('preserves early init/fragments during SCRUB -> PLAYBACK promotion and multi-chunk fragments straddling configure()', () => {
+		const appended: Uint8Array[] = [];
+		const updateEndListeners: Array<() => void> = [];
+		const fakeBuffer = {
+			updating: false,
+			appendBuffer(data: BufferSource) {
+				const bytes =
+					data instanceof ArrayBuffer
+						? new Uint8Array(data)
+						: new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+				appended.push(new Uint8Array(bytes));
+				for (const listener of updateEndListeners) listener();
+			},
+			addEventListener(event: string, listener: () => void) {
+				if (event === 'updateend') updateEndListeners.push(listener);
+			},
+			removeEventListener: vi.fn()
+		};
+		class FakeMediaSource {
+			static isTypeSupported = () => true;
+			readyState = 'open';
+			duration = 0;
+			addEventListener(_event: string, listener: () => void) {
+				listener();
+			}
+			addSourceBuffer() {
+				return fakeBuffer;
+			}
+			endOfStream = vi.fn();
+		}
+		vi.stubGlobal('MediaSource', FakeMediaSource);
+		vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:scrub-promo');
+		vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+		const anchorMs = Date.parse('2026-04-12T10:00:00Z');
+		const playback = new StoredMediaPlayback(
+			'scrub-promo',
+			'front-gate',
+			'auto',
+			vi.fn(),
+			vi.fn(),
+			vi.fn(),
+			vi.fn()
+		);
+
+		// Open in SCRUB on stream 4 (STORED_MEDIA_SCRUB).
+		playback.configure(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'scrub-promo',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				mode: StoredMediaMode.SCRUB,
+				playing: false,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: DataChannelKind.STORED_MEDIA_SCRUB,
+					contentType: 'video/mp4',
+					maxBufferDuration: durationFromMs(10_000)
+				})
+			})
+		);
+
+		// Early init 1 and chunk 0 of fragment 1 arrive on stream 3 before PLAYBACK configure() arrives on stream 0.
+		playback.receiveInitialization(
+			create(StoredMediaInitializationSchema, {
+				storedMediaId: 'scrub-promo',
+				generation: 1n,
+				initializationId: 1n,
+				contentType: 'video/mp4; codecs="avc1.42E01E"',
+				chunkCount: 1,
+				payload: new Uint8Array([10])
+			})
+		);
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'scrub-promo',
+				generation: 1n,
+				initializationId: 1n,
+				sequence: 1n,
+				startTime: timestampFromDate(new Date(anchorMs)),
+				duration: durationFromMs(2_000),
+				chunkIndex: 0,
+				chunkCount: 2,
+				payload: new Uint8Array([11])
+			})
+		);
+
+		// Now PLAYBACK configure() arrives with the full codec contentType and promotes to STORED_MEDIA.
+		playback.configure(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'scrub-promo',
+				status: StoredMediaStatus.ACTIVE,
+				generation: 1n,
+				requestedTime: timestampFromDate(new Date(anchorMs)),
+				fragmentTime: timestampFromDate(new Date(anchorMs)),
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				delivery: create(StoredMediaDeliverySchema, {
+					mediaChannel: DataChannelKind.STORED_MEDIA,
+					contentType: 'video/mp4; codecs="avc1.42E01E"',
+					maxBufferDuration: durationFromMs(10_000)
+				})
+			})
+		);
+
+		// Chunk 1 of fragment 1 arrives AFTER configure() updated #contentType — must not fail consistency.
+		playback.receiveFragment(
+			create(StoredMediaFragmentSchema, {
+				storedMediaId: 'scrub-promo',
+				generation: 1n,
+				initializationId: 1n,
+				sequence: 1n,
+				startTime: timestampFromDate(new Date(anchorMs)),
+				duration: durationFromMs(2_000),
+				chunkIndex: 1,
+				chunkCount: 2,
+				payload: new Uint8Array([12])
+			})
+		);
+
+		expect(playback.error).toBeNull();
+		expect(appended.map((chunk) => Array.from(chunk))).toEqual([[10], [11, 12]]);
+		playback.dispose();
+	});
+
 	it('fetches inline and DataChannel-chunked camera still snapshots over protobuf control', async () => {
 		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
 		api.createSession.mockResolvedValueOnce({

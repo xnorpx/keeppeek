@@ -1191,7 +1191,12 @@
 	}
 
 	function requestedOpenStreamId(segmentStream: RecordedStreamId): RecordedStreamId | 'auto' {
-		if (autoStreamSupported && displayedQualityPreference !== 'sub') {
+		if (
+			autoStreamSupported &&
+			!fallbackAttempted &&
+			rejectedStreams.length === 0 &&
+			(displayedQualityPreference === 'auto' || displayedQualityPreference === 'high')
+		) {
 			return 'auto';
 		}
 		return segmentStream;
@@ -1660,11 +1665,12 @@
 	): Promise<StoredMediaPlayback | null> {
 		rememberPlaybackTarget(segment, (timestampMs - segment.start_time_ms) / 1_000, scrubPlayIntent);
 		const current = storedPlayback;
+		const desiredStreamId = requestedOpenStreamId(segment.stream);
 		if (
 			current &&
 			selected?.date === segment.date &&
 			current.sourceId === cameraId &&
-			current.streamId === segment.stream
+			current.streamId === desiredStreamId
 		) {
 			if (scrubUsesFragmentFallback) await current.commitPlayback(false, 1);
 			else await current.enterScrub();
@@ -2351,7 +2357,9 @@
 		}
 		if ((next === 'main' || next === 'sub') && selection.selectedStream !== next) {
 			playerError = null;
-			playbackNotice = null;
+			if (!selection.rejectedStreams.some((candidate) => candidate.stream === next)) {
+				playbackNotice = null;
+			}
 			return;
 		}
 		playbackPreferences = withRecordedPreference(playbackPreferences, cameraId, next);
@@ -2583,11 +2591,12 @@
 			selected?.url === segment.url &&
 			storedPlayback !== null &&
 			storedPlayback.sourceId === cameraId;
+		const desiredStreamId = requestedOpenStreamId(segment.stream);
 		const reusablePlayback =
 			storedPlayback !== null &&
 			selected?.date === segment.date &&
 			storedPlayback.sourceId === cameraId &&
-			storedPlayback.streamId === segment.stream;
+			storedPlayback.streamId === desiredStreamId;
 		if (selected?.url !== segment.url) {
 			exportRangeStartMs = null;
 			exportRangeEndMs = null;
@@ -2619,7 +2628,7 @@
 				let previous = previousPlayback;
 				if (previous) {
 					previous.setPlaying(false);
-					if (previous.sourceId === cameraId && previous.streamId !== segment.stream) {
+					if (previous.sourceId === cameraId && previous.streamId !== desiredStreamId) {
 						await closeStoredPlayback();
 						if (version !== playbackVersion) return;
 						previous = null;
@@ -2888,6 +2897,8 @@
 		keyFrameUnsubscribe?.();
 		keyFrameUnsubscribe = null;
 		storedPlayback = null;
+		decodedVideoWidth = 0;
+		decodedVideoHeight = 0;
 		pendingSeekSeconds = null;
 		recordedAudio = undefined;
 		audioPreviewOpen = false;
@@ -4173,11 +4184,10 @@
 											/>
 										{/if}
 									</FocusedMediaViewport>
-									<span
-										data-camera-name
-										class="pointer-events-none absolute right-3 bottom-3 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 truncate rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
+									<div
+										class="pointer-events-none absolute right-3 bottom-3 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-sm bg-black/72 px-2 py-1 text-xs font-semibold text-white shadow-sm backdrop-blur-sm"
 									>
-										<span class="truncate"
+										<span data-camera-name class="truncate"
 											>{selectedCamera?.name ?? selectedCamera?.id ?? cameraId}</span
 										>
 										{#if decodedQualityBadge}
@@ -4188,7 +4198,7 @@
 												{decodedQualityBadge}
 											</span>
 										{/if}
-									</span>
+									</div>
 									{#if playbackStartupPhase !== 'first-frame' && !playerError && !stillPreviewUrl && !stillPreviewBitmap && !cameraSwitchFrameUrl && coldSeekTimestampMs === null}
 										<div
 											data-keep-startup-overlay

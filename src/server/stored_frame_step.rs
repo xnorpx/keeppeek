@@ -815,6 +815,7 @@ fn run(
     Ok((prepared, snapshot))
 }
 
+#[derive(Clone, Copy)]
 struct CursorBounds {
     origin: i64,
     delivered: i64,
@@ -836,11 +837,14 @@ fn step_until(
     deadline: Instant,
 ) -> Result<StoredMediaDispatch, ControlCommandError> {
     validate_client_id(&request.source_id, "stored frame source ID")?;
-    if !matches!(request.stream_id.as_str(), "main" | "sub") {
+    if !matches!(
+        request.stream_id.as_str(),
+        "main" | "sub" | "auto" | "recorded"
+    ) {
         return Err(ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,
-            "stored frame stream must be main or sub",
+            "stored frame stream must be main, sub, or auto",
         ));
     }
     validate_client_id(&request.stored_media_id, "stored media cursor ID")?;
@@ -858,7 +862,7 @@ fn step_until(
     };
     check_access()?;
     let key = (session, request.stored_media_id.clone());
-    let (op, stream, previous, bounds) = {
+    let (op, stream, fallback_stream, previous, bounds) = {
         let mut cursors = state
             .stored_media_cursors
             .lock()
@@ -866,8 +870,8 @@ fn step_until(
         let c = cursors
             .get_mut(&key)
             .ok_or_else(|| rejected("stored media cursor is unavailable"))?;
-        let same_stream = c.requested_stream_id == request.stream_id;
-        if !same_stream
+        let matches_stream = c.requested_stream_id == request.stream_id;
+        if !matches_stream
             || c.source_id != request.source_id
             || c.generation != request.generation
             || c.playing
@@ -904,6 +908,7 @@ fn step_until(
                 queued,
             },
             c.recording_stream_id.clone(),
+            c.fallback_recording_stream_id.clone(),
             c.frames.confirmed_anchor(request.anchor.as_ref()),
             CursorBounds {
                 origin: c.fragment_time_ms,
@@ -912,7 +917,14 @@ fn step_until(
             },
         )
     };
-    let prepared = run(&op, &request, &stream, previous.as_ref(), bounds, deadline);
+    let prepared = match run(&op, &request, &stream, previous.as_ref(), bounds, deadline) {
+        Ok(prepared) => Ok(prepared),
+        Err(Unavailable::Stale | Unavailable::Boundary) if fallback_stream.is_some() => {
+            let fallback = fallback_stream.as_deref().unwrap_or(&stream);
+            run(&op, &request, fallback, previous.as_ref(), bounds, deadline)
+        }
+        Err(reason) => Err(reason),
+    };
     check_access()?;
     if op.cancelled() {
         return Err(rejected("stored media cursor changed"));

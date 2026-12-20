@@ -71,6 +71,7 @@ impl Fixture {
             stream_id: "main",
             recording_stream_id: "front-door/sub",
             fallback_recording_stream_id: None,
+            splice_fallback: false,
             requested_time_ms: 10_000,
             end_time_ms: None,
             mode: proto::StoredMediaMode::Playback,

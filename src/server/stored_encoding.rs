@@ -248,6 +248,7 @@ impl Encoder<'_> {
                 self.generation,
                 self.identifiers.initialization_id,
                 &single.content_type,
+                self.target,
                 &single.initialization,
             )?;
             self.period = Some(StoredMediaPeriodKey {
@@ -288,6 +289,7 @@ impl Encoder<'_> {
                 self.generation,
                 self.identifiers.initialization_id,
                 &period.content_type,
+                self.target,
                 &period.initialization,
             )?;
             self.period = Some(key);

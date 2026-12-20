@@ -21,7 +21,9 @@ struct OpenOptions {
 struct ResolvedStream {
     stream_id: String,
     recording_stream_id: String,
+    fallback_stream_id: Option<String>,
     fallback_recording_stream_id: Option<String>,
+    splice_fallback: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +34,7 @@ struct Snapshot {
     stream_id: String,
     recording_stream_id: String,
     fallback_recording_stream_id: Option<String>,
+    splice_fallback: bool,
     requested_time_ms: i64,
     end_ms: Option<i64>,
     mode: proto::StoredMediaMode,
@@ -58,16 +61,18 @@ fn resolve_stream(
     camera: &CameraEntry,
     requested_stream_id: &str,
 ) -> Result<ResolvedStream, ControlCommandError> {
-    let has_main = camera
+    let main_profile = camera
         .info
         .profiles
         .iter()
-        .any(|profile| profile.stream == "main");
-    let has_sub = camera
+        .find(|profile| profile.stream == "main");
+    let sub_profile = camera
         .info
         .profiles
         .iter()
-        .any(|profile| profile.stream == "sub");
+        .find(|profile| profile.stream == "sub");
+    let has_main = main_profile.is_some();
+    let has_sub = sub_profile.is_some();
     if is_auto_stream_id(requested_stream_id) {
         if !has_main && !has_sub {
             return Err(missing());
@@ -82,10 +87,20 @@ fn resolve_stream(
         let fallback_recording = fallback
             .map(|stream| recording_stream_id(camera, stream))
             .filter(|id| *id != recording);
+        let fallback_stream = fallback_recording
+            .as_ref()
+            .and_then(|_| fallback.map(str::to_owned));
+        // Only splice main+sub inside one MSE SourceBuffer when both profiles carry the same
+        // audio track presence, preserving W3C MSE initialization track-count invariants.
+        let matching_audio = main_profile
+            .zip(sub_profile)
+            .is_some_and(|(main, sub)| main.audio.is_some() == sub.audio.is_some());
         return Ok(ResolvedStream {
             stream_id: primary.to_owned(),
             recording_stream_id: recording,
-            fallback_recording_stream_id: fallback_recording,
+            fallback_stream_id: fallback_stream,
+            fallback_recording_stream_id: fallback_recording.clone(),
+            splice_fallback: fallback_recording.is_some() && matching_audio,
         });
     }
     if !matches!(requested_stream_id, "main" | "sub")
@@ -100,8 +115,22 @@ fn resolve_stream(
     Ok(ResolvedStream {
         stream_id: recording_stream(camera, requested_stream_id).to_owned(),
         recording_stream_id: recording_stream_id(camera, requested_stream_id),
+        fallback_stream_id: None,
         fallback_recording_stream_id: None,
+        splice_fallback: false,
     })
+}
+
+fn catalog_has_fragment_at(state: &ServerState, recording_stream_id: &str, time_ms: i64) -> bool {
+    let Some(catalog) = state.catalog.as_ref() else {
+        return true;
+    };
+    let Some(lookup_end) = time_ms.checked_add(1) else {
+        return false;
+    };
+    catalog
+        .leased_media_fragments_in_range_bounded(recording_stream_id, time_ms, lookup_end, 1)
+        .is_ok_and(|(fragments, _)| !fragments.is_empty())
 }
 
 pub(super) fn open(
@@ -110,10 +139,34 @@ pub(super) fn open(
 ) -> Result<Opened, ControlCommandError> {
     validate_client_id(&open.stored_media_id, "stored media cursor ID")?;
     let camera = camera(state, &open)?;
-    let resolved = resolve_stream(&camera, &open.stream_id)?;
+    let mut resolved = resolve_stream(&camera, &open.stream_id)?;
     let options = options(&open)?;
-    let configured = recorded_audio::configured(&camera, &resolved.stream_id)?;
+    let audio_stream =
+        if let (Some(fallback_stream), Some(fallback_recording)) = (
+            resolved.fallback_stream_id.as_deref(),
+            resolved.fallback_recording_stream_id.as_deref(),
+        ) && !catalog_has_fragment_at(state, &resolved.recording_stream_id, options.time_ms)
+            && catalog_has_fragment_at(state, fallback_recording, options.time_ms)
+        {
+            fallback_stream
+        } else {
+            resolved.stream_id.as_str()
+        };
+    let configured = recorded_audio::configured(&camera, audio_stream)?;
     let mut timing = recorded_audio::preview(&configured, open.recorded_audio_preview.as_ref())?;
+    if timing.applied_offset_ms != 0 {
+        // Corrected recorded-audio playback cannot switch streams or codecs mid-cursor; bind
+        // cleanly to the single stream covering the opened moment.
+        if audio_stream != resolved.stream_id
+            && let Some(fallback_recording) = resolved.fallback_recording_stream_id.take()
+        {
+            resolved.stream_id = audio_stream.to_owned();
+            resolved.recording_stream_id = fallback_recording;
+        }
+        resolved.fallback_stream_id = None;
+        resolved.fallback_recording_stream_id = None;
+        resolved.splice_fallback = false;
+    }
     let demand = state
         .recording_demand
         .acquire_playback(resolved.recording_stream_id.clone());
@@ -128,6 +181,7 @@ pub(super) fn open(
         stream_id: &resolved.stream_id,
         recording_stream_id: &resolved.recording_stream_id,
         fallback_recording_stream_id: resolved.fallback_recording_stream_id.as_deref(),
+        splice_fallback: resolved.splice_fallback,
         requested_time_ms: options.time_ms,
         end_time_ms: options.end_ms,
         mode: options.mode,
@@ -205,6 +259,7 @@ fn initial_cursor(
         stream_id: resolved.stream_id,
         recording_stream_id: resolved.recording_stream_id,
         fallback_recording_stream_id: resolved.fallback_recording_stream_id,
+        splice_fallback: resolved.splice_fallback,
         requested_time_ms: options.time_ms,
         end_time_ms: options.end_ms,
         mode: options.mode,
@@ -312,6 +367,7 @@ impl Snapshot {
             stream_id: cursor.stream_id.clone(),
             recording_stream_id: cursor.recording_stream_id.clone(),
             fallback_recording_stream_id: cursor.fallback_recording_stream_id.clone(),
+            splice_fallback: cursor.splice_fallback,
             requested_time_ms: cursor.requested_time_ms,
             end_ms: cursor.end_time_ms,
             mode: cursor.mode,
@@ -337,6 +393,7 @@ impl Snapshot {
             stream_id: &self.stream_id,
             recording_stream_id: &self.recording_stream_id,
             fallback_recording_stream_id: self.fallback_recording_stream_id.as_deref(),
+            splice_fallback: self.splice_fallback,
             requested_time_ms: self.requested_time_ms,
             end_time_ms: self.end_ms,
             mode: self.mode,
@@ -441,9 +498,14 @@ pub(super) fn update(
     }
     let starts_playback = before.mode == proto::StoredMediaMode::Scrub
         && next.mode == proto::StoredMediaMode::Playback;
+    let enters_scrub = before.mode == proto::StoredMediaMode::Playback
+        && next.mode == proto::StoredMediaMode::Scrub;
     if starts_playback && next.target == DataChannelTarget::StoredMediaScrub {
         next.target = DataChannelTarget::StoredMedia;
         next.channel = proto::DataChannelKind::StoredMedia;
+    } else if enters_scrub && next.target == DataChannelTarget::StoredMedia {
+        next.target = DataChannelTarget::StoredMediaScrub;
+        next.channel = proto::DataChannelKind::StoredMediaScrub;
     }
     let preview_changes = update.recorded_audio_preview.is_some();
     let reload = starts_playback || preview_changes;
@@ -655,38 +717,14 @@ fn continuation(
             32,
         )
         .map_err(|error| stored_catalog_error("refill corrected stored media", error))?;
-    let (selected, _fallback_lease, active_stream_id) = match fragments.into_iter().next() {
-        Some(fragment) => (fragment, None, snapshot.recording_stream_id.as_str()),
-        None => {
-            let Some(fallback_id) = snapshot
-                .fallback_recording_stream_id
-                .as_deref()
-                .filter(|id| *id != snapshot.recording_stream_id)
-            else {
-                return Ok(None);
-            };
-            let (fallback_fragments, fallback_lease) = catalog
-                .leased_media_fragments_in_range_bounded(
-                    fallback_id,
-                    snapshot.delivered_through_ms,
-                    end,
-                    32,
-                )
-                .map_err(|error| {
-                    stored_catalog_error("refill fallback corrected stored media", error)
-                })?;
-            let Some(fragment) = fallback_fragments.into_iter().next() else {
-                return Ok(None);
-            };
-            (fragment, Some(fallback_lease), fallback_id)
-        }
+    let Some(selected) = fragments.first() else {
+        return Ok(None);
     };
-    let mut request = snapshot.request(id);
-    request.recording_stream_id = active_stream_id;
+    let request = snapshot.request(id);
     recorded_audio_media::batch(
         state,
         &request,
-        &selected,
+        selected,
         end,
         snapshot.origin_ms,
         &snapshot.timing,

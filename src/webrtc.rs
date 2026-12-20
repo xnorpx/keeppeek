@@ -113,9 +113,20 @@ const UNRELIABLE_DATA_CHANNEL_LABEL: &str = "unreliable-data";
 const STORED_MEDIA_CHANNEL_LABEL: &str = "stored-media";
 const STORED_MEDIA_SCRUB_CHANNEL_LABEL: &str = "stored-media-scrub";
 const STORED_MEDIA_SCRUB_MAX_RETRANSMITS: u16 = 2;
+/// Global SCTP send-buffer ceiling configured on str0m (must exceed both stored-media caps plus
+/// headroom so streams 0..=2 never starve behind stored-media bursts).
+const SCTP_MAX_BUFFERED_AMOUNT_BYTES: usize = 1024 * 1_024;
 /// Caps in-flight SCTP bytes per stored-media channel so seeks drop stale queued chunks locally.
 const STORED_MEDIA_SCTP_BUFFER_CAP_BYTES: usize = 256 * 1_024;
 const STORED_MEDIA_SCTP_LOW_WATERMARK_BYTES: usize = 64 * 1_024;
+const _: () = assert!(
+    STORED_MEDIA_SCTP_BUFFER_CAP_BYTES * 2 < SCTP_MAX_BUFFERED_AMOUNT_BYTES,
+    "stored-media channel caps must leave SCTP headroom for control and reliable-data"
+);
+const _: () = assert!(
+    STORED_MEDIA_SCTP_LOW_WATERMARK_BYTES < STORED_MEDIA_SCTP_BUFFER_CAP_BYTES,
+    "low watermark must sit below stored-media buffer cap"
+);
 pub(crate) const MAX_CONTROL_MESSAGE_BYTES: usize = 64 * 1_024;
 const MAX_DATA_MESSAGE_BYTES: usize = 64 * 1_024;
 const API_MEDIA_FRAME_CHUNK_BYTES: usize = 48 * 1_024;
@@ -1606,15 +1617,24 @@ impl ApiMediaRuntime {
         mut write: impl FnMut(DataChannelTarget, &[u8]) -> anyhow::Result<bool>,
     ) -> anyhow::Result<()> {
         let mut blocked_targets: u8 = 0;
-        let mut deferred = VecDeque::new();
-        while let Some(queued) = self.outbound.pop_front() {
+        let queued_count = self.outbound.len();
+        let mut deferred_count = 0usize;
+        for _ in 0..queued_count {
+            let Some(queued) = self.outbound.pop_front() else {
+                break;
+            };
             let message = match queued {
                 QueuedApiData::Complete { group, completion } => {
-                    if deferred
+                    let deferred_start = self.outbound.len().saturating_sub(deferred_count);
+                    let group_deferred = self
+                        .outbound
                         .iter()
-                        .any(|item: &QueuedApiData| item.group() == group)
-                    {
-                        deferred.push_back(QueuedApiData::Complete { group, completion });
+                        .skip(deferred_start)
+                        .any(|item| item.group() == group);
+                    if group_deferred {
+                        self.outbound
+                            .push_back(QueuedApiData::Complete { group, completion });
+                        deferred_count += 1;
                     } else {
                         completion.finish();
                     }
@@ -1633,7 +1653,8 @@ impl ApiMediaRuntime {
                 continue;
             }
             if blocked_targets & message.target.bit() != 0 {
-                deferred.push_back(QueuedApiData::Message(message));
+                self.outbound.push_back(QueuedApiData::Message(message));
+                deferred_count += 1;
                 continue;
             }
             let wrote = message
@@ -1645,14 +1666,14 @@ impl ApiMediaRuntime {
             }
             if wrote == Some(false) {
                 blocked_targets |= message.target.bit();
-                deferred.push_back(QueuedApiData::Message(message));
+                self.outbound.push_back(QueuedApiData::Message(message));
+                deferred_count += 1;
                 continue;
             }
             self.outbound_bytes = self
                 .outbound_bytes
                 .saturating_sub(message.payload.value.len());
         }
-        self.outbound = deferred;
         Ok(())
     }
 
@@ -5205,6 +5226,7 @@ fn rtc_config() -> RtcConfig {
         .set_crypto_provider(provider)
         .set_snap_enabled(true)
         .set_dtls_version(DtlsVersion::Auto)
+        .set_sctp_max_buffered_amount(SCTP_MAX_BUFFERED_AMOUNT_BYTES)
         .clear_codecs()
         .enable_pcma(true, false)
         .enable_pcmu(true, false)
