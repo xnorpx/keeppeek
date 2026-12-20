@@ -748,6 +748,24 @@ impl PreSubscribeWatchdog {
     }
 }
 
+const fn map_baichuan_audio_codec(codec: BcAudioCodec) -> Option<AudioCodec> {
+    match codec {
+        BcAudioCodec::Aac => Some(AudioCodec::Aac),
+        BcAudioCodec::G711Alaw => Some(AudioCodec::G711Alaw),
+        BcAudioCodec::G711Ulaw => Some(AudioCodec::G711Ulaw),
+        _ => None,
+    }
+}
+
+const fn live_webrtc_audio_codec(codec: AudioCodec) -> Option<WebRtcAudioCodec> {
+    match codec {
+        AudioCodec::Aac => Some(WebRtcAudioCodec::Aac),
+        AudioCodec::G711Alaw => Some(WebRtcAudioCodec::G711Alaw),
+        AudioCodec::G711Ulaw => Some(WebRtcAudioCodec::G711Ulaw),
+        AudioCodec::Adpcm => None,
+    }
+}
+
 impl StreamEntry {
     fn observe_audio(
         &mut self,
@@ -757,11 +775,11 @@ impl StreamEntry {
         preferred_kind: StreamKind,
         retains_event_audio: impl FnOnce(StreamKind) -> bool,
     ) -> Option<AudioCodec> {
-        let (encoding, frame_codec) = match codec {
-            BcAudioCodec::Aac => (AudioEncoding::AAC, Some(AudioCodec::Aac)),
-            BcAudioCodec::G711Alaw => (AudioEncoding::G711, Some(AudioCodec::G711Alaw)),
-            BcAudioCodec::G711Ulaw => (AudioEncoding::G711, Some(AudioCodec::G711Ulaw)),
-            other => (AudioEncoding::Unknown(format!("{other:?}")), None),
+        let frame_codec = map_baichuan_audio_codec(codec);
+        let encoding = match codec {
+            BcAudioCodec::Aac => AudioEncoding::AAC,
+            BcAudioCodec::G711Alaw | BcAudioCodec::G711Ulaw => AudioEncoding::G711,
+            other => AudioEncoding::Unknown(format!("{other:?}")),
         };
         if self.audio_codec.is_none() {
             tracing::debug!(ip = %camera_ip, stream = %self.kind, codec = %encoding, "first audio frame received");
@@ -774,6 +792,41 @@ impl StreamEntry {
             None
         }
     }
+}
+
+fn publish_live_reolink_audio(
+    live: Option<&Publisher>,
+    camera_ip: IpAddr,
+    audio_stream: StreamKind,
+    codec: BcAudioCodec,
+    duration: Duration,
+    bytes: &bytes::Bytes,
+) -> bool {
+    let Some(live) = live else {
+        return false;
+    };
+    let Some(fc) = map_baichuan_audio_codec(codec) else {
+        return false;
+    };
+    let Some(web_codec) = live_webrtc_audio_codec(fc) else {
+        return false;
+    };
+    live.publish_audio(
+        Source {
+            camera_ip,
+            stream: audio_stream,
+        },
+        WebRtcAudioFrame {
+            codec: web_codec,
+            sample_rate_hz: fc.default_sample_rate(),
+            channel_count: 1,
+            duration: Some(duration),
+            timestamp: None,
+            received_at: Instant::now(),
+            data: bytes.clone(),
+        },
+    );
+    true
 }
 
 fn reset_stream_bindings(streams: &mut [StreamEntry]) {
@@ -1623,7 +1676,7 @@ impl ReolinkLoop {
                             };
                             let audio_stream = entry.kind;
                             let data_len = data.len();
-                            if let Some(fc) = entry.observe_audio(
+                            let storage_codec = entry.observe_audio(
                                 self.camera_ip,
                                 codec,
                                 data_len,
@@ -1637,7 +1690,13 @@ impl ReolinkLoop {
                                         storage.retains_event_audio(&camera_id, stream)
                                     })
                                 },
-                            ) {
+                            );
+                            let live_supported = self.live.is_some()
+                                && map_baichuan_audio_codec(codec)
+                                    .and_then(live_webrtc_audio_codec)
+                                    .is_some();
+                            let ingest_storage = self.storage.is_some() && storage_codec.is_some();
+                            if live_supported || ingest_storage {
                                 if tracing::enabled!(tracing::Level::TRACE) {
                                     tracing::trace!(
                                         stream_id,
@@ -1648,48 +1707,26 @@ impl ReolinkLoop {
                                         "reolink audio frame",
                                     );
                                 }
-                                let sample_rate = fc.default_sample_rate();
-                                let web_codec = match fc {
-                                    AudioCodec::Aac => Some(WebRtcAudioCodec::Aac),
-                                    AudioCodec::G711Alaw => Some(WebRtcAudioCodec::G711Alaw),
-                                    AudioCodec::G711Ulaw => Some(WebRtcAudioCodec::G711Ulaw),
-                                    AudioCodec::Adpcm => None,
-                                };
-                                let publish_live = self.live.is_some()
-                                    && web_codec.is_some()
-                                    && audio_stream == preferred_kind;
-                                let audio_bytes = if publish_live || self.storage.is_some() {
-                                    Some(crate::buffer_pool::copy_bytes(data))
-                                } else {
-                                    None
-                                };
-                                if let (Some(live), Some(web_codec), Some(bytes)) =
-                                    (&self.live, web_codec, audio_bytes.as_ref())
-                                    && audio_stream == preferred_kind
-                                {
-                                    live.publish_audio(
-                                        Source {
-                                            camera_ip: self.camera_ip,
-                                            stream: audio_stream,
-                                        },
-                                        WebRtcAudioFrame {
-                                            codec: web_codec,
-                                            sample_rate_hz: sample_rate,
-                                            channel_count: 1,
-                                            duration: Some(duration),
-                                            timestamp: None,
-                                            received_at: Instant::now(),
-                                            data: bytes.clone(),
-                                        },
-                                    );
-                                }
-                                if let (Some(storage), Some(bytes)) = (&self.storage, audio_bytes) {
+                                let audio_bytes = crate::buffer_pool::copy_bytes(data);
+                                // Always publish live audio for every active stream (main and sub)
+                                // independently of storage's preferred_audio_stream policy so
+                                // EventBoost transitions never leave an advertised main or sub
+                                // WebRTC audio variant silent.
+                                publish_live_reolink_audio(
+                                    self.live.as_ref(),
+                                    self.camera_ip,
+                                    audio_stream,
+                                    codec,
+                                    duration,
+                                    &audio_bytes,
+                                );
+                                if let (Some(storage), Some(fc)) = (&self.storage, storage_codec) {
                                     let frame = MediaFrame::Audio(AudioFrame {
                                         codec: fc,
-                                        sample_rate,
+                                        sample_rate: fc.default_sample_rate(),
                                         raw_aac_config: None,
                                         duration,
-                                        data: bytes,
+                                        data: audio_bytes,
                                     });
                                     storage.ingest_stream(
                                         RecordingStreamIdentity::new(
@@ -2403,6 +2440,87 @@ mod tests {
             (streams[0].stats.audio_bytes, streams[1].stats.audio_bytes),
             (64, 176)
         );
+    }
+
+    #[test]
+    fn live_reolink_audio_publishes_both_streams_regardless_of_storage_preference() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let now = Instant::now();
+        let meta = VideoMeta {
+            encoding: VideoEncoding::H264,
+            width: 0,
+            height: 0,
+            framerate: 0.0,
+        };
+        let mut streams = Vec::new();
+        let _ = bind_stream_entry(&mut streams, 11, StreamKind::Main, meta.clone(), now);
+        let _ = bind_stream_entry(&mut streams, 22, StreamKind::Sub, meta, now);
+
+        let live = Publisher::default();
+        let main_source = Source {
+            camera_ip: ip,
+            stream: StreamKind::Main,
+        };
+        let sub_source = Source {
+            camera_ip: ip,
+            stream: StreamKind::Sub,
+        };
+        let main_sub = live.subscribe_audio(main_source).unwrap();
+        let sub_sub = live.subscribe_audio(sub_source).unwrap();
+
+        let payload = bytes::Bytes::from_static(&[0x00, 0x00, 0x00, 0x07]);
+        let duration = Duration::from_millis(20);
+
+        // Simulate EventBoost idle: storage prefers `sub`, so `main` is not forwarded to storage,
+        // yet live WebRTC must still publish `main` audio continuously alongside `sub`.
+        assert_eq!(
+            streams[0].observe_audio(
+                ip,
+                BcAudioCodec::Aac,
+                payload.len(),
+                StreamKind::Sub,
+                |_| { false }
+            ),
+            None
+        );
+        assert!(publish_live_reolink_audio(
+            Some(&live),
+            ip,
+            StreamKind::Main,
+            BcAudioCodec::Aac,
+            duration,
+            &payload,
+        ));
+        assert_eq!(
+            streams[1].observe_audio(
+                ip,
+                BcAudioCodec::Aac,
+                payload.len(),
+                StreamKind::Sub,
+                |_| { false }
+            ),
+            Some(AudioCodec::Aac)
+        );
+        assert!(publish_live_reolink_audio(
+            Some(&live),
+            ip,
+            StreamKind::Sub,
+            BcAudioCodec::Aac,
+            duration,
+            &payload,
+        ));
+
+        let main_frame = main_sub.rx.try_recv().expect(
+            "main live audio subscriber must still receive frames while storage prefers sub",
+        );
+        let sub_frame = sub_sub
+            .rx
+            .try_recv()
+            .expect("sub live audio subscriber must receive frames");
+        assert_eq!(main_frame.codec, WebRtcAudioCodec::Aac);
+        assert_eq!(sub_frame.codec, WebRtcAudioCodec::Aac);
+        assert_eq!(main_frame.data, payload);
+        assert_eq!(sub_frame.data, payload);
     }
 
     #[test]
