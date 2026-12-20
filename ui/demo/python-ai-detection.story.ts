@@ -119,7 +119,7 @@ export const pythonAiDetectionStory = {
 	storyId: 'demos-external-analysis--python-ai-detection',
 	paper: {
 		fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-		tokenHash: 'cf3b1cd7',
+		tokenHash: '6020cdb8',
 		boardId: '1GP-0',
 		frameId: '1GZ-0',
 		scenarioId: 'events.desktop.browse'

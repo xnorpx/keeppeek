@@ -10,6 +10,7 @@
 	import HardDriveIcon from '@lucide/svelte/icons/hard-drive';
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
+	import BrandMark from './BrandMark.svelte';
 	import CapabilityGate from './CapabilityGate.svelte';
 
 	type Props = {
@@ -68,11 +69,7 @@
 			: 'gap-2 px-5 py-4 md:px-6'}"
 	>
 		<div class="flex items-center gap-3">
-			<span
-				class="grid place-items-center rounded-sm bg-primary font-semibold text-on-primary {paperFrame
-					? 'h-[34px] w-[38px] font-mono text-xs leading-4'
-					: 'h-9 w-10 font-mono text-xs'}">KP</span
-			>
+			<BrandMark class={paperFrame ? 'size-[34px]' : 'size-9'} />
 			<h2
 				id="setup-heading"
 				class="font-semibold {paperFrame ? 'text-[28px] leading-[34px]' : 'text-xl'}"

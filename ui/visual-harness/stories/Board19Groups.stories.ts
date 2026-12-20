@@ -23,7 +23,7 @@ export const Administration: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '35C-0',
 			frameId: '35M-0',
 			scenarioId: 'groups.desktop.administration',
@@ -42,7 +42,7 @@ export const Participant: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '35C-0',
 			frameId: '380-0',
 			scenarioId: 'groups.desktop.participant',

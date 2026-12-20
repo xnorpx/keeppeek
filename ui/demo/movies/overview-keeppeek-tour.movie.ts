@@ -224,7 +224,7 @@ export const overviewKeepPeekTourStory = {
 	storyId: 'demos-flagship--keeppeek-tour',
 	paper: {
 		fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-		tokenHash: 'cf3b1cd7',
+		tokenHash: '6020cdb8',
 		boardId: 'MX-0',
 		frameId: 'N7-0',
 		scenarioId: 'peek.desktop.live-wall'

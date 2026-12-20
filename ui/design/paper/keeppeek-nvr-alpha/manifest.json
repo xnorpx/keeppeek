@@ -5,7 +5,7 @@
 		"fileId": "01M0B0VBH78TMTX40GCYYQ37SG",
 		"url": "https://app.paper.design/file/01M0B0VBH78TMTX40GCYYQ37SG/1-0",
 		"pageId": "1-0",
-		"tokenHash": "b35ec365",
+		"tokenHash": "6020cdb8",
 		"tokenCount": 82,
 		"artboardCount": 96
 	},
@@ -19,8 +19,8 @@
 	},
 	"tokens": {
 		"source": "tokens.json",
-		"bytes": 12341,
-		"sha256": "1ea07e3c1fff3f37517fd57d627de2c145e5308bdbbd1163db7be8f7eadde02f"
+		"bytes": 11521,
+		"sha256": "9370fae043faf76e843b1fb5dd6bb25d345c9655cf9277fac60000d2bb6f9af5"
 	},
 	"boards": [
 		{

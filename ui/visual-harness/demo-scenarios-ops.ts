@@ -5,7 +5,7 @@ export const healthDiagnosisDemo = {
 		storyId: 'demos-camera-health--triage-and-diagnosis',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2GO-0',
 			frameId: '2GY-0',
 			scenarioId: 'health.desktop.overview'
@@ -109,7 +109,7 @@ export const fleetConfigDemo = {
 		storyId: 'demos-fleet-config--templates-and-bulk-apply',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1NF-0',
 			frameId: '1NP-0',
 			scenarioId: 'cameras.desktop.fleet'
@@ -272,7 +272,7 @@ export const configZipDemo = {
 		storyId: 'demos-config-zip--export-stage-and-reject',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '39R-0',
 			frameId: 'ANO-0',
 			scenarioId: 'settings.desktop.appearance-system-logs'
@@ -396,7 +396,7 @@ export const recordingMaintenanceDemo = {
 		storyId: 'demos-recording-maintenance--delete-and-reconcile',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '233-0',
 			frameId: '23D-0',
 			scenarioId: 'settings.desktop.storage-retention'

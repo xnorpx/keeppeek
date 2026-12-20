@@ -9,7 +9,7 @@ export const board31HistoryDemo = {
 		storyId: 'demos-peek-history--open-keep-history',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '5GD-0',
 			frameId: '5I0-0',
 			scenarioId: 'peek.desktop.history-keep'
@@ -65,7 +65,7 @@ export const cameraCatalogWizardDemo = {
 		storyId: 'demos-camera-catalog-wizard--guided-setup',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1VG-0',
 			frameId: '1VQ-0',
 			scenarioId: 'cameras.desktop.add-wizard'

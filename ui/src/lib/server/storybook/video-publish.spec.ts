@@ -7,7 +7,7 @@ function entry(scenarioId: string, videoContents: string, assetId?: string): Dem
 		storyId: scenarioId,
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: 'test',
 			frameId: 'test',
 			scenarioId

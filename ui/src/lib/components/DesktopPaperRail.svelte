@@ -5,6 +5,7 @@
 	import EyeIcon from '@lucide/svelte/icons/eye';
 	import HistoryIcon from '@lucide/svelte/icons/history';
 	import SlidersIcon from '@lucide/svelte/icons/sliders-horizontal';
+	import BrandMark from './BrandMark.svelte';
 
 	type Props = {
 		active?: 'dashboard' | 'viewer' | 'keep' | 'events' | 'cameras' | 'health' | 'settings';
@@ -41,10 +42,7 @@
 			: 'gap-2.5 bg-ground'}"
 	aria-label="Desktop navigation preview"
 >
-	<span
-		class="grid h-[30px] w-[34px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-[10px] font-semibold text-on-primary"
-		>KP</span
-	>
+	<BrandMark class="size-[32px]" />
 	{#if paperFull}
 		<span class="h-7 w-full shrink-0"></span>
 		<div class="flex w-full shrink-0 flex-col gap-1">

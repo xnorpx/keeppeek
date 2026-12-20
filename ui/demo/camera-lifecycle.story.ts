@@ -4,7 +4,7 @@ export const cameraLifecycleStory = {
 	storyId: 'demos-camera-lifecycle--add-verified-camera',
 	paper: {
 		fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-		tokenHash: 'cf3b1cd7',
+		tokenHash: '6020cdb8',
 		boardId: '1VG-0',
 		frameId: '1VQ-0',
 		scenarioId: 'cameras.desktop.add-wizard'

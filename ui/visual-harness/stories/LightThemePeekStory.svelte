@@ -6,6 +6,7 @@
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import EyeIcon from '@lucide/svelte/icons/eye';
 	import HistoryIcon from '@lucide/svelte/icons/history';
+	import BrandMark from '$lib/components/BrandMark.svelte';
 	import PeekCameraTile from '$lib/components/PeekCameraTile.svelte';
 	import { setLivePeer } from '$lib/stream-peer-context';
 	import type {
@@ -173,11 +174,11 @@
 	>
 		<a
 			href="/"
-			class="grid h-[30px] w-[34px] shrink-0 place-items-center rounded-sm bg-primary font-mono text-[10px] font-semibold text-on-primary"
+			class="grid size-[30px] shrink-0 place-items-center rounded-[7px]"
 			aria-label="Dashboard"
 			aria-current="page"
 		>
-			KP
+			<BrandMark class="size-[30px]" />
 		</a>
 		<div class="h-[18px] shrink-0"></div>
 		{#each navigation as Icon, index (index)}

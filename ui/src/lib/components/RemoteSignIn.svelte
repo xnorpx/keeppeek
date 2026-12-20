@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { AccessConnectionState } from '$lib/access';
+	import BrandMark from '$lib/components/BrandMark.svelte';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import { Input } from '$lib/components/ui/input/index.js';
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
@@ -52,10 +53,7 @@
 <div class="grid min-h-svh place-items-center bg-background px-5 py-10 text-foreground">
 	<main class="w-full max-w-sm" aria-labelledby="access-gate-heading">
 		<div class="mb-8 flex items-center gap-3">
-			<span
-				class="grid h-9 w-10 place-items-center rounded-sm bg-primary font-mono text-xs font-semibold text-primary-foreground"
-				>KP</span
-			>
+			<BrandMark class="size-9" />
 			<div>
 				<p class="text-sm font-semibold">KeepPeek</p>
 				<p class="text-xs text-text-muted">Protected recorder access</p>

@@ -23,7 +23,7 @@ export const Stories: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1BV-0',
 			frameId: '1C6-0',
 			scenarioId: 'keep.desktop.stories',
@@ -43,7 +43,7 @@ export const Calendar: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1BV-0',
 			frameId: '1DV-0',
 			scenarioId: 'keep.desktop.calendar',
@@ -62,7 +62,7 @@ export const ExportGated: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1BV-0',
 			frameId: '1CX-0',
 			scenarioId: 'keep.desktop.export-gated',
@@ -81,7 +81,7 @@ export const Swimlanes: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '1BV-0',
 			frameId: '1FB-0',
 			scenarioId: 'keep.desktop.swimlanes',

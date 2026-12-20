@@ -24,7 +24,7 @@ export const OfflineIssue: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40I-0',
 			frameId: '4EU-0',
 			scenarioId: 'health.mobile.camera-issue',
@@ -40,7 +40,7 @@ export const StreamEvidence: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40I-0',
 			frameId: '4GF-0',
 			scenarioId: 'health.mobile.stream-evidence',

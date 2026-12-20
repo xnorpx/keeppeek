@@ -5,7 +5,7 @@ export const notificationsMqttDemo = {
 		storyId: 'demos-notifications-mqtt--rules-push-and-mqtt',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2YM-0',
 			frameId: '2YW-0',
 			scenarioId: 'settings.desktop.notifications'
@@ -158,7 +158,7 @@ export const homeAssistantCardDemo = {
 		storyId: 'demos-home-assistant--card-and-editor',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2UB-0',
 			frameId: '2UL-0',
 			scenarioId: 'settings.desktop.integrations'
@@ -298,7 +298,7 @@ export const homeKitExportDemo = {
 		storyId: 'demos-homekit--export-and-pair',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2UB-0',
 			frameId: '2UL-0',
 			scenarioId: 'settings.desktop.integrations'
@@ -516,7 +516,7 @@ export const mcpServerDemo = {
 		storyId: 'demos-mcp--human-enable-and-handoff',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2UB-0',
 			frameId: '2UL-0',
 			scenarioId: 'settings.desktop.integrations'
@@ -678,7 +678,7 @@ export const logsDiagnosticsDemo = {
 		storyId: 'demos-logs-diagnostics--appearance-logs-and-bug-report',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '39R-0',
 			frameId: '3A1-0',
 			scenarioId: 'settings.desktop.appearance-system-logs'
@@ -863,7 +863,7 @@ export const agentMcpSetupDemo = {
 		storyId: 'demos-agent-mcp-setup--setup-with-agent-and-mcp',
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '2UB-0',
 			frameId: '2UL-0',
 			scenarioId: 'settings.desktop.integrations'

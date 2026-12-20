@@ -33,10 +33,10 @@ export const COLOR_SCHEME_OPTIONS: readonly ColorSchemeOption[] = [
 	{
 		id: 'paper',
 		label: 'KeepPeek Paper',
-		description: 'Graphite dark, warm paper light, rust accent',
+		description: 'Matte anodized dark, cool titanium light, copper accent',
 		swatches: {
-			dark: { ground: '#0c0d0f', surface: '#141619', primary: '#b7410e', text: '#e8e9ea' },
-			light: { ground: '#efe8da', surface: '#f8f4ec', primary: '#b7410e', text: '#1c1a16' }
+			dark: { ground: '#060709', surface: '#101216', primary: '#be4b12', text: '#eceef2' },
+			light: { ground: '#ecedf0', surface: '#f6f7f9', primary: '#be4b12', text: '#0e1116' }
 		}
 	},
 	{

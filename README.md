@@ -1,5 +1,5 @@
 <div align="center">
-	<img src="assets/readme_logo.jpeg" alt="KeepPeek logo" width="480">
+	<img src="assets/readme_logo.jpeg" alt="KeepPeek — local-first NVR" width="640">
 </div>
 
 <div align="center">
@@ -66,11 +66,11 @@ retain their original upstream licenses. See the
 [licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full
 details.
 
-[videos-badge]: https://img.shields.io/badge/%E2%96%B6_Videos-C2410C?style=flat-square
+[videos-badge]: https://img.shields.io/badge/%E2%96%B6_Videos-BE4B12?style=flat-square
 [videos-url]: https://xnorpx.github.io/keeppeek/demo-videos.html
-[docs-badge]: https://img.shields.io/badge/Docs-0F766E?style=flat-square&logo=mdbook&logoColor=white
+[docs-badge]: https://img.shields.io/badge/Docs-1E8A58?style=flat-square&logo=mdbook&logoColor=white
 [docs-url]: https://xnorpx.github.io/keeppeek/
-[website-badge]: https://img.shields.io/badge/keeppeek.app-B45309?style=flat-square
+[website-badge]: https://img.shields.io/badge/keeppeek.app-3C424E?style=flat-square
 [website-url]: https://keeppeek.app
 [discord-badge]: https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white
 [discord-url]: https://discord.gg/sNxh3qJweK

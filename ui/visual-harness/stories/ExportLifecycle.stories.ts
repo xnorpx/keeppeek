@@ -14,7 +14,7 @@ const meta = {
 		},
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '4VX-0',
 			frameId: '4WA-0',
 			scenarioId: 'keep.desktop.export-lifecycle',

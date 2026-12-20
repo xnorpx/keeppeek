@@ -24,7 +24,7 @@ export const FindAndConnect: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40H-0',
 			frameId: '481-0',
 			scenarioId: 'cameras.mobile.add-wizard',
@@ -40,7 +40,7 @@ export const Streams: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40H-0',
 			frameId: '49K-0',
 			scenarioId: 'cameras.mobile.add-streams',
@@ -56,7 +56,7 @@ export const Review: Story = {
 	parameters: {
 		paper: {
 			fileId: '01M0B0VBH78TMTX40GCYYQ37SG',
-			tokenHash: 'cf3b1cd7',
+			tokenHash: '6020cdb8',
 			boardId: '40H-0',
 			frameId: '4B5-0',
 			scenarioId: 'cameras.mobile.add-review',
