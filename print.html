@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c74791df.js";
+            window.path_to_searchindex_js = "searchindex-7fefa7a2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -3243,7 +3243,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </ul>
 <h2 id="available-mcp-tools-41-total-and-resources"><a class="header" href="#available-mcp-tools-41-total-and-resources">Available MCP tools (41 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code>: <code>keeppeek://health</code>, <code>keeppeek://config/summary</code> (Administrator), and <code>keeppeek://logs/recent</code> (Administrator). All pass through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-27"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-27">Read-only, dry-run, onboarding, and secret-handoff tools (27)</a></h3>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-30"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-30">Read-only, dry-run, onboarding, and secret-handoff tools (30)</a></h3>
 <p>These tools never change persisted KeepPeek configuration or on-camera hardware settings. <code>plan_configuration_change</code> always runs as a dry-run preview and stays available when <code>allow_writes = false</code>.</p>
 <div class="table-wrapper">
 <table>
@@ -3256,6 +3256,9 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td><code>get_activity_summary</code></td><td>User</td><td>Compute bounded hourly, daily, or weekly event analytics, camera and type breakdowns, and period comparisons over permitted cameras.</td></tr>
 <tr><td><code>list_saved_searches</code></td><td>User</td><td>List owner-scoped saved event searches from <code>[saved_event_searches]</code>.</td></tr>
 <tr><td><code>get_recording_coverage</code></td><td>User</td><td>Inspect paginated recorded intervals and coverage gaps for permitted cameras over a bounded time window (<code>page_token</code> supported).</td></tr>
+<tr><td><code>list_recording_segments</code></td><td>User</td><td>List paginated catalog recording segments for one permitted camera with size, active/finalized, protected, pinned, archive, and optional codec fields.</td></tr>
+<tr><td><code>list_exports</code></td><td>User</td><td>List media export jobs owned by the caller across permitted cameras.</td></tr>
+<tr><td><code>get_export_status</code></td><td>User</td><td>Inspect status, progress, file name, and SHA-256 provenance for one owned export job.</td></tr>
 <tr><td><code>search_logs</code></td><td>Administrator</td><td>Query redacted server logs filtered by level, target, camera, time, and limit.</td></tr>
 <tr><td><code>get_logging_settings</code></td><td>Administrator</td><td>Inspect active logging destination and diagnostic filter settings.</td></tr>
 <tr><td><code>get_configuration</code></td><td>Administrator</td><td>Read current configuration with <code>{secret:KEY}</code> references preserved and raw secrets redacted.</td></tr>
@@ -3300,7 +3303,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-6"><a class="header" href="#opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-6">Opt-in data management, hardware write, snapshot, debug, and governance tools (6)</a></h3>
+<h3 id="opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-13"><a class="header" href="#opt-in-data-management-hardware-write-snapshot-debug-and-governance-tools-13">Opt-in data management, hardware write, snapshot, debug, and governance tools (13)</a></h3>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3308,14 +3311,24 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </thead>
 <tbody>
 <tr><td><code>manage_saved_searches</code></td><td>Administrator</td><td>Create, update, or remove owner-scoped saved searches when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>create_clip_export</code></td><td>Administrator</td><td>Start a standalone MP4 clip export for a camera window when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>create_timelapse_export</code></td><td>Administrator</td><td>Preview (<code>preview_only: true</code>) or build a silent timelapse MP4 export when <code>[mcp].allow_data_management = true</code> and within <code>data_camera_ids</code> scope (<code>preview_only: false</code> also requires writable MCP).</td></tr>
+<tr><td><code>cancel_export</code></td><td>Administrator</td><td>Cancel a running owned export job when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>delete_export</code></td><td>Administrator</td><td>Remove a completed, failed, or cancelled unshared export job when <code>[mcp].allow_data_management = true</code>, within <code>data_camera_ids</code> scope, and without <code>--read-only</code>.</td></tr>
+<tr><td><code>read_export_chunk</code></td><td>Administrator</td><td>Read bounded base64 byte chunks (<code>1..=131072</code> B) of a ready export MP4 or timelapse manifest when <code>[mcp].allow_data_management = true</code> and within <code>data_camera_ids</code> scope. Used by <code>keeppeek mcp pull-export</code>.</td></tr>
 <tr><td><code>update_camera_device_settings</code></td><td>Administrator</td><td>Defaults to <code>dry_run: true</code> (redacted diff). Live writes (<code>dry_run: false</code>) need <code>[mcp].allow_camera_device_writes = true</code> and no <code>--read-only</code>. Always rejects firmware, reboot, network, and password writes (<code>403</code>).</td></tr>
 <tr><td><code>get_camera_snapshot</code></td><td>User</td><td>Capture one privacy-gated, downscaled JPEG frame for a permitted camera when <code>[mcp].allow_snapshots = true</code>.</td></tr>
+<tr><td><code>get_timeline_frame</code></td><td>User</td><td>Extract one privacy-gated, downscaled JPEG frame from recorded <code>main</code> or <code>sub</code> footage near <code>timestamp_ms</code> when <code>[mcp].allow_snapshots = true</code>.</td></tr>
+<tr><td><code>sample_timeline_frames</code></td><td>User</td><td>Sample up to <code>[mcp].max_timeline_sample_frames</code> evenly spaced recorded JPEG frames over a 24-hour max window when <code>[mcp].allow_snapshots = true</code>.</td></tr>
 <tr><td><code>get_event_snapshot</code></td><td>User</td><td>Return one privacy-gated, single-frame JPEG still for an authorized event when <code>[mcp].allow_snapshots = true</code>.</td></tr>
 <tr><td><code>camera_debugging</code></td><td>Administrator</td><td>Developer packet/bitstream capture and sanitized repro-fixture export when <code>[mcp].allow_camera_debugging = true</code>. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md">MCP debugging guide</a>.</td></tr>
 <tr><td><code>disable_mcp_access</code></td><td>Administrator</td><td>Self-disable governance tool (<code>{"confirm": true}</code>). Persists <code>[mcp].enabled = false</code> and turns <code>/mcp</code> off live even when <code>allow_writes = false</code>.</td></tr>
 </tbody>
 </table>
 </div>
+<p>To download a completed clip or timelapse export with streaming SHA-256 verification without exceeding JSON-RPC payload caps, run:</p>
+<pre><code class="language-sh">keeppeek mcp --server &lt;URL&gt; pull-export &lt;EXPORT_ID&gt; --output &lt;PATH&gt; [--artifact media|manifest]
+</code></pre>
 <h2 id="multi-candidate-stream-probing-and-on-camera-hardware-support"><a class="header" href="#multi-candidate-stream-probing-and-on-camera-hardware-support">Multi-candidate stream probing and on-camera hardware support</a></h2>
 <h3 id="pre-populated-secretstoml-multi-candidate-probing"><a class="header" href="#pre-populated-secretstoml-multi-candidate-probing">Pre-populated <code>secrets.toml</code> multi-candidate probing</a></h3>
 <p>When a site stores known camera credential pairs in <code>secrets.toml</code>, an assistant can pass up to <strong>5</strong> <code>{secret:KEY}</code> pairs in <code>probe_camera_streams.credential_candidates</code>:</p>
