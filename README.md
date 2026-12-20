@@ -24,9 +24,14 @@
 > in minor releases.
 
 KeepPeek is a local-first network video recorder (NVR) and Media Gateway for IP cameras. Written in
-Rust, it streams live video over WebRTC and records camera-native H.264/H.265 directly to standard
-MP4 files with zero video transcoding.
+memory-safe Rust for low memory usage and reliable 24/7 operation, it streams live video over WebRTC
+and records camera-native H.264/H.265 directly to standard MP4 files with zero video transcoding.
 
+- **Low memory usage & safety:** Built in Rust for memory safety and predictable, low-memory
+  operation without video transcoding overhead.
+- **Camera motion & AI events, plus low-latency external AI:** Uses native motion and AI events
+  directly from your cameras, and provides a low-latency stream and event interface for external AI
+  services.
 - **Unlimited cameras:** Add as many cameras as your hardware and disk support — no per-camera fees,
   no artificial limits, no subscriptions.
 - **You own it all:** Footage, metadata, and configuration stay on your own machine in standard MP4
