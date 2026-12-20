@@ -23,8 +23,8 @@
     margin: 1.25rem 0;
     border-radius: 8px;
     border: 1px solid var(--table-border-color);
-    background-color: #0b0d12;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    background-color: #040507;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
 .content main .mermaid {
@@ -59,7 +59,7 @@
     display: block;
     width: 100%;
     height: auto;
-    background: #0b0d12;
+    background: #040507;
 }
 
 .content main .screenshot-card figcaption {
