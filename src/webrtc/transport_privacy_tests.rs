@@ -108,6 +108,8 @@ impl NegotiatedPeers {
             timing: live_timing::Queue::new(Arc::default()),
             clock: live_timing::AudioClock::default(),
             delivery: TrackDelivery::Rtp(self.audio_mid),
+            aac_specific_config: None,
+            aac_to_opus: None,
         };
         assert!(
             drive_audio_track_runtime(
