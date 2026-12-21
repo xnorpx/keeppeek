@@ -134,9 +134,7 @@ fn run(
         }) else {
             continue;
         };
-        if sent.is_ok() {
-            slot.update(|evidence| evidence.snapshots += 1);
-        } else {
+        if sent.is_err() {
             slot.update(|evidence| evidence.snapshot_failures += 1);
         }
     }

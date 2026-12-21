@@ -350,7 +350,8 @@ impl Database {
         if self.fail_checkpoint.replace(false) {
             return Err(Error::Storage);
         }
-        const MAX_ATTEMPTS: usize = 5;
+        // PRAGMA wal_checkpoint(TRUNCATE) reports busy without honoring busy_timeout; bound retries to ~2s.
+        const MAX_ATTEMPTS: usize = 25;
         for attempt in 0..MAX_ATTEMPTS {
             let outcome = pollster::block_on(async {
                 let mut rows = self
@@ -379,7 +380,8 @@ impl Database {
             match outcome {
                 Ok(()) => return Ok(()),
                 Err((_, true)) if attempt + 1 < MAX_ATTEMPTS => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    let step = u64::try_from(attempt + 1).unwrap_or(10).min(10);
+                    std::thread::sleep(std::time::Duration::from_millis(10 * step));
                 }
                 Err((error, _)) => return Err(error),
             }
@@ -389,7 +391,8 @@ impl Database {
 }
 
 fn is_busy(error: &turso::Error) -> bool {
-    error.to_string().to_ascii_lowercase().contains("busy")
+    let message = error.to_string().to_ascii_lowercase();
+    message.contains("busy") || message.contains("locked")
 }
 
 fn encode(record: &Record) -> Result<Vec<u8>, Error> {

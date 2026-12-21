@@ -187,6 +187,7 @@ fn snapshot_bytes_remain_bounded_until_ack_without_using_the_ending_reserve() {
     });
     assert_eq!(consumer.pending.len(), 1);
     let evidence = consumer.slot.evidence.lock().unwrap().clone();
+    assert_eq!(evidence.snapshots, 2);
     assert_eq!(evidence.snapshot_failures, 1);
 }
 
