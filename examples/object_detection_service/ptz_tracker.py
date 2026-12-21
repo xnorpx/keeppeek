@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from detection_pipeline import Detection
-from keeppeek_client import PtzCapabilities
+from keeppeek_client import PTZ_PRESET_ID_MAX, PtzCapabilities
 
 LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +36,10 @@ PTZ_COOLDOWN_SECONDS_MIN = 0.5
 PTZ_COOLDOWN_SECONDS_MAX = 30.0
 PTZ_COOLDOWN_SECONDS_DEFAULT = 1.5
 
+PTZ_RETURN_TIMEOUT_SECONDS_MIN = 1.0
+PTZ_RETURN_TIMEOUT_SECONDS_MAX = 300.0
+PTZ_RETURN_TIMEOUT_SECONDS_DEFAULT = 15.0
+
 PTZ_STOP_TIMEOUT_SECONDS = 5.0
 PTZ_AXIS_EPSILON = 1e-9
 
@@ -43,6 +47,12 @@ assert 0.0 < PTZ_DEADZONE_MIN <= PTZ_DEADZONE_DEFAULT <= PTZ_DEADZONE_MAX < 0.5
 assert 0.0 < PTZ_SPEED_MIN <= PTZ_SPEED_DEFAULT <= PTZ_SPEED_MAX <= 1.0
 assert 0 < PTZ_STEP_MS_MIN <= PTZ_STEP_MS_DEFAULT <= PTZ_STEP_MS_MAX
 assert 0.0 < PTZ_COOLDOWN_SECONDS_MIN <= PTZ_COOLDOWN_SECONDS_DEFAULT <= PTZ_COOLDOWN_SECONDS_MAX
+assert (
+    0.0
+    < PTZ_RETURN_TIMEOUT_SECONDS_MIN
+    <= PTZ_RETURN_TIMEOUT_SECONDS_DEFAULT
+    <= PTZ_RETURN_TIMEOUT_SECONDS_MAX
+)
 assert PTZ_STOP_TIMEOUT_SECONDS > 0.0
 
 
@@ -64,6 +74,9 @@ class PtzTrackerConfig:
     step_ms: int = PTZ_STEP_MS_DEFAULT
     cooldown_seconds: float = PTZ_COOLDOWN_SECONDS_DEFAULT
     target_class: PtzTargetClass = "person"
+    return_preset: int | None = None
+    return_timeout_seconds: float = PTZ_RETURN_TIMEOUT_SECONDS_DEFAULT
+    required_zones: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.mode not in PTZ_MODES:
@@ -86,13 +99,25 @@ class PtzTrackerConfig:
             PTZ_COOLDOWN_SECONDS_MIN,
             PTZ_COOLDOWN_SECONDS_MAX,
         )
+        if self.return_preset is not None and (
+            isinstance(self.return_preset, bool)
+            or not isinstance(self.return_preset, int)
+            or not 1 <= self.return_preset <= PTZ_PRESET_ID_MAX
+        ):
+            raise ValueError(f"PTZ return preset must be between 1 and {PTZ_PRESET_ID_MAX}")
+        _check_bounded_float(
+            "PTZ return timeout",
+            self.return_timeout_seconds,
+            PTZ_RETURN_TIMEOUT_SECONDS_MIN,
+            PTZ_RETURN_TIMEOUT_SECONDS_MAX,
+        )
 
 
 @dataclass(frozen=True)
 class PtzVector:
     pan: float
     tilt: float
-    object_class: Literal["person", "vehicle"]
+    object_class: str
     confidence: float
 
 
@@ -112,12 +137,15 @@ def select_ptz_target(
     detections: Sequence[Detection],
     target_class: PtzTargetClass,
     confidence_threshold: float,
+    required_zones: Sequence[str] = (),
 ) -> Detection | None:
     _check_bounded_float("confidence threshold", confidence_threshold, 0.0, 1.0)
     best: Detection | None = None
     best_key: tuple[float, float] = (-1.0, -1.0)
     for detection in detections:
         if target_class != "any" and detection.object_class != target_class:
+            continue
+        if required_zones and not any(zone in detection.zones for zone in required_zones):
             continue
         if not math.isfinite(detection.confidence) or detection.confidence < confidence_threshold:
             continue
@@ -152,7 +180,9 @@ def compute_ptz_vector(
     config: PtzTrackerConfig,
     confidence_threshold: float,
 ) -> PtzVector | None:
-    target = select_ptz_target(detections, config.target_class, confidence_threshold)
+    target = select_ptz_target(
+        detections, config.target_class, confidence_threshold, config.required_zones
+    )
     if target is None:
         return None
     x, y, width, height = target.bounding_box
@@ -190,6 +220,8 @@ class PtzTracker:
         # ponytail: One lock serializes pulses per tracker; use per-source locks if needed.
         self._lock = asyncio.Lock()
         self._last_pulse_at: float | None = None
+        self._last_target_at: float | None = None
+        self._returned_home = True
         self._warned_unsupported: set[str] = set()
         self._active_task: asyncio.Task[PtzVector | None] | None = None
 
@@ -239,9 +271,13 @@ class PtzTracker:
             raise ValueError("PTZ source ID is required")
         vector = compute_ptz_vector(detections, self._config, confidence_threshold)
         if vector is None or self._lock.locked():
+            if vector is None:
+                await self.maybe_return_home(source_id, client)
             return None
         async with self._lock:
             now = self._clock()
+            self._last_target_at = now
+            self._returned_home = False
             if (
                 self._last_pulse_at is not None
                 and now - self._last_pulse_at < self._config.cooldown_seconds
@@ -311,6 +347,46 @@ class PtzTracker:
             self._config.step_ms,
         )
         return vector
+
+    async def maybe_return_home(self, source_id: str, client: PtzControlClient | None) -> bool:
+        """Return the PTZ camera to its configured return_preset after target loss timeout."""
+        preset = self._config.return_preset
+        if self._config.mode == "off" or preset is None or self._returned_home:
+            return False
+        if self._last_target_at is None or self._lock.locked():
+            return False
+        now = self._clock()
+        if now - self._last_target_at < self._config.return_timeout_seconds:
+            return False
+        async with self._lock:
+            if self._returned_home:
+                return False
+            self._returned_home = True
+            if self._config.mode == "mimic":
+                LOGGER.info(
+                    "ptz_mimic_return_preset source_id=%s preset_id=%d",
+                    source_id,
+                    preset,
+                )
+                return True
+            goto_preset = getattr(client, "ptz_goto_preset", None)
+            if client is None or goto_preset is None:
+                return False
+            capability = client.ptz_capability(source_id)
+            if not (capability.supported and capability.presets):
+                return False
+            try:
+                await goto_preset(source_id, preset)
+            except Exception as error:
+                LOGGER.warning(
+                    "ptz_live return preset failed source_id=%s preset_id=%d: %s",
+                    source_id,
+                    preset,
+                    error,
+                )
+                return False
+            LOGGER.info("ptz_live_return_preset source_id=%s preset_id=%d", source_id, preset)
+            return True
 
     async def _send_safety_stop(self, client: PtzControlClient, source_id: str) -> None:
         try:

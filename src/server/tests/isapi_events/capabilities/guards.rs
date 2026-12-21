@@ -130,7 +130,7 @@ fn disabled_policy_neither_learns_nor_delivers_a_native_kind() {
             .iter()
             .map(|kind| kind.event_type.as_str())
             .collect::<Vec<_>>(),
-        ["person", "vehicle"]
+        ["person", "vehicle", "animal", "package", "motion", "sound"]
     );
 }
 

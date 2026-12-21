@@ -9,13 +9,12 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CARGO_METADATA_TIMEOUT_SECONDS = 60

@@ -178,7 +178,7 @@ fn named_worker_privacy_boundary_finalizes_and_excludes_private_frame() -> anyho
     let privacy = Arc::new(PrivacyRegistry::default());
     let health = RecordingHealthRegistry::default();
     let admission = RecordingAdmission::new(health.clone());
-    *admission.privacy.write().unwrap() = Some(privacy.clone());
+    admission.set_privacy(privacy.clone());
     let mut worker = WriterWorker::new_with_health(
         config,
         RecordingDemand::new(Duration::ZERO),

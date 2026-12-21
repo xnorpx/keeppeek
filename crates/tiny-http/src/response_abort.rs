@@ -3,11 +3,17 @@ use std::{
     fmt,
     io::{self, Write},
     net::Shutdown,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
 const BOUNDED_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
+const FAST_STATE_UNSTARTED: u8 = 0;
+const FAST_STATE_OPEN: u8 = 1;
+const FAST_STATE_SLOW: u8 = 2;
 
 type WriteGuard = dyn Fn() -> io::Result<()> + Send + Sync;
 
@@ -40,6 +46,7 @@ impl State {
 #[derive(Clone)]
 pub struct ResponseAbortHandle {
     state: Arc<Mutex<State>>,
+    fast_state: Arc<AtomicU8>,
 }
 
 impl fmt::Debug for ResponseAbortHandle {
@@ -62,6 +69,7 @@ impl ResponseAbortHandle {
                 #[cfg(test)]
                 restore_error: false,
             })),
+            fast_state: Arc::new(AtomicU8::new(FAST_STATE_UNSTARTED)),
         }
     }
 
@@ -78,6 +86,7 @@ impl ResponseAbortHandle {
             ));
         }
         state.bounded = true;
+        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
         Ok(())
     }
 
@@ -98,10 +107,14 @@ impl ResponseAbortHandle {
         }
         state.bounded = true;
         state.guard = Some(Arc::new(guard));
+        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
         Ok(())
     }
 
     fn authorize_write(&self) -> io::Result<()> {
+        if self.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
+            return Ok(());
+        }
         // A guard may synchronously abort this very response. Never call it under the state lock.
         let guard = {
             let state = self.state.lock().map_err(|_| poisoned())?;
@@ -121,6 +134,7 @@ impl ResponseAbortHandle {
     pub fn abort(&self) -> io::Result<bool> {
         let mut state = self.state.lock().map_err(|_| poisoned())?;
         state.aborted = true;
+        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
         state.connection.as_ref().map_or(Ok(false), |connection| {
             shutdown_connection(connection)?;
             Ok(true)
@@ -139,12 +153,18 @@ impl ResponseAbortHandle {
     }
 
     fn begin_write(&self) -> io::Result<bool> {
+        if self.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
+            return Ok(false);
+        }
         let mut state = self.state.lock().map_err(|_| poisoned())?;
         if state.aborted || state.connection.is_none() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         let first = !state.started;
         state.started = true;
+        if !state.bounded && state.guard.is_none() {
+            self.fast_state.store(FAST_STATE_OPEN, Ordering::Release);
+        }
         Ok(first && state.bounded)
     }
 
@@ -176,6 +196,7 @@ impl ResponseAbortHandle {
         }
         state.connection = None;
         state.guard = None;
+        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
         restore
     }
 
@@ -183,6 +204,7 @@ impl ResponseAbortHandle {
         Box::new(ResponseWriter {
             writer,
             handle: self.clone(),
+            dirty: false,
         })
     }
 }
@@ -208,6 +230,7 @@ fn ignore_disconnected_shutdown(result: io::Result<()>) -> io::Result<()> {
 struct ResponseWriter {
     writer: Box<dyn Write + Send>,
     handle: ResponseAbortHandle,
+    dirty: bool,
 }
 
 impl ResponseWriter {
@@ -238,6 +261,9 @@ impl Write for ResponseWriter {
             .handle
             .authorize_write()
             .and_then(|()| self.writer.write(buffer));
+        if result.is_ok() {
+            self.dirty = true;
+        }
         self.abort_on_error(result)
     }
 
@@ -247,14 +273,19 @@ impl Write for ResponseWriter {
             .handle
             .authorize_write()
             .and_then(|()| self.writer.flush());
+        if result.is_ok() {
+            self.dirty = false;
+        }
         self.abort_on_error(result)
     }
 }
 
 impl Drop for ResponseWriter {
     fn drop(&mut self) {
-        // Flush only when still authorized; SequentialWriter::drop preserves any queued turn barrier.
-        let _ = self.flush();
+        // Skip redundant flush when explicit flush already succeeded; SequentialWriter::drop preserves turn order.
+        if self.dirty {
+            let _ = self.flush();
+        }
         // Restore before the inner SequentialWriter drops and signals its successor.
         if self.handle.finish().is_err() {
             log::debug!("response write-timeout restoration failed; connection closed");

@@ -249,6 +249,17 @@ mod tests {
             .is_ok()
         );
         assert!(
+            Cli::try_parse_from([
+                "keeppeek",
+                "mcp",
+                "skill",
+                "frigate-to-keeppeek-migration",
+                "--output",
+                "skills/frigate-to-keeppeek-migration"
+            ])
+            .is_ok()
+        );
+        assert!(
             Cli::try_parse_from(["keeppeek", "mcp", "skill", "--list", "--output", "out"]).is_err()
         );
     }

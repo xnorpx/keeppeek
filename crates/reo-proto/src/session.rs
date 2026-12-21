@@ -22,6 +22,7 @@ const MAX_PENDING_COMMANDS: usize = 128;
 const MAX_MISSED_PINGS: u8 = 5;
 
 const MEDIA_FRAME_ALIGNMENT: usize = 8;
+const VIDEO_ACCUM_MAX_INITIAL_CAP: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -535,7 +536,7 @@ pub struct BcSession {
     login_params: Option<LoginParams>,
     nonce: ArrayString<NONCE_CAP>,
     encryption: EncryptionMode,
-    aes_key: Option<[u8; 16]>,
+    aes_cipher: Option<crate::encryption::AesCipherState>,
     login_result: Option<LoginResult>,
 
     last_recv: Instant,
@@ -598,7 +599,7 @@ impl BcSession {
             login_params: None,
             nonce: ArrayString::new(),
             encryption: EncryptionMode::None,
-            aes_key: None,
+            aes_cipher: None,
             login_result: None,
             last_recv: now,
             last_send: now,
@@ -881,6 +882,11 @@ impl BcSession {
                 self.pending.clear();
                 self.pending_idx = 0;
                 self.media_out.clear();
+                // Release oversized snapshot reservations so one 12 MiB JPEG does not stay pinned.
+                if self.media_out.capacity() > crate::DEFAULT_MEDIA_OUTPUT_BUFFER_SIZE * 2 {
+                    self.media_out
+                        .shrink_to(crate::DEFAULT_MEDIA_OUTPUT_BUFFER_SIZE);
+                }
             }
 
             return Ok(Output::Event(output_event));
@@ -1028,11 +1034,13 @@ impl BcSession {
             None
         };
         let mut skip_decrypt = false;
+        let mut parsed_stream_ext = None;
         if let Some(ext_len) = stream_ext_len {
             let channel_id = (header.encryption_offset & 0xFF) as u8;
             // Decrypt only the Extension XML first so <encryptLen> governs payload decryption.
             self.decrypt_body(body_start, ext_len, channel_id, None);
             let ext_meta = parse_stream_extension(&self.recv_buf[body_start..body_start + ext_len]);
+            parsed_stream_ext = Some((ext_len, ext_meta));
             let payload_start = body_start + ext_len;
             let payload_len = body_len - ext_len;
             if let Some(enc_len) = ext_meta.encrypt_len {
@@ -1159,7 +1167,24 @@ impl BcSession {
             crate::COMMAND_STREAM => {
                 self.stats.stream_messages += 1;
                 let stream_id = self.stream_id_from_header(header.encryption_offset);
-                self.dispatch_stream(body_start, body_len, stream_id, header.extension)?;
+                if let Some((offset, ext_meta)) = parsed_stream_ext
+                    && offset > 0
+                    && offset < body_len
+                    && self.recv_buf[body_start] == b'<'
+                {
+                    let payload_start = body_start + offset;
+                    let payload_len = body_len - offset;
+                    if ext_meta.is_media_extension()
+                        || self.recv_buf[payload_start] != b'<'
+                        || self.has_active_stream_state(stream_id)
+                    {
+                        self.dispatch_stream(payload_start, payload_len, stream_id, None)?;
+                    } else {
+                        self.dispatch_stream(body_start, body_len, stream_id, None)?;
+                    }
+                } else {
+                    self.dispatch_stream(body_start, body_len, stream_id, header.extension)?;
+                }
             }
             crate::COMMAND_PREVIEW_STOP if header.is_modern() => {
                 self.active_streams = self.active_streams.saturating_sub(1);
@@ -1615,7 +1640,10 @@ impl BcSession {
                     // continuation chunks.
                     let data_start = body_start + header_total;
                     let data_avail = available_after_header;
-                    let mut data = Vec::with_capacity(data_avail);
+                    // Cap initial reservation so untrusted frame headers cannot preallocate megabytes.
+                    let initial_cap =
+                        data_avail.max((data_len as usize).min(VIDEO_ACCUM_MAX_INITIAL_CAP));
+                    let mut data = Vec::with_capacity(initial_cap);
                     data.extend_from_slice(&self.recv_buf[data_start..data_start + data_avail]);
 
                     self.video_accums.insert(
@@ -1928,7 +1956,7 @@ impl BcSession {
                 codec,
                 microseconds,
                 expected_data_len: data_len as usize,
-                data: Vec::new(),
+                data: Vec::with_capacity((data_len as usize).min(VIDEO_ACCUM_MAX_INITIAL_CAP)),
             },
         );
         self.stats.video_accum_started += 1;
@@ -2271,7 +2299,7 @@ impl BcSession {
         self.snapshot_in_flight = false;
         self.snapshot_accum = None;
         self.encryption = EncryptionMode::None;
-        self.aes_key = None;
+        self.aes_cipher = None;
         self.nonce = ArrayString::new();
         Ok(())
     }
@@ -2752,10 +2780,11 @@ impl BcSession {
                             params.encryption,
                             EncryptionMode::Aes | EncryptionMode::FullAes
                         ) {
-                            self.aes_key = Some(crate::encryption::derive_aes_key(
-                                self.nonce.as_str(),
-                                params.password.as_str(),
-                            ));
+                            self.aes_cipher =
+                                Some(crate::encryption::AesCipherState::from_credentials(
+                                    self.nonce.as_str(),
+                                    params.password.as_str(),
+                                ));
                         }
 
                         self.state = SessionState::Connected;
@@ -3193,13 +3222,11 @@ impl BcSession {
                 }
             }
             EncryptionMode::Aes | EncryptionMode::FullAes => {
-                if let Some(key) = self.aes_key {
+                if let Some(ref cipher) = self.aes_cipher {
                     if ext_len > 0 {
-                        let cipher = crate::encryption::AesCipherState::new(key);
                         cipher.decrypt(&mut self.recv_buf[body_start..body_start + ext_len]);
                     }
                     if payload_len > 0 {
-                        let cipher = crate::encryption::AesCipherState::new(key);
                         cipher.decrypt(
                             &mut self.recv_buf[payload_start..payload_start + payload_len],
                         );
@@ -3238,13 +3265,11 @@ impl BcSession {
                 }
             }
             EncryptionMode::Aes | EncryptionMode::FullAes => {
-                if let Some(key) = self.aes_key {
+                if let Some(ref cipher) = self.aes_cipher {
                     if ext_len > 0 {
-                        let cipher = crate::encryption::AesCipherState::new(key);
                         cipher.encrypt(&mut self.send_buf[body_start..body_start + ext_len]);
                     }
                     if payload_len > 0 {
-                        let cipher = crate::encryption::AesCipherState::new(key);
                         cipher.encrypt(
                             &mut self.send_buf[payload_start..payload_start + payload_len],
                         );
@@ -5025,7 +5050,7 @@ mod tests {
         s.set_state(SessionState::Connected);
         s.encryption = EncryptionMode::FullAes;
         let cipher = crate::encryption::AesCipherState::from_credentials("NONCE123", "pass");
-        s.aes_key = Some(*cipher.key());
+        s.aes_cipher = Some(cipher.clone());
 
         s.stream_ids_by_key
             .insert(stream_key(0, crate::stream::StreamType::Main), 1);

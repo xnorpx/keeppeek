@@ -16,7 +16,7 @@ use crate::{
     track::{CompositionRange, Mp4TrackWriter},
     *,
 };
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Cursor, IoSlice, Seek, SeekFrom, Write};
 
 const SYNC_SAMPLE_FLAGS: u32 = 0x0200_0000;
 const NON_SYNC_SAMPLE_FLAGS: u32 = 0x0101_0000;
@@ -79,13 +79,15 @@ pub struct FragmentedMp4Writer<W> {
     initialization: Mp4ByteRange,
     movie_timescale: u32,
     moov_offset: u64,
+    written_offset: u64,
     sequence_number: u32,
     poisoned: bool,
     committed_metadata_bytes: u64,
     committed_box_count: u64,
     scratch_moof: MoofBox,
     scratch_spare_trafs: Vec<TrafBox>,
-    scratch_source_events: Vec<EmsgBox>,
+    scratch_header: Vec<u8>,
+    scratch_emsg: Vec<u8>,
 }
 
 /// Upper bound on recovery work for the committed file and the current open fragment.
@@ -224,13 +226,16 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         }
 
         let init_start = writer.stream_position()?;
+        let mut scratch_header = Vec::with_capacity(1024);
         FtypBox {
             major_brand: config.major_brand,
             minor_version: config.minor_version,
             compatible_brands: config.compatible_brands.clone(),
         }
-        .write_box(&mut writer)?;
-        let moov_offset = writer.stream_position()?;
+        .write_box(&mut scratch_header)?;
+        writer.write_all(&scratch_header)?;
+        let moov_offset = init_start + scratch_header.len() as u64;
+        scratch_header.clear();
 
         let mut tracks = Vec::with_capacity(track_configs.len());
         for (index, track_config) in track_configs.iter().enumerate() {
@@ -270,6 +275,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             },
             movie_timescale: config.timescale,
             moov_offset,
+            written_offset: init_end,
             sequence_number: 1,
             poisoned: false,
             committed_metadata_bytes: init_end - init_start,
@@ -279,7 +285,8 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 trafs: Vec::with_capacity(track_capacity),
             },
             scratch_spare_trafs: Vec::with_capacity(track_capacity),
-            scratch_source_events: Vec::new(),
+            scratch_header,
+            scratch_emsg: Vec::new(),
         })
     }
 
@@ -329,7 +336,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 return Err(error);
             }
         };
-        let media_end = self.writer.stream_position()?;
+        let media_end = self.written_offset;
         if let Err(error) =
             write_initialization_metadata_bytes(&mut self.writer, self.moov_offset, &metadata)
         {
@@ -451,14 +458,15 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             return Ok(None);
         }
 
-        let fragment_start = self.writer.stream_position()?;
+        let fragment_start = self.written_offset;
         self.scratch_moof.mfhd.sequence_number = self.sequence_number;
         self.scratch_moof
             .trafs
             .append(&mut self.scratch_spare_trafs);
-        self.scratch_source_events.clear();
+        self.scratch_emsg.clear();
         let mut payload_len = 0u64;
         let mut active_traf_count = 0usize;
+        let mut emsg_box_count = 0u64;
 
         for track in self.tracks.iter().filter(|track| !track.samples.is_empty()) {
             let sample_count = u32::try_from(track.samples.len())
@@ -467,13 +475,14 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 .checked_add(track.pending_payload)
                 .ok_or(Error::InvalidData("fragmented MP4 payload size overflow"))?;
             let first_sample = &track.samples[0];
-            self.scratch_source_events
-                .extend(track.source_timing.events(
-                    track.track_id,
-                    self.sequence_number,
-                    track.timescale,
-                    first_sample.start_time,
-                )?);
+            let (_, boxes) = track.source_timing.write_events_into(
+                track.track_id,
+                self.sequence_number,
+                track.timescale,
+                first_sample.start_time,
+                &mut self.scratch_emsg,
+            )?;
+            emsg_box_count += boxes;
             if active_traf_count == self.scratch_moof.trafs.len() {
                 self.scratch_moof.trafs.push(TrafBox::default());
             }
@@ -497,14 +506,12 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 "fragmented MP4 mdat exceeds 32-bit box size",
             ));
         }
-        let metadata_size = (self.scratch_moof.box_size()
-            + self
-                .scratch_source_events
-                .iter()
-                .map(Mp4Box::box_size)
-                .sum::<u64>())
-        .checked_add(HEADER_SIZE)
-        .ok_or(Error::InvalidData("fragmented MP4 data offset overflow"))?;
+        let metadata_size = self
+            .scratch_moof
+            .box_size()
+            .checked_add(self.scratch_emsg.len() as u64)
+            .and_then(|size| size.checked_add(HEADER_SIZE))
+            .ok_or(Error::InvalidData("fragmented MP4 data offset overflow"))?;
         let mut payload_offset = metadata_size;
         let mut video_keyframe = None;
         for (traf, track) in self
@@ -530,27 +537,34 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                     });
                 }
             }
-            for sample in &track.samples {
-                payload_offset = payload_offset
-                    .checked_add(sample.bytes.len() as u64)
-                    .ok_or(Error::InvalidData("fragmented MP4 data offset overflow"))?;
-            }
+            payload_offset = payload_offset
+                .checked_add(track.pending_payload)
+                .ok_or(Error::InvalidData("fragmented MP4 data offset overflow"))?;
         }
 
-        self.scratch_moof.write_box(&mut self.writer)?;
-        for event in &self.scratch_source_events {
-            event.write_box(&mut self.writer)?;
+        self.scratch_header.clear();
+        self.scratch_header.reserve(metadata_size as usize);
+        self.scratch_moof.write_box(&mut self.scratch_header)?;
+        if !self.scratch_emsg.is_empty() {
+            self.scratch_header.extend_from_slice(&self.scratch_emsg);
         }
-        BoxHeader::new(BoxType::MdatBox, mdat_size).write(&mut self.writer)?;
-        for track in self.tracks.iter().filter(|track| !track.samples.is_empty()) {
-            for sample in &track.samples {
-                self.writer.write_all(&sample.bytes)?;
-            }
-        }
+        BoxHeader::new(BoxType::MdatBox, mdat_size).write(&mut self.scratch_header)?;
+        debug_assert_eq!(
+            self.scratch_header.len() as u64,
+            metadata_size,
+            "fragment header bytes must match computed metadata_size"
+        );
+        write_fragment_vectored(&mut self.writer, &self.scratch_header, &self.tracks)?;
         self.writer.flush()?;
-        let fragment_end = self.writer.stream_position()?;
+        let fragment_size = metadata_size
+            .checked_add(payload_len)
+            .ok_or(Error::InvalidData("fragmented MP4 size overflow"))?;
+        let fragment_end = fragment_start
+            .checked_add(fragment_size)
+            .ok_or(Error::InvalidData("fragmented MP4 offset overflow"))?;
+        self.written_offset = fragment_end;
         self.committed_metadata_bytes += metadata_size;
-        self.committed_box_count += 2 + self.scratch_source_events.len() as u64;
+        self.committed_box_count += 2 + emsg_box_count;
         for track in &mut self.tracks {
             track.committed_epoch = track.pending_epoch;
             track.composition_range = CompositionRange::default();
@@ -565,7 +579,7 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             sequence_number: self.sequence_number,
             range: Mp4ByteRange {
                 offset: fragment_start,
-                size: fragment_end - fragment_start,
+                size: fragment_size,
             },
             video_keyframe,
         };
@@ -678,36 +692,184 @@ fn populate_reused_traf(traf: &mut TrafBox, track: &FragmentTrack, sample_count:
     }
 }
 
-pub fn normalize_fragment_sample_description_indices(fragment: &[u8]) -> Result<Vec<u8>> {
-    let mut reader = Cursor::new(fragment);
-    let header = BoxHeader::read(&mut reader)?;
-    if header.name != BoxType::MoofBox || header.size > fragment.len() as u64 {
-        return Err(Error::InvalidData(
-            "fragment must begin with one complete moof box",
-        ));
-    }
-    let mut moof = MoofBox::read_box(&mut reader, header.size)?;
+/// Normalizes every `tfhd` sample description index in `fragment` to `1` in place.
+///
+/// Returns `true` when at least one `tfhd` entry was updated. Does not allocate or copy `mdat`.
+pub fn normalize_fragment_sample_description_indices_in_place(fragment: &mut [u8]) -> Result<bool> {
+    let (moof_header_len, moof_end) = parse_slice_box_header(fragment, 0, fragment.len())
+        .and_then(|(box_type, hdr_len, box_end)| {
+            if box_type != BoxType::MoofBox {
+                return Err(Error::InvalidData(
+                    "fragment must begin with one complete moof box",
+                ));
+            }
+            Ok((hdr_len, box_end))
+        })?;
+
+    let mut pos = moof_header_len;
+    let mut saw_mfhd = false;
     let mut modified = false;
-    for traf in &mut moof.trafs {
-        if traf.tfhd.flags & TfhdBox::FLAG_SAMPLE_DESCRIPTION_INDEX != 0
-            && traf.tfhd.sample_description_index != Some(1)
-        {
-            traf.tfhd.sample_description_index = Some(1);
-            modified = true;
+    while pos < moof_end {
+        let (child_type, child_hdr_len, child_end) =
+            parse_slice_box_header(fragment, pos, moof_end)?;
+        match child_type {
+            BoxType::MfhdBox => saw_mfhd = true,
+            BoxType::TrafBox => {
+                modified |= normalize_traf_in_place(fragment, pos + child_hdr_len, child_end)?;
+            }
+            _ => {}
+        }
+        pos = child_end;
+    }
+    if !saw_mfhd {
+        return Err(Error::BoxNotFound(BoxType::MfhdBox));
+    }
+    Ok(modified)
+}
+
+pub fn normalize_fragment_sample_description_indices(fragment: &[u8]) -> Result<Vec<u8>> {
+    let mut normalized = fragment.to_vec();
+    normalize_fragment_sample_description_indices_in_place(&mut normalized)?;
+    Ok(normalized)
+}
+
+fn parse_slice_box_header(
+    buf: &[u8],
+    start: usize,
+    limit: usize,
+) -> Result<(BoxType, usize, usize)> {
+    let remaining = limit
+        .checked_sub(start)
+        .ok_or(Error::InvalidData("box offset exceeds slice limit"))?;
+    if remaining < HEADER_SIZE as usize {
+        return Err(Error::InvalidData("box is truncated"));
+    }
+    let size32 = u32::from_be_bytes([buf[start], buf[start + 1], buf[start + 2], buf[start + 3]]);
+    let box_type = BoxType::from(u32::from_be_bytes([
+        buf[start + 4],
+        buf[start + 5],
+        buf[start + 6],
+        buf[start + 7],
+    ]));
+    let (hdr_len, total_size) = if size32 == 1 {
+        if remaining < 16 {
+            return Err(Error::InvalidData("box is truncated"));
+        }
+        let largesize = u64::from_be_bytes(buf[start + 8..start + 16].try_into().unwrap());
+        if largesize < 16 {
+            return Err(Error::InvalidData("64-bit box size too small"));
+        }
+        (
+            16usize,
+            usize::try_from(largesize).map_err(|_| Error::InvalidData("box size overflow"))?,
+        )
+    } else if size32 < HEADER_SIZE as u32 {
+        return Err(Error::InvalidData("box size is smaller than its header"));
+    } else {
+        (8usize, size32 as usize)
+    };
+    let end = start
+        .checked_add(total_size)
+        .filter(|&end| end <= limit)
+        .ok_or(Error::InvalidData("box exceeds parent boundary"))?;
+    Ok((box_type, hdr_len, end))
+}
+
+fn normalize_traf_in_place(fragment: &mut [u8], mut pos: usize, traf_end: usize) -> Result<bool> {
+    let mut saw_tfhd = false;
+    let mut modified = false;
+    while pos < traf_end {
+        let (child_type, child_hdr_len, child_end) =
+            parse_slice_box_header(fragment, pos, traf_end)?;
+        if child_type == BoxType::TfhdBox {
+            saw_tfhd = true;
+            let body_start = pos + child_hdr_len;
+            if child_end.saturating_sub(body_start) < 8 {
+                return Err(Error::InvalidData("tfhd box is too small"));
+            }
+            let flags = u32::from_be_bytes([
+                0,
+                fragment[body_start + 1],
+                fragment[body_start + 2],
+                fragment[body_start + 3],
+            ]);
+            if flags & TfhdBox::FLAG_SAMPLE_DESCRIPTION_INDEX != 0 {
+                let mut field_offset = body_start + 8;
+                if flags & TfhdBox::FLAG_BASE_DATA_OFFSET != 0 {
+                    field_offset += 8;
+                }
+                if field_offset + 4 > child_end {
+                    return Err(Error::InvalidData(
+                        "tfhd sample description index truncated",
+                    ));
+                }
+                let current = u32::from_be_bytes(
+                    fragment[field_offset..field_offset + 4].try_into().unwrap(),
+                );
+                if current != 1 {
+                    fragment[field_offset..field_offset + 4].copy_from_slice(&1u32.to_be_bytes());
+                    modified = true;
+                }
+            }
+        }
+        pos = child_end;
+    }
+    if !saw_tfhd {
+        return Err(Error::BoxNotFound(BoxType::TfhdBox));
+    }
+    Ok(modified)
+}
+
+fn write_fragment_vectored<W: Write>(
+    writer: &mut W,
+    header: &[u8],
+    tracks: &[FragmentTrack],
+) -> Result<()> {
+    const MAX_IOV: usize = 64;
+    let mut iov = [IoSlice::new(&[]); MAX_IOV];
+    let mut count = 0usize;
+    if !header.is_empty() {
+        iov[count] = IoSlice::new(header);
+        count += 1;
+    }
+    for track in tracks.iter().filter(|track| !track.samples.is_empty()) {
+        for sample in &track.samples {
+            if sample.bytes.is_empty() {
+                continue;
+            }
+            if count == MAX_IOV {
+                write_all_vectored(writer, &mut iov[..count])?;
+                count = 0;
+            }
+            iov[count] = IoSlice::new(&sample.bytes);
+            count += 1;
         }
     }
-    if !modified {
-        return Ok(fragment.to_vec());
+    if count > 0 {
+        write_all_vectored(writer, &mut iov[..count])?;
     }
-    let mut normalized = Vec::with_capacity(fragment.len());
-    moof.write_box(&mut normalized)?;
-    if normalized.len() as u64 != header.size {
-        return Err(Error::InvalidData(
-            "normalizing sample descriptions changed the moof size",
-        ));
+    Ok(())
+}
+
+fn write_all_vectored<W: Write>(
+    writer: &mut W,
+    mut bufs: &mut [IoSlice<'_>],
+) -> std::io::Result<()> {
+    while !bufs.is_empty() {
+        let written = match writer.write_vectored(bufs) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write vectored MP4 fragment",
+                ));
+            }
+            Ok(written) => written,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        IoSlice::advance_slices(&mut bufs, written);
     }
-    normalized.extend_from_slice(&fragment[header.size as usize..]);
-    Ok(normalized)
+    Ok(())
 }
 
 fn write_initialization_metadata<W: Write + Seek>(
@@ -2023,6 +2185,11 @@ mod tests {
             ..(fragment.range.offset + fragment.range.size) as usize];
         let normalized = normalize_fragment_sample_description_indices(original).unwrap();
         assert_eq!(normalized.len(), original.len());
+
+        let mut in_place = original.to_vec();
+        assert!(normalize_fragment_sample_description_indices_in_place(&mut in_place).unwrap());
+        assert_eq!(in_place, normalized);
+        assert!(!normalize_fragment_sample_description_indices_in_place(&mut in_place).unwrap());
 
         let mut reader = Cursor::new(normalized.as_slice());
         let header = BoxHeader::read(&mut reader).unwrap();

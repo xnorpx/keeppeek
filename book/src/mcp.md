@@ -34,10 +34,11 @@ Watch end-to-end KeepPeek setup with an AI assistant (Claude, Codex, Cursor, or 
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup walkthrough</a>.
 </video>
 
-KeepPeek ships two canonical agent skills:
+KeepPeek ships three canonical agent skills:
 
 - `skills/keeppeek-mcp/SKILL.md`: Guides assistants to find `config.toml` and `secrets.toml`, collect missing secrets out-of-band via `request_secret_entry` or `keeppeek secret`, and probe cameras with `{secret:KEY}` references. Also enforces `plan_configuration_change`, dry-run hardware previews, privacy rules, and role limits.
 - `skills/keeppeek-camera-debug/SKILL.md`: Guides developers through opt-in packet/bitstream debugging and offline replay fixtures. See [MCP camera protocol debugging and local supervisor development](https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md).
+- `skills/frigate-to-keeppeek-migration/SKILL.md`: Guides operators from Frigate NVR to KeepPeek and the external YOLO AI service, including redacted `config.yml` import, stream/model planning, zones, masks, tracking, and enrichments.
 
 List, print, or export bundled skills from any installed KeepPeek binary:
 
@@ -46,16 +47,17 @@ keeppeek mcp skill --list
 keeppeek mcp skill
 keeppeek mcp skill --output ./skills/keeppeek-mcp
 keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
+keeppeek mcp skill frigate-to-keeppeek-migration --output ./skills/frigate-to-keeppeek-migration
 ```
 
-Release artifacts and container images also ship both `SKILL.md` files directly:
+Release artifacts and container images also ship all three `SKILL.md` files directly:
 
-| Package                       | Shipped skill paths                                                                                                                     |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux `.tar.gz` archive       | `keeppeek-<version>-<platform>/skills/keeppeek-mcp/SKILL.md`, `keeppeek-<version>-<platform>/skills/keeppeek-camera-debug/SKILL.md`     |
-| Windows `.zip` archive        | `keeppeek-<version>-<platform>\skills\keeppeek-mcp\SKILL.md`, `keeppeek-<version>-<platform>\skills\keeppeek-camera-debug\SKILL.md`     |
-| macOS `.dmg` (`KeepPeek.app`) | `KeepPeek.app/Contents/Resources/skills/keeppeek-mcp/SKILL.md`, `KeepPeek.app/Contents/Resources/skills/keeppeek-camera-debug/SKILL.md` |
-| Container image               | `/usr/local/share/keeppeek/skills/keeppeek-mcp/SKILL.md`, `/usr/local/share/keeppeek/skills/keeppeek-camera-debug/SKILL.md`             |
+| Package                       | Shipped skill paths                                                                                                                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Linux `.tar.gz` archive       | `keeppeek-<version>-<platform>/skills/keeppeek-mcp/SKILL.md`, `.../skills/keeppeek-camera-debug/SKILL.md`, `.../skills/frigate-to-keeppeek-migration/SKILL.md`                                         |
+| Windows `.zip` archive        | `keeppeek-<version>-<platform>\skills\keeppeek-mcp\SKILL.md`, `...\skills\keeppeek-camera-debug\SKILL.md`, `...\skills\frigate-to-keeppeek-migration\SKILL.md`                                         |
+| macOS `.dmg` (`KeepPeek.app`) | `KeepPeek.app/Contents/Resources/skills/keeppeek-mcp/SKILL.md`, `.../skills/keeppeek-camera-debug/SKILL.md`, `.../skills/frigate-to-keeppeek-migration/SKILL.md`                                       |
+| Container image               | `/usr/local/share/keeppeek/skills/keeppeek-mcp/SKILL.md`, `/usr/local/share/keeppeek/skills/keeppeek-camera-debug/SKILL.md`, `/usr/local/share/keeppeek/skills/frigate-to-keeppeek-migration/SKILL.md` |
 
 Copy the exported skill folder into your assistant's skills directory, or point the assistant at the exported `SKILL.md` file.
 

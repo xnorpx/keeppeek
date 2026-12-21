@@ -8,46 +8,65 @@ pub fn annexb_to_avcc(annexb: &[u8]) -> Vec<u8> {
 pub fn annexb_to_avcc_into(annexb: &[u8], out: &mut Vec<u8>) {
     out.clear();
     out.reserve(annexb.len().saturating_add(16));
-    let mut i = 0;
-    let len = annexb.len();
+    let Some((mut sc_pos, mut sc_len)) = find_next_start_code(annexb, 0) else {
+        return;
+    };
 
-    while i < len {
-        let sc_len = if i + 3 < len
-            && annexb[i] == 0
-            && annexb[i + 1] == 0
-            && annexb[i + 2] == 0
-            && annexb[i + 3] == 1
-        {
-            4
-        } else if i + 2 < len && annexb[i] == 0 && annexb[i + 1] == 0 && annexb[i + 2] == 1 {
-            3
-        } else {
-            i += 1;
-            continue;
-        };
-
-        let nalu_start = i + sc_len;
-        let mut nalu_end = len;
-        let mut j = nalu_start;
-        while j + 2 < len {
-            if annexb[j] == 0
-                && annexb[j + 1] == 0
-                && (annexb[j + 2] == 1 || (j + 3 < len && annexb[j + 2] == 0 && annexb[j + 3] == 1))
-            {
-                nalu_end = j;
-                break;
-            }
-            j += 1;
-        }
-
+    loop {
+        let nalu_start = sc_pos + sc_len;
+        let next = find_next_start_code(annexb, nalu_start);
+        let nalu_end = next.map_or(annexb.len(), |(pos, _)| pos);
         let nalu = &annexb[nalu_start..nalu_end];
         if !nalu.is_empty() {
             let nalu_len = u32::try_from(nalu.len()).expect("NAL unit length must fit u32");
             out.extend_from_slice(&nalu_len.to_be_bytes());
             out.extend_from_slice(nalu);
         }
-        i = nalu_end;
+        let Some((next_pos, next_len)) = next else {
+            break;
+        };
+        sc_pos = next_pos;
+        sc_len = next_len;
     }
+}
+
+/// Finds the earliest 3-byte (`00 00 01`) or 4-byte (`00 00 00 01`) Annex-B start code at or after `pos`.
+fn find_next_start_code(data: &[u8], mut pos: usize) -> Option<(usize, usize)> {
+    const LO_BITS: u64 = 0x0101_0101_0101_0101;
+    const HI_BITS: u64 = 0x8080_8080_8080_8080;
+    let len = data.len();
+
+    while pos + 2 < len {
+        // Fast-skip 8-byte words that contain no zero byte at all.
+        while pos + 10 <= len {
+            let word = u64::from_ne_bytes(data[pos..pos + 8].try_into().unwrap());
+            let has_zero = word.wrapping_sub(LO_BITS) & !word & HI_BITS;
+            if has_zero != 0 {
+                break;
+            }
+            pos += 8;
+        }
+        if pos + 2 >= len {
+            break;
+        }
+        let b2 = data[pos + 2];
+        if b2 > 1 {
+            pos += 3;
+            continue;
+        }
+        if b2 == 1 {
+            if data[pos] == 0 && data[pos + 1] == 0 {
+                return Some((pos, 3));
+            }
+            pos += 3;
+            continue;
+        }
+        if data[pos] == 0 && data[pos + 1] == 0 && pos + 3 < len && data[pos + 3] == 1 {
+            return Some((pos, 4));
+        }
+        pos += 1;
+    }
+    None
 }
 
 pub fn avcc_to_annexb(avcc: &[u8]) -> Vec<u8> {
@@ -90,13 +109,10 @@ pub fn extract_h264_sps_pps(avcc: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
 }
 
 pub fn has_h264_parameter_sets(avcc: &[u8]) -> bool {
-    let mut found = false;
-    for_each_avcc_nalu(avcc, |nalu| {
-        found |= nalu
-            .first()
-            .is_some_and(|header| matches!(header & 0x1f, 7 | 8));
-    });
-    found
+    any_avcc_nalu(avcc, |nalu| {
+        nalu.first()
+            .is_some_and(|header| matches!(header & 0x1f, 7 | 8))
+    })
 }
 
 pub fn h264_pixel_dimensions(sps: &[u8], pps: &[u8]) -> Option<(u16, u16)> {
@@ -155,16 +171,14 @@ pub fn extract_h265_params(avcc: &[u8]) -> H265Params {
 }
 
 pub fn has_h265_parameter_sets(avcc: &[u8]) -> bool {
-    let mut found = false;
-    for_each_avcc_nalu(avcc, |nalu| {
-        found |= nalu
-            .first()
-            .is_some_and(|header| matches!((header >> 1) & 0x3f, 32..=34));
-    });
-    found
+    any_avcc_nalu(avcc, |nalu| {
+        nalu.first()
+            .is_some_and(|header| matches!((header >> 1) & 0x3f, 32..=34))
+    })
 }
 
-fn for_each_avcc_nalu<'a>(data: &'a [u8], mut f: impl FnMut(&'a [u8])) {
+/// Visits every valid 4-byte length-prefixed AVCC NAL unit slice in `data`.
+pub fn for_each_avcc_nalu<'a>(data: &'a [u8], mut f: impl FnMut(&'a [u8])) {
     let mut pos = 0;
     while pos + 4 <= data.len() {
         let nal_len =
@@ -176,6 +190,23 @@ fn for_each_avcc_nalu<'a>(data: &'a [u8], mut f: impl FnMut(&'a [u8])) {
         f(&data[pos..pos + nal_len]);
         pos += nal_len;
     }
+}
+
+fn any_avcc_nalu(data: &[u8], mut predicate: impl FnMut(&[u8]) -> bool) -> bool {
+    let mut pos = 0;
+    while pos + 4 <= data.len() {
+        let nal_len =
+            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
+        pos += 4;
+        if nal_len == 0 || pos + nal_len > data.len() {
+            break;
+        }
+        if predicate(&data[pos..pos + nal_len]) {
+            return true;
+        }
+        pos += nal_len;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -313,5 +344,25 @@ mod tests {
             [0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0x01]
         );
         assert_eq!(annexb_scratch.as_ptr(), annexb_ptr);
+    }
+
+    #[test]
+    fn annexb_swar_scanner_handles_every_alignment_and_zero_padding() {
+        for pad in 0..24usize {
+            let mut input = vec![0x55u8; pad];
+            input.extend_from_slice(&[0, 0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f]);
+            input.extend(std::iter::repeat_n(0xAA, 19 + pad));
+            input.extend_from_slice(&[0, 0, 1, 0x68, 0xce, 0x3c, 0x80]);
+            input.extend(std::iter::repeat_n(0xBB, 17));
+            input.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x00, 0x01, 0x99]);
+
+            let avcc = annexb_to_avcc(&input);
+            let mut nalus = Vec::new();
+            for_each_avcc_nalu(&avcc, |nalu| nalus.push(nalu.to_vec()));
+            assert_eq!(nalus.len(), 3, "pad={pad}");
+            assert_eq!(nalus[0][0], 0x67);
+            assert_eq!(nalus[1][0], 0x68);
+            assert_eq!(nalus[2], vec![0x65, 0x00, 0x01, 0x99]);
+        }
     }
 }

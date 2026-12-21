@@ -316,7 +316,7 @@ jobs:
           if [[ "$PLATFORM" == macos-aarch64 ]]; then
             staging_directory="$(mktemp -d)"
             app="$staging_directory/KeepPeek.app"
-            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/KeepPeek.iconset" "$app/Contents/Resources/skills/keeppeek-mcp" "$app/Contents/Resources/skills/keeppeek-camera-debug"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/KeepPeek.iconset" "$app/Contents/Resources/skills/keeppeek-mcp" "$app/Contents/Resources/skills/keeppeek-camera-debug" "$app/Contents/Resources/skills/frigate-to-keeppeek-migration"
             cp installer/macos/Info.plist "$app/Contents/Info.plist"
             plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
             plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
@@ -324,6 +324,7 @@ jobs:
             cp target/release/keeppeek "$app/Contents/Resources/keeppeek"
             cp .agents/skills/keeppeek-mcp/SKILL.md "$app/Contents/Resources/skills/keeppeek-mcp/SKILL.md"
             cp .agents/skills/keeppeek-camera-debug/SKILL.md "$app/Contents/Resources/skills/keeppeek-camera-debug/SKILL.md"
+            cp .agents/skills/frigate-to-keeppeek-migration/SKILL.md "$app/Contents/Resources/skills/frigate-to-keeppeek-migration/SKILL.md"
             chmod 755 "$app/Contents/MacOS/KeepPeek" "$app/Contents/Resources/keeppeek"
             for size in 16 32 128 256 512; do
               sips --resampleHeightWidth "$size" "$size" --setProperty format png assets/readme_logo.jpeg --out "$app/Contents/Resources/KeepPeek.iconset/icon_${size}x${size}.png"
@@ -367,10 +368,11 @@ jobs:
             assets=("$standalone" "$standalone.sha256")
           else
             staging_directory="$(mktemp -d)"
-            mkdir -p "$staging_directory/$archive/skills/keeppeek-mcp" "$staging_directory/$archive/skills/keeppeek-camera-debug"
+            mkdir -p "$staging_directory/$archive/skills/keeppeek-mcp" "$staging_directory/$archive/skills/keeppeek-camera-debug" "$staging_directory/$archive/skills/frigate-to-keeppeek-migration"
             cp target/release/keeppeek "$staging_directory/$archive/"
             cp .agents/skills/keeppeek-mcp/SKILL.md "$staging_directory/$archive/skills/keeppeek-mcp/SKILL.md"
             cp .agents/skills/keeppeek-camera-debug/SKILL.md "$staging_directory/$archive/skills/keeppeek-camera-debug/SKILL.md"
+            cp .agents/skills/frigate-to-keeppeek-migration/SKILL.md "$staging_directory/$archive/skills/frigate-to-keeppeek-migration/SKILL.md"
             tar czf "$archive.tar.gz" -C "$staging_directory" "$archive"
             rm -rf "$staging_directory"
             standalone="keeppeek-${VERSION}-${PLATFORM}"
@@ -599,10 +601,11 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           archive="keeppeek-${VERSION}-${PLATFORM}"
-          mkdir -p "$archive/skills/keeppeek-mcp" "$archive/skills/keeppeek-camera-debug"
+          mkdir -p "$archive/skills/keeppeek-mcp" "$archive/skills/keeppeek-camera-debug" "$archive/skills/frigate-to-keeppeek-migration"
           cp target/release/keeppeek.exe target/release/keeppeek-service.exe target/release/keeppeek-supervisor.exe "$archive/"
           cp .agents/skills/keeppeek-mcp/SKILL.md "$archive/skills/keeppeek-mcp/SKILL.md"
           cp .agents/skills/keeppeek-camera-debug/SKILL.md "$archive/skills/keeppeek-camera-debug/SKILL.md"
+          cp .agents/skills/frigate-to-keeppeek-migration/SKILL.md "$archive/skills/frigate-to-keeppeek-migration/SKILL.md"
 
           standalone="keeppeek-${VERSION}-${PLATFORM}.exe"
           cp target/release/keeppeek.exe "$standalone"

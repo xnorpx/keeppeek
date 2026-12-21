@@ -172,6 +172,11 @@ harness = false
 test = false
 
 [[bench]]
+name = "io_hotpaths"
+harness = false
+test = false
+
+[[bench]]
 name = "recording_legacy_bytes_query"
 harness = false
 test = false

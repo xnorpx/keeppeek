@@ -168,6 +168,29 @@ impl CameraRecordingPolicy {
         self.mode
     }
 
+    /// Returns a lock-free decision for static non-event modes without mutating policy state.
+    pub(super) fn decide_read_only(&self, stream_id: &str) -> Option<AdmissionDecision> {
+        match self.mode {
+            CameraRecordingMode::Off => Some(AdmissionDecision::Ignore),
+            CameraRecordingMode::Sub => Some(if stream_id == "sub" {
+                AdmissionDecision::Record
+            } else {
+                AdmissionDecision::Ignore
+            }),
+            CameraRecordingMode::Main => Some(if stream_id == "main" {
+                AdmissionDecision::Record
+            } else {
+                AdmissionDecision::Ignore
+            }),
+            CameraRecordingMode::Both => Some(if matches!(stream_id, "main" | "sub") {
+                AdmissionDecision::Record
+            } else {
+                AdmissionDecision::Ignore
+            }),
+            CameraRecordingMode::EventBoost | CameraRecordingMode::EventOnly => None,
+        }
+    }
+
     pub(super) const fn new(mode: CameraRecordingMode, event_duration: Duration) -> Self {
         Self {
             mode,

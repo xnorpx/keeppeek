@@ -5293,7 +5293,14 @@ async fn reconcile_events_batch(
         upsert_event_keyframes(connection, stream_id, recording_id, matches).await?;
     }
 
-    reconcile_first_fragment_lookahead(connection, source_id, stream_id, recording_id).await
+    reconcile_first_fragment_lookahead(
+        connection,
+        source_id,
+        stream_id,
+        recording_id,
+        Some(windows),
+    )
+    .await
 }
 
 async fn reconcile_first_fragment_lookahead(
@@ -5301,6 +5308,7 @@ async fn reconcile_first_fragment_lookahead(
     source_id: &str,
     stream_id: &str,
     recording_id: &str,
+    inserted_windows: Option<&[(u64, i64, i64)]>,
 ) -> anyhow::Result<()> {
     let Some(first_row) =
         query_optional_row_cached(connection, FIRST_KEYFRAME_FRAGMENT_SQL, [recording_id]).await?
@@ -5308,6 +5316,14 @@ async fn reconcile_first_fragment_lookahead(
         return Ok(());
     };
     let first_seq = first_row.get::<i64>(0)?;
+    // Skip the 4-way lookahead JOIN when this batch did not insert/replace the first keyframe fragment.
+    if let Some(windows) = inserted_windows
+        && !windows
+            .iter()
+            .any(|&(seq, _, _)| i64::try_from(seq).ok() == Some(first_seq))
+    {
+        return Ok(());
+    }
     let first_start_ms = first_row.get::<i64>(1)?;
     let rec_started_at_ms = first_row.get::<i64>(2)?;
     let lookahead_start_ms = first_start_ms.saturating_sub(EVENT_KEYFRAME_LOOKAHEAD_MS);
@@ -5358,26 +5374,7 @@ async fn upsert_event_keyframes(
     Ok(())
 }
 
-async fn update_recording_path(
-    connection: &turso::Connection,
-    recording_id: &str,
-    path: &str,
-    finalized: bool,
-) -> anyhow::Result<()> {
-    let metadata = if finalized {
-        std::fs::metadata(path).ok()
-    } else {
-        None
-    };
-    let file_bytes = metadata.as_ref().map_or(0, std::fs::Metadata::len);
-    let file_identity = metadata
-        .as_ref()
-        .and_then(|metadata| recording_file_identity(Path::new(path), metadata));
-    connection.execute_batch("BEGIN IMMEDIATE").await?;
-    let result = async {
-        let changed = connection
-            .execute(
-            "UPDATE recording_files
+const UPDATE_RECORDING_PATH_SQL: &str = "UPDATE recording_files
              SET path = ?1,
                  finalized = ?2,
                  finalized_at_ms = CASE
@@ -5403,7 +5400,45 @@ async fn update_recording_path(
                                      path != ?1 OR finalized != ?2 OR file_bytes != ?3
                                      OR file_identity IS NOT ?4
                                      OR (?2 = 1 AND (finalized_at_ms IS NULL OR ended_at_ms IS NULL))
-                             )",
+                             )";
+
+const DELETE_COVERAGE_RANGES_SQL: &str =
+    "DELETE FROM recording_coverage_ranges WHERE recording_id = ?1";
+const DELETE_COVERAGE_FILES_SQL: &str =
+    "DELETE FROM recording_coverage_files WHERE recording_id = ?1";
+
+const FRAGMENTS_IN_RANGE_SQL: &str = "SELECT f.recording_id, f.sequence, f.start_ms, f.duration_ms,
+                    f.byte_offset, f.byte_len, f.random_access
+             FROM recording_fragments AS f
+             JOIN recording_files AS r ON r.id = f.recording_id
+             WHERE r.stream_id = ?1
+               AND r.started_at_ms < ?3
+               AND COALESCE(r.ended_at_ms, ?3) > ?2
+               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+               AND f.start_ms < ?3
+               AND f.start_ms + f.duration_ms > ?2
+             ORDER BY f.start_ms, f.sequence";
+
+async fn update_recording_path(
+    connection: &turso::Connection,
+    recording_id: &str,
+    path: &str,
+    finalized: bool,
+) -> anyhow::Result<()> {
+    let metadata = if finalized {
+        std::fs::metadata(path).ok()
+    } else {
+        None
+    };
+    let file_bytes = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+    let file_identity = metadata
+        .as_ref()
+        .and_then(|metadata| recording_file_identity(Path::new(path), metadata));
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        let changed = execute_cached(
+            connection,
+            UPDATE_RECORDING_PATH_SQL,
             turso::params![
                 path,
                 i64::from(finalized),
@@ -5419,18 +5454,18 @@ async fn update_recording_path(
             }
             retention_bookmarks::protect_matching_recording(connection, recording_id).await?;
         } else {
-            connection
-                .execute(
-                    "DELETE FROM recording_coverage_ranges WHERE recording_id = ?1",
-                    turso::params![recording_id],
-                )
-                .await?;
-            connection
-                .execute(
-                    "DELETE FROM recording_coverage_files WHERE recording_id = ?1",
-                    turso::params![recording_id],
-                )
-                .await?;
+            execute_cached(
+                connection,
+                DELETE_COVERAGE_RANGES_SQL,
+                turso::params![recording_id],
+            )
+            .await?;
+            execute_cached(
+                connection,
+                DELETE_COVERAGE_FILES_SQL,
+                turso::params![recording_id],
+            )
+            .await?;
         }
         anyhow::Ok(())
     }
@@ -5450,22 +5485,12 @@ async fn fragments_in_range(
     start_ms: i64,
     end_ms: i64,
 ) -> anyhow::Result<Vec<CatalogFragment>> {
-    let mut rows = connection
-        .query(
-            "SELECT f.recording_id, f.sequence, f.start_ms, f.duration_ms,
-                    f.byte_offset, f.byte_len, f.random_access
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             WHERE r.stream_id = ?1
-               AND r.started_at_ms < ?3
-               AND COALESCE(r.ended_at_ms, ?3) > ?2
-               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3
-               AND f.start_ms + f.duration_ms > ?2
-             ORDER BY f.start_ms, f.sequence",
-            turso::params![stream_id, start_ms, end_ms],
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        FRAGMENTS_IN_RANGE_SQL,
+        turso::params![stream_id, start_ms, end_ms],
+    )
+    .await?;
     let mut fragments = Vec::new();
     while let Some(row) = rows.next().await? {
         fragments.push(CatalogFragment {
@@ -5502,41 +5527,6 @@ impl std::fmt::Display for FragmentWindowLimit {
 impl std::error::Error for FragmentWindowLimit {}
 
 const MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS: usize = 32;
-
-fn candidate_fragments_union_sql(
-    extra_select: &str,
-    start_op: &str,
-    max_start_param: &str,
-    min_end_param: &str,
-    open_end_param: &str,
-    fragment_where: &str,
-    order_limit: &str,
-) -> String {
-    // ponytail: Put the recording_fragments join inside each mutually exclusive
-    // UNION ALL arm so Turso seeks recording_files_stream_finalized_end without scanning r.
-    let prefix = format!(
-        "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
-                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len{extra_select}
-         FROM recording_files AS r
-         JOIN recording_fragments AS f ON f.recording_id = r.id
-         WHERE"
-    );
-    let shared_tail = format!(
-        "AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-         {fragment_where}"
-    );
-    format!(
-        "{prefix} r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > {min_end_param} AND r.started_at_ms {start_op} {max_start_param}
-         {shared_tail}
-         UNION ALL
-         {prefix} r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms {start_op} {max_start_param}
-         {shared_tail}
-         UNION ALL
-         {prefix} r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms {start_op} {max_start_param} AND COALESCE(r.ended_at_ms, {open_end_param}) > {min_end_param}
-         {shared_tail}
-         {order_limit}"
-    )
-}
 
 const MEDIA_FRAGMENTS_RANGE_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
                     f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
@@ -5579,11 +5569,21 @@ fn catalog_media_fragment_from_row(row: &turso::Row) -> anyhow::Result<CatalogMe
     })
 }
 
+const HAS_EVICTED_RECORDING_ARCHIVE_SQL: &str =
+    "SELECT 1 FROM archive_replicas WHERE kind='recording' AND local_evicted != 0 LIMIT 1";
+
 async fn populate_fragment_archives(
     connection: &turso::Connection,
     fragments: &mut [CatalogMediaFragment],
 ) -> anyhow::Result<()> {
     if fragments.is_empty() {
+        return Ok(());
+    }
+    if fragments.len() > 1
+        && query_optional_row_cached(connection, HAS_EVICTED_RECORDING_ARCHIVE_SQL, ())
+            .await?
+            .is_none()
+    {
         return Ok(());
     }
     let mut last_idx = 0usize;
@@ -5618,19 +5618,94 @@ async fn populate_fragment_archives(
     Ok(())
 }
 
-async fn query_media_fragments(
+async fn query_media_fragments_cached(
     connection: &turso::Connection,
-    sql: &str,
+    sql: &'static str,
     params: impl turso::IntoParams,
     initial_capacity: usize,
 ) -> anyhow::Result<Vec<CatalogMediaFragment>> {
-    let mut rows = connection.query(sql, params).await?;
+    let mut rows = query_cached(connection, sql, params).await?;
     let mut fragments = Vec::with_capacity(initial_capacity);
     while let Some(row) = rows.next().await? {
         fragments.push(catalog_media_fragment_from_row(&row)?);
     }
     Ok(fragments)
 }
+
+const FRAME_STEP_COVERING_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?2 AND r.started_at_ms <= ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms > ?2
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms <= ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms > ?2
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms <= ?2 AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms > ?2
+         ORDER BY 7, 6 LIMIT ?4";
+
+const FRAME_STEP_PREVIOUS_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len, f.start_ms + f.duration_ms
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?4 AND r.started_at_ms <= ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms <= ?2 AND f.start_ms + f.duration_ms > ?4
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len, f.start_ms + f.duration_ms
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms <= ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms <= ?2 AND f.start_ms + f.duration_ms > ?4
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len, f.start_ms + f.duration_ms
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms <= ?2 AND COALESCE(r.ended_at_ms, ?3) > ?4
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms <= ?2 AND f.start_ms + f.duration_ms > ?4
+         ORDER BY 11 DESC, 7 DESC, 6 DESC LIMIT 1";
+
+const FRAME_STEP_NEXT_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?2 AND r.started_at_ms < ?3
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms > ?2 AND f.start_ms < ?3
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms < ?3
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms > ?2 AND f.start_ms < ?3
+         UNION ALL
+         SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
+                f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+         FROM recording_files AS r
+         JOIN recording_fragments AS f ON f.recording_id = r.id
+         WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms < ?3 AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
+           AND f.start_ms > ?2 AND f.start_ms < ?3
+         ORDER BY 7 ASC, 6 ASC LIMIT 1";
 
 /// Fetches the bounded fragment neighborhood around `anchor_ms` for exact frame stepping
 /// so dense GOPs across the full span do not trip the range-level 32-fragment ceiling.
@@ -5642,18 +5717,9 @@ pub(super) async fn frame_step_fragments_in_window(
     end_ms: i64,
 ) -> anyhow::Result<Vec<CatalogMediaFragment>> {
     let covering_limit = i64::try_from(MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS + 1)?;
-    let covering_sql = candidate_fragments_union_sql(
-        "",
-        "<=",
-        "?2",
-        "?2",
-        "?3",
-        "AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms > ?2",
-        "ORDER BY 7, 6 LIMIT ?4",
-    );
-    let covering = query_media_fragments(
+    let covering = query_media_fragments_cached(
         connection,
-        &covering_sql,
+        FRAME_STEP_COVERING_SQL,
         (stream_id, anchor_ms, end_ms, covering_limit),
         MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS + 1,
     )
@@ -5662,35 +5728,23 @@ pub(super) async fn frame_step_fragments_in_window(
         return Err(FragmentWindowLimit.into());
     }
 
-    let previous_sql = candidate_fragments_union_sql(
-        ", f.start_ms + f.duration_ms",
-        "<=",
-        "?2",
-        "?4",
-        "?3",
-        "AND f.start_ms <= ?2 AND f.start_ms + f.duration_ms <= ?2 AND f.start_ms + f.duration_ms > ?4",
-        "ORDER BY 11 DESC, 7 DESC, 6 DESC LIMIT 1",
-    );
-    let mut fragments = query_media_fragments(
+    let mut fragments = query_media_fragments_cached(
         connection,
-        &previous_sql,
+        FRAME_STEP_PREVIOUS_SQL,
         (stream_id, anchor_ms, end_ms, start_ms),
         covering.len().saturating_add(2),
     )
     .await?;
     fragments.extend(covering);
 
-    let next_sql = candidate_fragments_union_sql(
-        "",
-        "<",
-        "?3",
-        "?2",
-        "?3",
-        "AND f.start_ms > ?2 AND f.start_ms < ?3",
-        "ORDER BY 7 ASC, 6 ASC LIMIT 1",
-    );
     fragments.extend(
-        query_media_fragments(connection, &next_sql, (stream_id, anchor_ms, end_ms), 1).await?,
+        query_media_fragments_cached(
+            connection,
+            FRAME_STEP_NEXT_SQL,
+            (stream_id, anchor_ms, end_ms),
+            1,
+        )
+        .await?,
     );
     populate_fragment_archives(connection, &mut fragments).await?;
     Ok(fragments)
@@ -7841,8 +7895,19 @@ async fn reconcile_events_for_fragment(
     )
     .await?;
     if duration_ms > 0 {
-        reconcile_first_fragment_lookahead(connection, &source_id, &stream_id, recording_id)
-            .await?;
+        let single_window = [(
+            fragment_sequence,
+            start_ms,
+            start_ms.saturating_add(duration_ms),
+        )];
+        reconcile_first_fragment_lookahead(
+            connection,
+            &source_id,
+            &stream_id,
+            recording_id,
+            Some(&single_window),
+        )
+        .await?;
     }
     Ok(())
 }

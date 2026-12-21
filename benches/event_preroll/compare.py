@@ -5,6 +5,7 @@ import random
 import statistics
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def percentile(values: list[float], fraction: float) -> float:
@@ -12,7 +13,7 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[min(len(ordered) - 1, int((len(ordered) - 1) * fraction))]
 
 
-def difference(baseline: list[float], result: list[float]) -> dict:
+def difference(baseline: list[float], result: list[float]) -> dict[str, Any]:
     before = statistics.median(baseline)
     after = statistics.median(result)
     if before == 0:
@@ -45,7 +46,7 @@ def difference(baseline: list[float], result: list[float]) -> dict:
     }
 
 
-def spread(values: list[float]) -> dict:
+def spread(values: list[float]) -> dict[str, float]:
     return {
         "minimum": min(values),
         "p25": percentile(values, 0.25),
@@ -54,9 +55,9 @@ def spread(values: list[float]) -> dict:
     }
 
 
-def indexed(path: str) -> dict:
-    report = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    return {(item["fixture"], item["camera_count"]): item for item in report["workloads"]}
+def indexed(path: str) -> dict[tuple[str, int], dict[str, Any]]:
+    report: dict[str, Any] = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return {(str(item["fixture"]), int(item["camera_count"])): item for item in report["workloads"]}
 
 
 def main() -> None:
@@ -72,7 +73,7 @@ def main() -> None:
     }
     if set(baseline) != expected or set(disabled) != expected or set(enabled) != expected:
         raise SystemExit("Qualification requires the complete matching workload set")
-    summaries = []
+    summaries: list[dict[str, Any]] = []
     for key, reference in baseline.items():
         for mode, candidate in (("disabled", disabled[key]), ("enabled", enabled[key])):
             if candidate["fixture_sha256"] != reference["fixture_sha256"]:

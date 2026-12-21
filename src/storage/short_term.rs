@@ -8,6 +8,7 @@ pub struct ShortTermBuffer {
     chunks: VecDeque<RecordingFrame>,
     max_duration: Duration,
     total_bytes: usize,
+    video_keyframes: usize,
 }
 
 impl ShortTermBuffer {
@@ -16,6 +17,7 @@ impl ShortTermBuffer {
             chunks: VecDeque::new(),
             max_duration,
             total_bytes: 0,
+            video_keyframes: 0,
         }
     }
 
@@ -40,8 +42,20 @@ impl ShortTermBuffer {
                 > self.max_duration
         });
         self.total_bytes += frame.byte_len();
+        if frame.is_video_keyframe() {
+            self.video_keyframes += 1;
+        }
         self.chunks.push_back(frame);
         expires
+    }
+
+    fn pop_front_tracked(&mut self) -> Option<RecordingFrame> {
+        let frame = self.chunks.pop_front()?;
+        self.total_bytes -= frame.byte_len();
+        if frame.is_video_keyframe() {
+            self.video_keyframes -= 1;
+        }
+        Some(frame)
     }
 
     fn evict_expired(&mut self) {
@@ -53,34 +67,38 @@ impl ShortTermBuffer {
         };
         while let Some(oldest) = self.chunks.front() {
             if oldest.received_at < cutoff {
-                self.total_bytes -= oldest.byte_len();
-                self.chunks.pop_front();
+                self.pop_front_tracked();
             } else {
                 break;
             }
         }
     }
 
-    fn drain_count(&mut self, count: usize) -> Vec<RecordingFrame> {
+    fn drain_count_into(&mut self, count: usize, out: &mut Vec<RecordingFrame>) {
         assert!(
             count <= self.chunks.len(),
             "drain count {count} exceeds buffered frames {}",
             self.chunks.len()
         );
         if count == 0 {
-            return Vec::new();
+            return;
         }
-        let mut drained = Vec::with_capacity(count);
+        out.reserve(count);
         for _ in 0..count {
-            let frame = self.chunks.pop_front().expect("checked drain count");
-            self.total_bytes -= frame.byte_len();
-            drained.push(frame);
+            let frame = self.pop_front_tracked().expect("checked drain count");
+            out.push(frame);
         }
         debug_assert!(
-            !self.chunks.is_empty() || self.total_bytes == 0,
-            "empty short-term buffer retained {} bytes",
-            self.total_bytes
+            !self.chunks.is_empty() || (self.total_bytes == 0 && self.video_keyframes == 0),
+            "empty short-term buffer retained {} bytes / {} keyframes",
+            self.total_bytes,
+            self.video_keyframes
         );
+    }
+
+    fn drain_count(&mut self, count: usize) -> Vec<RecordingFrame> {
+        let mut drained = Vec::new();
+        self.drain_count_into(count, &mut drained);
         drained
     }
 
@@ -111,11 +129,7 @@ impl ShortTermBuffer {
 
     pub(super) fn has_complete_gop_before(&self, cutoff: Instant) -> bool {
         self.has_frame_before(cutoff)
-            && self
-                .chunks
-                .iter()
-                .skip(1)
-                .any(RecordingFrame::is_video_keyframe)
+            && self.video_keyframes > usize::from(self.front_is_video_keyframe())
     }
 
     /// Drains complete GOPs covering the expired prefix by stopping at a closing keyframe.
@@ -163,8 +177,7 @@ impl ShortTermBuffer {
     pub(super) fn discard_expired_leading_non_keyframes(&mut self, cutoff: Instant) {
         while let Some(front) = self.chunks.front() {
             if front.received_at < cutoff && !front.is_video_keyframe() {
-                let removed = self.chunks.pop_front().unwrap();
-                self.total_bytes -= removed.byte_len();
+                self.pop_front_tracked();
             } else {
                 break;
             }
@@ -200,22 +213,15 @@ impl ShortTermBuffer {
             .unwrap_or(last_kf + 1);
 
         for _ in 0..start {
-            let frame = self.chunks.pop_front().unwrap();
-            self.total_bytes -= frame.byte_len();
+            self.pop_front_tracked();
         }
 
-        let count = end - start;
-        let mut drained = Vec::with_capacity(count);
-        for _ in 0..count {
-            let frame = self.chunks.pop_front().unwrap();
-            self.total_bytes -= frame.byte_len();
-            drained.push(frame);
-        }
-        drained
+        self.drain_count(end - start)
     }
 
     pub fn drain_all(&mut self) -> Vec<RecordingFrame> {
         self.total_bytes = 0;
+        self.video_keyframes = 0;
         self.chunks.drain(..).collect()
     }
 

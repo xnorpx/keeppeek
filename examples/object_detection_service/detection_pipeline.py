@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Bounded decode, inference, and publication pipeline for the demonstration service."""
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import io
@@ -9,17 +11,22 @@ import math
 import shutil
 import subprocess
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import numpy.typing as npt
 from google.protobuf import struct_pb2, timestamp_pb2
 
 from generated import webrtc_pb2 as pb
+from yolo_models import EventTypeName, RawDetection
+
+if TYPE_CHECKING:
+    from enrichments import EnrichmentEngine, EnrichmentOutcome
+    from frigate_cv import MotionConfig, MotionDetector, ObjectTracker, TrackedObject, TrackerConfig
 
 LOGGER = logging.getLogger(__name__)
 CodecName = Literal["h264", "h265"]
@@ -117,9 +124,15 @@ class JpegEvidence:
 
 @dataclass(frozen=True)
 class Detection:
-    object_class: Literal["person", "vehicle"]
+    object_class: EventTypeName
     confidence: float
     bounding_box: tuple[float, float, float, float]
+    raw_label: str = ""
+    sub_label: str | None = None
+    zones: tuple[str, ...] = ()
+    track_id: int | None = None
+    stationary: bool = False
+    attributes: Mapping[str, object] | None = None
 
 
 class UltralyticsDetector:
@@ -450,6 +463,9 @@ def select_detections(
 Detect = Callable[[Image], list[Detection]]
 OnDetections = Callable[[Sequence[Detection], int], None]
 Publish = Callable[[pb.Event, int], Awaitable[None]]
+PublishWithAttachment = Callable[[pb.Event, bytes, datetime, int], Awaitable[None]]
+FetchSnapshot = Callable[[], Awaitable[bytes | None]]
+OnEventEnriched = Callable[[pb.Event, "EnrichmentOutcome", int], Awaitable[None]]
 
 ENCODED_QUEUE_ITEMS = 4
 ENCODED_QUEUE_BYTES = 8 * 1024 * 1024
@@ -457,6 +473,102 @@ INFERENCE_QUEUE_ITEMS = 1
 INFERENCE_QUEUE_BYTES = MAX_DECODED_FRAME_BYTES
 PUBLICATION_QUEUE_ITEMS = 16
 PUBLICATION_QUEUE_BYTES = 16 * 1024
+MAX_ENRICHMENT_TASKS = 8
+
+
+def _struct_value(value: object) -> struct_pb2.Value:
+    if value is None:
+        return struct_pb2.Value(null_value=struct_pb2.NULL_VALUE)
+    if isinstance(value, bool):
+        return struct_pb2.Value(bool_value=value)
+    if isinstance(value, (int, float)):
+        return struct_pb2.Value(number_value=float(value))
+    if isinstance(value, str):
+        return struct_pb2.Value(string_value=value)
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return struct_pb2.Value(
+            list_value=struct_pb2.ListValue(values=[_struct_value(item) for item in value[:64]])
+        )
+    if isinstance(value, Mapping):
+        return struct_pb2.Value(
+            struct_value=struct_pb2.Struct(
+                fields={str(k)[:128]: _struct_value(v) for k, v in list(value.items())[:64]}
+            )
+        )
+    return struct_pb2.Value(string_value=str(value))
+
+
+def build_detection_event(
+    *,
+    event_id: str,
+    revision: int,
+    source_id: str,
+    source_session_id: str,
+    stream_id: str,
+    model_name: str,
+    event_type: str,
+    start_time: datetime,
+    confidence: float,
+    bounding_box: tuple[float, float, float, float],
+    end_time: datetime | None = None,
+    zone: str | None = None,
+    text: str | None = None,
+    raw_label: str = "",
+    sub_label: str | None = None,
+    zones: Sequence[str] = (),
+    entered_zones: Sequence[str] = (),
+    track_id: int | None = None,
+    stationary: bool = False,
+    extra_payload: Mapping[str, object] | None = None,
+    media_kind: pb.MediaKind.ValueType = pb.MEDIA_KIND_VIDEO,
+) -> pb.Event:
+    """Build a bounded KeepPeek protobuf Event with Frigate-compatible metadata."""
+    start_ts = timestamp_pb2.Timestamp()
+    start_ts.FromDatetime(start_time)
+    x, y, width, height = bounding_box
+    fields: dict[str, struct_pb2.Value] = {
+        "object_class": _struct_value(event_type),
+        "stream_id": _struct_value(stream_id),
+        "model": _struct_value(model_name),
+    }
+    if raw_label and raw_label != event_type:
+        fields["raw_label"] = _struct_value(raw_label)
+    if sub_label:
+        fields["sub_label"] = _struct_value(sub_label)
+    if zones:
+        fields["zones"] = _struct_value(list(zones))
+    if entered_zones:
+        fields["entered_zones"] = _struct_value(list(entered_zones))
+    if track_id is not None:
+        fields["track_id"] = _struct_value(track_id)
+    if stationary:
+        fields["stationary"] = _struct_value(True)
+    if extra_payload:
+        for key, value in extra_payload.items():
+            if key not in fields:
+                fields[key] = _struct_value(value)
+    event = pb.Event(
+        event_id=event_id,
+        revision=revision,
+        source_id=source_id,
+        media_kind=media_kind,
+        origin=pb.EVENT_ORIGIN_KEEPPEEK,
+        event_type=event_type,
+        start_time=start_ts,
+        confidence=min(max(float(confidence), 0.0), 1.0),
+        bounding_box=pb.EventBoundingBox(x=x, y=y, width=width, height=height),
+        payload=struct_pb2.Struct(fields=fields),
+        source_session_id=source_session_id,
+    )
+    if end_time is not None and end_time >= start_time:
+        end_ts = timestamp_pb2.Timestamp()
+        end_ts.FromDatetime(end_time)
+        event.end_time.CopyFrom(end_ts)
+    if zone:
+        event.zone = zone
+    if text:
+        event.text = text[:4096]
+    return event
 
 
 class DetectionPipeline:
@@ -470,15 +582,37 @@ class DetectionPipeline:
         cooldown: timedelta,
         confidence_threshold: float,
         on_detections: OnDetections | None = None,
+        *,
+        motion_config: MotionConfig | None = None,
+        tracker_config: TrackerConfig | None = None,
+        publish_with_attachment: PublishWithAttachment | None = None,
+        fetch_snapshot: FetchSnapshot | None = None,
+        enrichment_engine: EnrichmentEngine | None = None,
+        on_event_enriched: OnEventEnriched | None = None,
     ) -> None:
         self._ffmpeg = ffmpeg
         self._detect = detect
         self._model_name = model_name
         self._publish = publish
+        self._publish_with_attachment = publish_with_attachment
+        self._fetch_snapshot = fetch_snapshot
+        self._enrichment_engine = enrichment_engine
+        self._on_event_enriched = on_event_enriched
         self._inference_interval = inference_interval
         self._cooldown = cooldown
         self._confidence_threshold = confidence_threshold
         self._on_detections = on_detections
+        self._motion_config = motion_config
+        self._motion_detector: MotionDetector | None = None
+        self._tracker: ObjectTracker | None = None
+        if motion_config is not None:
+            from frigate_cv import MotionDetector as _MotionDetector
+
+            self._motion_detector = _MotionDetector(motion_config)
+        if tracker_config is not None:
+            from frigate_cv import ObjectTracker as _ObjectTracker
+
+            self._tracker = _ObjectTracker(tracker_config)
         self.encoded_queue = BoundedLatestQueue[EncodedFrame](
             ENCODED_QUEUE_ITEMS, ENCODED_QUEUE_BYTES, lambda frame: len(frame.payload)
         )
@@ -499,6 +633,8 @@ class DetectionPipeline:
         self._stream_id = ""
         self._last_submitted: datetime | None = None
         self._tasks: list[asyncio.Task[None]] = []
+        self._enrichment_tasks: set[asyncio.Task[None]] = set()
+        self._pending_snapshots: dict[tuple[str, int], tuple[Image, datetime]] = {}
 
     def start(self) -> None:
         if self._tasks:
@@ -533,6 +669,14 @@ class DetectionPipeline:
         self._last_submitted = None
         # A source-session replacement invalidates partial frames and every queued result.
         self._last_published.clear()
+        self._pending_snapshots.clear()
+        if self._motion_detector is not None:
+            self._motion_detector.reset()
+        if self._tracker is not None:
+            self._tracker.reset()
+        for task in list(self._enrichment_tasks):
+            task.cancel()
+        self._enrichment_tasks.clear()
         self.encoded_queue.clear()
         self.inference_queue.clear()
         self.publication_queue.clear()
@@ -569,12 +713,29 @@ class DetectionPipeline:
             frame = await self.inference_queue.get()
             if frame.generation != self._generation:
                 continue
+            motion_boxes: tuple[tuple[float, float, float, float], ...] = ()
+            if self._motion_detector is not None:
+                motion = await asyncio.to_thread(self._motion_detector.detect, frame.image)
+                motion_boxes = motion.motion_boxes
+                has_active_tracks = self._tracker is not None and bool(self._tracker.active_tracks)
+                if not motion.has_motion and not has_active_tracks:
+                    continue
+                if (
+                    motion.has_motion
+                    and self._motion_config is not None
+                    and self._motion_config.emit_motion_events
+                    and motion_boxes
+                ):
+                    self._enqueue_motion_event(frame, motion_boxes[0], motion.motion_ratio)
             try:
                 detections = await asyncio.to_thread(self._detect, frame.image)
             except Exception as error:
                 LOGGER.warning("detector inference failed: %s", error)
                 continue
             if frame.generation != self._generation:
+                continue
+            if self._tracker is not None:
+                self._process_tracked_frame(frame, detections, motion_boxes)
                 continue
             if detections and self._on_detections is not None:
                 self._on_detections(detections, frame.generation)
@@ -586,37 +747,146 @@ class DetectionPipeline:
                 self._confidence_threshold,
             )
             for detection in selected:
-                timestamp = timestamp_pb2.Timestamp()
-                timestamp.FromDatetime(frame.timestamp)
-                x, y, width, height = detection.bounding_box
-                event = pb.Event(
+                event = build_detection_event(
                     event_id=str(uuid.uuid4()),
                     revision=1,
                     source_id=self._source_id,
-                    media_kind=pb.MEDIA_KIND_VIDEO,
-                    origin=pb.EVENT_ORIGIN_KEEPPEEK,
-                    event_type=detection.object_class,
-                    start_time=timestamp,
-                    confidence=detection.confidence,
-                    bounding_box=pb.EventBoundingBox(x=x, y=y, width=width, height=height),
-                    payload=struct_pb2.Struct(
-                        fields={
-                            "object_class": struct_pb2.Value(string_value=detection.object_class),
-                            "stream_id": struct_pb2.Value(string_value=self._stream_id),
-                            "model": struct_pb2.Value(string_value=self._model_name),
-                        }
-                    ),
                     source_session_id=self._source_session_id,
+                    stream_id=self._stream_id,
+                    model_name=self._model_name,
+                    event_type=detection.object_class,
+                    start_time=frame.timestamp,
+                    confidence=detection.confidence,
+                    bounding_box=detection.bounding_box,
+                    zone=detection.zones[0] if detection.zones else None,
+                    raw_label=detection.raw_label,
+                    sub_label=detection.sub_label,
+                    zones=detection.zones,
+                    track_id=detection.track_id,
+                    stationary=detection.stationary,
+                    extra_payload=detection.attributes,
                 )
+                if self._publish_with_attachment is not None:
+                    self._store_pending_snapshot(event, frame.image, frame.timestamp)
                 self.publication_queue.put_latest((event, frame.generation))
+
+    def _enqueue_motion_event(
+        self, frame: DecodedFrame, box: tuple[float, float, float, float], motion_ratio: float
+    ) -> None:
+        last = self._last_published.get("motion")
+        if last is not None and frame.timestamp - last < self._cooldown:
+            return
+        self._last_published["motion"] = frame.timestamp
+        event = build_detection_event(
+            event_id=str(uuid.uuid4()),
+            revision=1,
+            source_id=self._source_id,
+            source_session_id=self._source_session_id,
+            stream_id=self._stream_id,
+            model_name="pixel-motion",
+            event_type="motion",
+            start_time=frame.timestamp,
+            confidence=min(max(motion_ratio * 10.0, 0.5), 1.0),
+            bounding_box=box,
+        )
+        self.publication_queue.put_latest((event, frame.generation))
+
+    def _process_tracked_frame(
+        self,
+        frame: DecodedFrame,
+        detections: Sequence[Detection],
+        motion_boxes: Sequence[tuple[float, float, float, float]],
+    ) -> None:
+        assert self._tracker is not None
+        raw = [
+            RawDetection(
+                event_type=det.object_class,
+                raw_label=det.raw_label or det.object_class,
+                confidence=det.confidence,
+                bounding_box=det.bounding_box,
+                attributes=dict(det.attributes) if det.attributes else {},
+            )
+            for det in detections
+        ]
+        lifecycle = self._tracker.update(
+            raw, frame.timestamp, motion_boxes=motion_boxes, frame_image=frame.image
+        )
+        if self._on_detections is not None:
+            ptz_view = [
+                Detection(
+                    object_class=track.event_type,
+                    confidence=track.confidence,
+                    bounding_box=track.bounding_box,
+                    raw_label=track.raw_label,
+                    sub_label=track.sub_label,
+                    zones=track.current_zones,
+                    track_id=track.track_id,
+                    stationary=track.stationary,
+                )
+                for track in self._tracker.active_tracks
+                if track.disappeared_frames == 0 and not track.stationary
+            ]
+            self._on_detections(ptz_view, frame.generation)
+        for item in lifecycle:
+            track = item.track
+            event = self._event_from_track(track, ended=(item.action == "end"))
+            snapshot_image = item.best_image if item.best_image is not None else frame.image
+            if self._publish_with_attachment is not None:
+                self._store_pending_snapshot(event, snapshot_image, track.best_timestamp)
+            self.publication_queue.put_latest((event, frame.generation))
+
+    def _event_from_track(self, track: TrackedObject, *, ended: bool) -> pb.Event:
+        primary_zone = track.entered_zones[0] if track.entered_zones else None
+        return build_detection_event(
+            event_id=track.event_id,
+            revision=track.revision,
+            source_id=self._source_id,
+            source_session_id=self._source_session_id,
+            stream_id=self._stream_id,
+            model_name=self._model_name,
+            event_type=track.event_type,
+            start_time=track.start_time,
+            end_time=track.last_seen if ended else None,
+            confidence=track.top_score,
+            bounding_box=track.best_box,
+            zone=primary_zone,
+            text=track.description,
+            raw_label=track.raw_label,
+            sub_label=track.sub_label,
+            zones=track.current_zones,
+            entered_zones=track.entered_zones,
+            track_id=track.track_id,
+            stationary=track.stationary,
+            extra_payload=track.attributes,
+        )
+
+    def _store_pending_snapshot(self, event: pb.Event, image: Image, timestamp: datetime) -> None:
+        while len(self._pending_snapshots) >= PUBLICATION_QUEUE_ITEMS:
+            oldest = next(iter(self._pending_snapshots))
+            self._pending_snapshots.pop(oldest, None)
+        self._pending_snapshots[(event.event_id, int(event.revision))] = (image.copy(), timestamp)
 
     async def _publication_loop(self) -> None:
         while True:
             event, generation = await self.publication_queue.get()
             if generation != self._generation:
                 continue
+            snap_entry = self._pending_snapshots.pop((event.event_id, int(event.revision)), None)
+            jpeg_bytes: bytes | None = None
             try:
-                await self._publish(event, generation)
+                if self._publish_with_attachment is not None and snap_entry is not None:
+                    image, snap_ts = snap_entry
+                    jpeg_bytes = await self._prepare_snapshot_jpeg(image, snap_ts, generation)
+                    if jpeg_bytes is not None:
+                        await self._publish_with_attachment(event, jpeg_bytes, snap_ts, generation)
+                    elif event.revision == 1:
+                        await self._publish(event, generation)
+                    else:
+                        continue
+                elif event.revision == 1:
+                    await self._publish(event, generation)
+                else:
+                    continue
             except Exception as error:
                 LOGGER.warning(
                     "event publication failed event_id=%s class=%s: %s",
@@ -626,8 +896,84 @@ class DetectionPipeline:
                 )
                 continue
             LOGGER.info(
-                "published detection event_id=%s class=%s confidence=%.3f",
+                "published detection event_id=%s rev=%d class=%s confidence=%.3f",
                 event.event_id,
+                event.revision,
                 event.event_type,
                 event.confidence,
             )
+            if (
+                event.revision == 1
+                and snap_entry is not None
+                and self._enrichment_engine is not None
+                and self._on_event_enriched is not None
+                and len(self._enrichment_tasks) < MAX_ENRICHMENT_TASKS
+            ):
+                image, _ = snap_entry
+                task = asyncio.create_task(
+                    self._run_enrichment(event, image, jpeg_bytes, generation),
+                    name=f"enrich-{event.event_id[:8]}",
+                )
+                self._enrichment_tasks.add(task)
+                task.add_done_callback(self._enrichment_tasks.discard)
+
+    async def _prepare_snapshot_jpeg(
+        self, image: Image, timestamp: datetime, generation: int
+    ) -> bytes | None:
+        if self._fetch_snapshot is not None:
+            try:
+                fetched = await self._fetch_snapshot()
+                if fetched and fetched.startswith(b"\xff\xd8"):
+                    return fetched
+            except Exception as error:
+                LOGGER.debug("high-res camera snapshot fallback to decoded frame: %s", error)
+        try:
+            evidence = await encode_jpeg_evidence(
+                self._ffmpeg, DecodedFrame(timestamp, image, generation)
+            )
+            return evidence.payload
+        except DecodeError as error:
+            LOGGER.warning("snapshot JPEG encoding failed: %s", error)
+            return None
+
+    async def _run_enrichment(
+        self,
+        event: pb.Event,
+        image: Image,
+        jpeg_bytes: bytes | None,
+        generation: int,
+    ) -> None:
+        assert self._enrichment_engine is not None
+        assert self._on_event_enriched is not None
+        if generation != self._generation:
+            return
+        bbox = (
+            event.bounding_box.x,
+            event.bounding_box.y,
+            event.bounding_box.width,
+            event.bounding_box.height,
+        )
+        raw_field = event.payload.fields.get("raw_label")
+        raw_label = raw_field.string_value if raw_field is not None else event.event_type
+        zones = [event.zone] if event.zone else []
+
+        async def encode_crop(crop: Image) -> bytes:
+            ev = await encode_jpeg_evidence(
+                self._ffmpeg, DecodedFrame(event.start_time.ToDatetime(), crop, generation)
+            )
+            return ev.payload
+
+        try:
+            outcome = await self._enrichment_engine.enrich(
+                image=image,
+                jpeg_bytes=jpeg_bytes,
+                box=bbox,
+                event_type=event.event_type,
+                raw_label=raw_label,
+                zones=zones,
+                encode_crop_jpeg=encode_crop,
+            )
+            if generation == self._generation:
+                await self._on_event_enriched(event, outcome, generation)
+        except Exception as error:
+            LOGGER.warning("event enrichment failed event_id=%s: %s", event.event_id, error)

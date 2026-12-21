@@ -14,7 +14,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-import godzilla
+import godzilla  # noqa: E402
 
 
 def _make_metadata(
@@ -629,7 +629,9 @@ class CliAndLiveRepositoryGateTests(unittest.TestCase):
             root_manifest = root / "Cargo.toml"
             root_manifest.write_text("[package]\nname = 'app'\n", encoding="utf-8")
 
-            def fake_run(_repo: Path, _manifest: Path, target_platform: str):
+            def fake_run(
+                _repo: Path, _manifest: Path, target_platform: str
+            ) -> tuple[dict[str, Any] | None, godzilla.Violation | None]:
                 if target_platform == "plat-a":
                     return (
                         _make_metadata(

@@ -118,6 +118,9 @@ pub(crate) struct Depacketizer {
 
     /// Output format controlling NAL framing and parameter set insertion.
     frame_format: super::FrameFormat,
+
+    /// Allocator for assembled access-unit frame buffers.
+    frame_allocator: fn(usize) -> Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -348,7 +351,12 @@ impl Depacketizer {
             seen_single_fragment_fu_a: false,
             seen_stray_bytes_after_zeros: false,
             frame_format: Default::default(),
+            frame_allocator: Vec::with_capacity,
         })
+    }
+
+    pub(super) const fn set_frame_allocator(&mut self, alloc: fn(usize) -> Vec<u8>) {
+        self.frame_allocator = alloc;
     }
 
     /// Sets the frame format for output assembly.
@@ -1035,7 +1043,9 @@ impl Depacketizer {
             retained_len += 4 + p.sps_nal.len() + 4 + p.pps_nal.len();
         }
 
-        let mut data = Vec::with_capacity(retained_len);
+        let mut data = (self.frame_allocator)(retained_len);
+        debug_assert!(data.is_empty());
+        debug_assert!(data.capacity() >= retained_len);
 
         // Prepend parameter sets if requested.
         if prepend_params && let Some(ref p) = self.parameters {

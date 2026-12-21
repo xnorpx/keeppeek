@@ -337,17 +337,29 @@ impl StorageCommandSender {
         identity: RecordingStreamIdentity,
         frame: RecordingFrame,
         discontinuity: bool,
-    ) -> Result<(), StorageEnqueueError> {
+    ) -> Result<(), (StorageEnqueueError, RecordingStreamIdentity)> {
         let media_bytes = frame.byte_len();
-        self.reserve_media_bytes(media_bytes)?;
-        self.send_with_reserved_bytes(
-            Command::Ingest {
-                identity,
-                frame,
-                discontinuity,
-            },
-            media_bytes,
-        )
+        if let Err(err) = self.reserve_media_bytes(media_bytes) {
+            return Err((err, identity));
+        }
+        match self.tx.try_send(Command::Ingest {
+            identity,
+            frame,
+            discontinuity,
+        }) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(Command::Ingest { identity, .. })) => {
+                self.queued_media_bytes
+                    .fetch_sub(media_bytes, Ordering::Relaxed);
+                Err((StorageEnqueueError::Full, identity))
+            }
+            Err(mpsc::TrySendError::Disconnected(Command::Ingest { identity, .. })) => {
+                self.queued_media_bytes
+                    .fetch_sub(media_bytes, Ordering::Relaxed);
+                Err((StorageEnqueueError::Disconnected, identity))
+            }
+            Err(_) => unreachable!("try_ingest only sends Command::Ingest"),
+        }
     }
 
     fn try_ingest_clip(
@@ -422,8 +434,10 @@ impl WriteProgress {
 struct RecordingAdmission {
     policies: Arc<RwLock<HashMap<String, RecordingPolicy>>>,
     discontinuous_streams: Arc<Mutex<HashMap<String, (String, String)>>>,
+    has_discontinuous: Arc<AtomicBool>,
     health: RecordingHealthRegistry,
     privacy: Arc<RwLock<Option<Arc<PrivacyRegistry>>>>,
+    privacy_enabled: Arc<AtomicBool>,
     events: Arc<Mutex<HashMap<String, EventAdmission>>>,
     events_enabled: Arc<AtomicBool>,
 }
@@ -483,6 +497,14 @@ impl RecordingAdmission {
             health,
             ..Self::default()
         }
+    }
+
+    fn set_privacy(&self, privacy: Arc<PrivacyRegistry>) {
+        *self
+            .privacy
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(privacy);
+        self.privacy_enabled.store(true, Ordering::Release);
     }
 
     fn configure(&self, camera_id: &str, mode: CameraRecordingMode, event_duration: Duration) {
@@ -587,6 +609,7 @@ impl RecordingAdmission {
                     identity.storage_key.clone(),
                     (identity.source_id, identity.stream_id),
                 );
+            self.has_discontinuous.store(true, Ordering::Release);
             return;
         }
         // ponytail: Enabled control commands already serialize on the event mutex.
@@ -597,6 +620,22 @@ impl RecordingAdmission {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = events.get(&identity.source_id) {
                 self.ingest_event(tx, entry, identity, frame);
+                return;
+            }
+        }
+        // Fast-path static modes under a shared read lock without cloning source_id.
+        if !self.events_enabled.load(Ordering::Acquire) {
+            let policies = self
+                .policies
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(policy) = policies.get(&identity.source_id)
+                && let Some(decision) = policy.policy.decide_read_only(&identity.stream_id)
+            {
+                before_send();
+                if matches!(decision, AdmissionDecision::Record) {
+                    self.enqueue(tx, identity, frame);
+                }
                 return;
             }
         }
@@ -637,11 +676,15 @@ impl RecordingAdmission {
         frame: &RecordingFrame,
         now: Instant,
     ) -> (AdmissionDecision, Option<Duration>) {
+        if !policies.contains_key(&identity.source_id) {
+            policies.insert(
+                identity.source_id.clone(),
+                RecordingPolicy::new(CameraRecordingMode::default(), Duration::from_secs(60)),
+            );
+        }
         let policy = policies
-            .entry(identity.source_id.clone())
-            .or_insert_with(|| {
-                RecordingPolicy::new(CameraRecordingMode::default(), Duration::from_secs(60))
-            });
+            .get_mut(&identity.source_id)
+            .expect("inserted policy must exist");
         let decision = policy.policy.decide(
             &identity.stream_id,
             frame.frame.is_video(),
@@ -661,6 +704,9 @@ impl RecordingAdmission {
     }
 
     fn privacy_active(&self, camera_id: &str) -> bool {
+        if !self.privacy_enabled.load(Ordering::Acquire) {
+            return false;
+        }
         self.privacy
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -678,6 +724,33 @@ impl RecordingAdmission {
         identity: RecordingStreamIdentity,
         frame: RecordingFrame,
     ) {
+        // Fast path: skip discontinuous_streams mutex and 3 String clones when no stream is recovering.
+        if !self.has_discontinuous.load(Ordering::Acquire) {
+            match tx.try_ingest(identity, frame, false) {
+                Ok(()) => return,
+                Err((error, identity)) => {
+                    let message = match error {
+                        StorageEnqueueError::Full => {
+                            "recording writer queue is full; dropping frames until the next keyframe"
+                        }
+                        StorageEnqueueError::Disconnected => {
+                            "recording writer queue is disconnected"
+                        }
+                    };
+                    self.health.note_failure(&identity.storage_key, message);
+                    let mut discontinuous = self
+                        .discontinuous_streams
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    discontinuous.insert(
+                        identity.storage_key,
+                        (identity.source_id, identity.stream_id),
+                    );
+                    self.has_discontinuous.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        }
         let storage_key = identity.storage_key.clone();
         let stream_identity = (identity.source_id.clone(), identity.stream_id.clone());
         let is_keyframe = frame.is_video_keyframe();
@@ -690,6 +763,9 @@ impl RecordingAdmission {
         });
         let resumes_after_discontinuity = discontinuous.contains_key(&storage_key);
         if resumes_after_discontinuity && !is_keyframe {
+            if discontinuous.is_empty() {
+                self.has_discontinuous.store(false, Ordering::Release);
+            }
             return;
         }
 
@@ -698,16 +774,21 @@ impl RecordingAdmission {
                 if is_keyframe {
                     discontinuous.remove(&storage_key);
                 }
+                if discontinuous.is_empty() {
+                    self.has_discontinuous.store(false, Ordering::Release);
+                }
             }
-            Err(StorageEnqueueError::Full) => {
+            Err((StorageEnqueueError::Full, _)) => {
                 discontinuous.insert(storage_key.clone(), stream_identity);
+                self.has_discontinuous.store(true, Ordering::Release);
                 self.health.note_failure(
                     &storage_key,
                     "recording writer queue is full; dropping frames until the next keyframe",
                 );
             }
-            Err(StorageEnqueueError::Disconnected) => {
+            Err((StorageEnqueueError::Disconnected, _)) => {
                 discontinuous.insert(storage_key.clone(), stream_identity);
+                self.has_discontinuous.store(true, Ordering::Release);
                 self.health
                     .note_failure(&storage_key, "recording writer queue is disconnected");
             }
@@ -973,11 +1054,7 @@ impl StorageEngine {
     }
 
     pub(crate) fn set_privacy_registry(&self, privacy: Arc<PrivacyRegistry>) {
-        *self
-            .admission
-            .privacy
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(privacy);
+        self.admission.set_privacy(privacy);
     }
 
     pub fn demand(&self) -> RecordingDemand {
@@ -1204,6 +1281,8 @@ struct WriterWorker {
     event_recordings: Option<EventRecordings>,
     event_sources: HashMap<String, EventSourceState>,
     event_tick: Option<Instant>,
+    dirty_streams: Vec<(String, String, Instant)>,
+    dirty_indices: HashMap<String, usize>,
 }
 
 impl WriterWorker {
@@ -1248,6 +1327,8 @@ impl WriterWorker {
             event_recordings: None,
             event_sources: HashMap::new(),
             event_tick: None,
+            dirty_streams: Vec::new(),
+            dirty_indices: HashMap::new(),
         }
     }
 
@@ -1332,6 +1413,17 @@ impl WriterWorker {
     }
 
     fn is_private_stream(&self, source_id: &str) -> bool {
+        if !self.admission.privacy_enabled.load(Ordering::Acquire) {
+            return false;
+        }
+        self.is_private_stream_at(source_id, chrono::Utc::now())
+    }
+
+    fn is_private_stream_at(
+        &self,
+        source_id: &str,
+        now_utc: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
         self.admission
             .privacy
             .read()
@@ -1339,7 +1431,7 @@ impl WriterWorker {
             .as_ref()
             .is_some_and(|privacy| {
                 privacy
-                    .decision(source_id, chrono::Utc::now())
+                    .decision(source_id, now_utc)
                     .map_or(true, |decision| decision.0)
             })
     }
@@ -1365,8 +1457,15 @@ impl WriterWorker {
         rx: &StorageCommandReceiver,
         first: Command,
     ) -> Option<Command> {
-        let mut dirty_streams: Vec<(String, String, Instant)> = Vec::new();
-        let mut dirty_indices: HashMap<String, usize> = HashMap::new();
+        let mut dirty_streams = std::mem::take(&mut self.dirty_streams);
+        let mut dirty_indices = std::mem::take(&mut self.dirty_indices);
+        dirty_streams.clear();
+        dirty_indices.clear();
+        let privacy_now = self
+            .admission
+            .privacy_enabled
+            .load(Ordering::Acquire)
+            .then(chrono::Utc::now);
         let mut next = Some(first);
         let mut count = 0usize;
         let mut latest_received_at: Option<Instant> = None;
@@ -1376,7 +1475,8 @@ impl WriterWorker {
             discontinuity,
         }) = next.take()
         {
-            let private = self.is_private_stream(&identity.source_id);
+            let private = privacy_now
+                .is_some_and(|now_utc| self.is_private_stream_at(&identity.source_id, now_utc));
             if private || discontinuity {
                 self.finish_stream_before_gap(&identity.storage_key);
             }
@@ -1387,14 +1487,16 @@ impl WriterWorker {
                     let received_at = frame.received_at;
                     latest_received_at =
                         Some(latest_received_at.map_or(received_at, |prev| prev.max(received_at)));
-                    let storage_key = identity.storage_key.clone();
-                    let source_id = identity.source_id.clone();
-                    if self.ingest_buffered(identity, frame) {
-                        if let Some(&idx) = dirty_indices.get(&storage_key) {
+                    if self.ingest_buffered(&identity, frame) {
+                        if let Some(&idx) = dirty_indices.get(&identity.storage_key) {
                             dirty_streams[idx].2 = dirty_streams[idx].2.max(received_at);
                         } else {
-                            dirty_indices.insert(storage_key.clone(), dirty_streams.len());
-                            dirty_streams.push((storage_key, source_id, received_at));
+                            dirty_indices.insert(identity.storage_key.clone(), dirty_streams.len());
+                            dirty_streams.push((
+                                identity.storage_key,
+                                identity.source_id,
+                                received_at,
+                            ));
                         }
                     }
                 }
@@ -1412,9 +1514,13 @@ impl WriterWorker {
                 Err(_) => break,
             }
         }
-        for (storage_key, source_id, received_at) in dirty_streams {
-            self.flush_dirty_stream(&storage_key, &source_id, received_at);
+        for (storage_key, source_id, received_at) in &dirty_streams {
+            self.flush_dirty_stream(storage_key, source_id, *received_at);
         }
+        dirty_streams.clear();
+        dirty_indices.clear();
+        self.dirty_streams = dirty_streams;
+        self.dirty_indices = dirty_indices;
         if let Some(received_at) = latest_received_at {
             self.enforce_short_term_memory_cap(Instant::now().max(received_at));
         }
@@ -1537,11 +1643,9 @@ impl WriterWorker {
             return;
         }
 
-        let storage_key = identity.storage_key.clone();
-        let source_id = identity.source_id.clone();
         let received_at = frame.received_at;
-        if self.ingest_buffered(identity, frame) {
-            self.flush_dirty_stream(&storage_key, &source_id, received_at);
+        if self.ingest_buffered(&identity, frame) {
+            self.flush_dirty_stream(&identity.storage_key, &identity.source_id, received_at);
         }
         self.enforce_short_term_memory_cap(Instant::now().max(received_at));
     }
@@ -1584,18 +1688,17 @@ impl WriterWorker {
 
     fn ingest_buffered(
         &mut self,
-        identity: RecordingStreamIdentity,
+        identity: &RecordingStreamIdentity,
         frame: RecordingFrame,
     ) -> bool {
-        if !self.ingest_allows_frame(&identity) {
+        if !self.ingest_allows_frame(identity) {
             return false;
         }
-        let storage_key = identity.storage_key.clone();
         let now = Instant::now().max(frame.received_at);
-        let active = self.pipeline_live_flush_active(&storage_key, now);
+        let active = self.pipeline_live_flush_active(&identity.storage_key, now);
         let flush_interval = self.config.flush_interval;
         let short_term_duration = self.config.short_term_duration;
-        let pipeline = self.pipeline_for(&identity);
+        let pipeline = self.pipeline_for(identity);
         let _ = pipeline.short_term.push_for_recording(frame);
         if active {
             return true;
@@ -2156,19 +2259,25 @@ impl WriterWorker {
     }
 
     fn pipeline_for(&mut self, identity: &RecordingStreamIdentity) -> &mut CameraPipeline {
-        let buffer_window = self
-            .config
-            .short_term_duration
-            .saturating_add(self.config.flush_interval);
+        if !self.pipelines.contains_key(&identity.storage_key) {
+            let buffer_window = self
+                .config
+                .short_term_duration
+                .saturating_add(self.config.flush_interval);
+            self.pipelines.insert(
+                identity.storage_key.clone(),
+                CameraPipeline {
+                    identity: identity.clone(),
+                    short_term: ShortTermBuffer::new(buffer_window),
+                    medium_term: None,
+                    last_flush: Instant::now(),
+                    live_flush_until: None,
+                },
+            );
+        }
         self.pipelines
-            .entry(identity.storage_key.clone())
-            .or_insert_with(|| CameraPipeline {
-                identity: identity.clone(),
-                short_term: ShortTermBuffer::new(buffer_window),
-                medium_term: None,
-                last_flush: Instant::now(),
-                live_flush_until: None,
-            })
+            .get_mut(&identity.storage_key)
+            .expect("inserted pipeline must exist")
     }
 }
 
@@ -3462,7 +3571,10 @@ mod tests {
             false,
         );
 
-        assert_eq!(result, Err(StorageEnqueueError::Full));
+        assert_eq!(
+            result.map_err(|(err, _)| err),
+            Err(StorageEnqueueError::Full)
+        );
         assert!(matches!(
             command_rx.try_recv(),
             Err(mpsc::TryRecvError::Empty)

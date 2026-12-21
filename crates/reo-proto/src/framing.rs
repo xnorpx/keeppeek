@@ -11,47 +11,76 @@ pub struct RawMessage {
 /// Accumulates a TCP byte stream and extracts complete Baichuan messages.
 pub struct ReadBuffer {
     buf: Vec<u8>,
+    head: usize,
 }
 
 impl ReadBuffer {
     pub const fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self {
+            buf: Vec::new(),
+            head: 0,
+        }
     }
 
     pub const fn len(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.head
     }
 
     pub const fn is_empty(&self) -> bool {
-        self.buf.is_empty()
+        self.head == self.buf.len()
     }
 
     pub fn extend(&mut self, data: &[u8]) {
+        if self.head > 0 && (self.head == self.buf.len() || self.head >= self.buf.len() / 2) {
+            self.compact();
+        }
         self.buf.extend_from_slice(data);
+    }
+
+    fn unread(&self) -> &[u8] {
+        &self.buf[self.head..]
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.head += count;
+        if self.head == self.buf.len() {
+            self.buf.clear();
+            self.head = 0;
+        }
+    }
+
+    fn compact(&mut self) {
+        if self.head == self.buf.len() {
+            self.buf.clear();
+        } else if self.head > 0 {
+            self.buf.copy_within(self.head.., 0);
+            self.buf.truncate(self.buf.len() - self.head);
+        }
+        self.head = 0;
     }
 
     /// Extracts the next complete message, or returns `Ok(None)` when input is incomplete.
     pub fn try_parse_message(&mut self) -> Result<Option<RawMessage>, BcError> {
-        if self.buf.len() < HEADER_LEN_SHORT {
+        if self.len() < HEADER_LEN_SHORT {
             return Ok(None);
         }
 
-        if !has_header_magic(&self.buf) {
+        if !has_header_magic(self.unread()) {
             if let Some(offset) = self.scan_for_magic() {
-                self.buf.drain(..offset);
-                if self.buf.len() < HEADER_LEN_SHORT {
+                self.consume(offset);
+                if self.len() < HEADER_LEN_SHORT {
                     return Ok(None);
                 }
             } else {
                 // Keep the last 3 bytes in case a 4-byte magic straddles the next read.
-                let keep = self.buf.len().min(3);
-                let drain_to = self.buf.len() - keep;
-                self.buf.drain(..drain_to);
+                let keep = self.len().min(3);
+                let skip = self.len() - keep;
+                self.consume(skip);
                 return Ok(None);
             }
         }
 
-        let (header, header_len) = match PacketHeader::parse(&self.buf) {
+        let (header, header_len) = match PacketHeader::parse(self.unread()) {
             Ok(v) => v,
             Err(BcError::Incomplete) => return Ok(None),
             Err(e) => return Err(e),
@@ -67,19 +96,21 @@ impl ReadBuffer {
         let total_len = header_len
             .checked_add(body_len)
             .ok_or(BcError::InvalidHeader("message length overflow"))?;
-        if self.buf.len() < total_len {
+        if self.len() < total_len {
             return Ok(None);
         }
 
-        let body = self.buf[header_len..total_len].to_vec();
-        self.buf.drain(..total_len);
+        let body_start = self.head + header_len;
+        let body = self.buf[body_start..body_start + body_len].to_vec();
+        self.consume(total_len);
 
         Ok(Some(RawMessage { header, body }))
     }
 
     fn scan_for_magic(&self) -> Option<usize> {
+        let unread = self.unread();
         // Skip index 0 because the caller already checked it.
-        (1..self.buf.len().saturating_sub(3)).find(|&i| has_header_magic(&self.buf[i..]))
+        (1..unread.len().saturating_sub(3)).find(|&i| has_header_magic(&unread[i..]))
     }
 }
 

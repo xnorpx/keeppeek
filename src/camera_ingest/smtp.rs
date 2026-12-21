@@ -21,6 +21,7 @@ use crate::{
     shutdown::Shutdown,
 };
 use base64::Engine;
+use polling::{Event as PollEvent, Events as PollEvents, PollMode, Poller};
 use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
@@ -151,12 +152,31 @@ impl SmtpServer {
 }
 
 fn run_accept_loop(listener: TcpListener, state: SmtpServerState) {
+    let poller = Poller::new().ok();
+    let mode = poller.as_ref().map_or(PollMode::Oneshot, |p| {
+        if p.supports_level() {
+            PollMode::Level
+        } else {
+            PollMode::Oneshot
+        }
+    });
+    let registered = poller.as_ref().is_some_and(|p| {
+        // SAFETY: `listener` is deleted from `poller` before `run_accept_loop` returns.
+        unsafe { p.add_with_mode(&listener, PollEvent::readable(0), mode) }.is_ok()
+    });
+    let mut events = PollEvents::new();
     while !state.shutdown.is_cancelled() {
         reap_finished_workers(&state.workers);
         match listener.accept() {
             Ok((stream, peer)) => accept_connection(stream, peer, &state),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if state.shutdown.wait_timeout(ACCEPT_POLL_INTERVAL) {
+                if let Some(poller) = poller.as_ref().filter(|_| registered) {
+                    if mode == PollMode::Oneshot {
+                        let _ = poller.modify_with_mode(&listener, PollEvent::readable(0), mode);
+                    }
+                    events.clear();
+                    let _ = poller.wait(&mut events, Some(ACCEPT_POLL_INTERVAL));
+                } else if state.shutdown.wait_timeout(ACCEPT_POLL_INTERVAL) {
                     break;
                 }
             }
@@ -170,9 +190,13 @@ fn run_accept_loop(listener: TcpListener, state: SmtpServerState) {
             }
         }
     }
+    if let Some(poller) = poller.as_ref().filter(|_| registered) {
+        let _ = poller.delete(&listener);
+    }
 }
 
 fn accept_connection(mut stream: TcpStream, peer: SocketAddr, state: &SmtpServerState) {
+    let _ = stream.set_nodelay(true);
     let Some(permit) =
         ConnectionPermit::try_acquire(&state.active_connections, state.config.max_connections)
     else {
@@ -1228,7 +1252,18 @@ fn split_command(line: &str) -> (String, &str) {
 }
 
 fn write_smtp_line(writer: &mut TcpStream, line: &str) -> std::io::Result<()> {
-    writer.write_all(line.as_bytes())?;
-    writer.write_all(b"\r\n")?;
-    writer.flush()
+    let bytes = line.as_bytes();
+    let total = bytes.len() + 2;
+    if total <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        buf[bytes.len()] = b'\r';
+        buf[bytes.len() + 1] = b'\n';
+        writer.write_all(&buf[..total])
+    } else {
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(bytes);
+        buf.extend_from_slice(b"\r\n");
+        writer.write_all(&buf)
+    }
 }

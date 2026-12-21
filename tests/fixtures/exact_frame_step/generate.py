@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent
 FRAME_COUNT = 12
 
 
-def frames():
+def frames() -> bytearray:
     result = bytearray()
     for number in range(FRAME_COUNT):
         # Four high-contrast luma stripes encode the frame number, low bit first.
@@ -18,7 +18,7 @@ def frames():
     return result
 
 
-def encode(name, timing):
+def encode(name: str, timing: str) -> Path:
     path = ROOT / (name + ".mp4")
     subprocess.run(
         [
@@ -62,7 +62,7 @@ def encode(name, timing):
     return path
 
 
-def duplicate_presentation_time(path):
+def duplicate_presentation_time(path: Path) -> None:
     data = bytearray(path.read_bytes())
     # In the first six-sample run, give the second B picture the first B picture's PTS.
     run = data.index(b"trun") + 4
@@ -85,7 +85,7 @@ def duplicate_presentation_time(path):
     (ROOT / "duplicate-pts.mp4").write_bytes(data)
 
 
-def fractional_mux():
+def fractional_mux() -> None:
     """Six 90 kHz video pictures; the 48 kHz AAC track starts before the video."""
     path = ROOT / "fractional-origin.mp4"
     subprocess.run(
@@ -139,7 +139,7 @@ def fractional_mux():
     headers = [index for index in range(len(data)) if data[index : index + 4] == b"tfdt"]
     if len(headers) != 2:
         raise ValueError("Expected two track decode times")
-    for index, ticks in zip(headers, [150_000, 78_720]):
+    for index, ticks in zip(headers, [150_000, 78_720], strict=True):
         if data[index + 4] != 1 or struct.unpack_from(">Q", data, index + 8)[0] != 0:
             raise ValueError("Unexpected fragmented input track clock")
         struct.pack_into(">Q", data, index + 8, ticks)

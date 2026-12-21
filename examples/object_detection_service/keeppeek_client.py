@@ -9,7 +9,7 @@ import ipaddress
 import json
 import logging
 import math
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, cast
@@ -33,6 +33,15 @@ from rtp_video import (
 
 LOGGER = logging.getLogger(__name__)
 EVENT_PUBLICATION_CAPABILITY = "keeppeek.event-publication.v1"
+SEMANTIC_SEARCH_CAPABILITY = "keeppeek.event-search.semantic.v1"
+SUPPORTED_DETECTION_EVENT_TYPES = frozenset(
+    {"person", "vehicle", "animal", "package", "motion", "sound"}
+)
+MAX_ATOMIC_PUBLICATIONS_PER_SESSION = 60
+MAX_CAMERA_SNAPSHOT_BYTES = 8 * 1024 * 1024
+MAX_CAMERA_SNAPSHOT_CHUNKS = 256
+MAX_AUDIO_FRAME_BYTES = 1024 * 1024
+MAX_SEARCH_TERMS_PER_EVENT = 64
 CONTROL_TIMEOUT_SECONDS = 10.0
 CONNECT_TIMEOUT_SECONDS = 15.0
 EVENT_COMMIT_WAIT_SECONDS = 5
@@ -119,6 +128,112 @@ class _NoopDecodeJitterBuffer:
 
 FrameHandler = Callable[[EncodedFrame], None]
 RequestSender = Callable[[pb.Request], Awaitable[pb.Response]]
+
+
+@dataclass(frozen=True)
+class AudioPacket:
+    timestamp: datetime
+    payload: bytes
+    codec: str
+    sample_rate_hz: int
+    channel_count: int
+    decoder_config: bytes
+
+
+AudioHandler = Callable[[AudioPacket], None]
+
+
+class _SnapshotTransferAssembler:
+    def __init__(self, transfer_id: str, chunk_count: int, total_bytes: int) -> None:
+        self._transfer_id = transfer_id
+        self._chunk_count = chunk_count
+        self._total_bytes = total_bytes
+        self._chunks: dict[int, bytes] = {}
+        self._received_bytes = 0
+        self.future: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+
+    def receive_chunk(self, chunk: pb.CameraSnapshotChunk) -> None:
+        if chunk.transfer_id != self._transfer_id or self.future.done():
+            return
+        if (
+            chunk.chunk_count != self._chunk_count
+            or chunk.chunk_index >= self._chunk_count
+            or chunk.chunk_index in self._chunks
+        ):
+            self.future.set_exception(ProtocolError("KeepPeek sent invalid camera snapshot chunk"))
+            return
+        next_bytes = self._received_bytes + len(chunk.payload)
+        if next_bytes > MAX_CAMERA_SNAPSHOT_BYTES:
+            self.future.set_exception(ProtocolError("KeepPeek camera snapshot exceeded byte limit"))
+            return
+        self._chunks[chunk.chunk_index] = bytes(chunk.payload)
+        self._received_bytes = next_bytes
+        if len(self._chunks) == self._chunk_count:
+            payload = b"".join(self._chunks[idx] for idx in range(self._chunk_count))
+            if self._total_bytes and len(payload) != self._total_bytes:
+                self.future.set_exception(ProtocolError("KeepPeek camera snapshot length mismatch"))
+                return
+            self.future.set_result(payload)
+
+
+class _AudioStreamReceiver:
+    def __init__(
+        self,
+        binding_id: str,
+        codec: str,
+        sample_rate_hz: int,
+        channel_count: int,
+        decoder_config: bytes,
+        handler: AudioHandler,
+    ) -> None:
+        self.binding_id = binding_id
+        self.codec = codec
+        self.sample_rate_hz = sample_rate_hz
+        self.channel_count = channel_count
+        self.decoder_config = decoder_config
+        self._handler = handler
+        self._frame_id: int | None = None
+        self._fragments: dict[int, bytes] = {}
+        self._byte_size = 0
+
+    def receive_frame(self, frame: pb.AudioDataFrame) -> None:
+        if frame.stream_binding_id != self.binding_id or frame.fragment_count < 1:
+            return
+        if frame.fragment_count == 1:
+            self._emit(frame.timestamp.ToDatetime(tzinfo=UTC), bytes(frame.payload))
+            return
+        if self._frame_id != frame.frame_id:
+            self._frame_id = frame.frame_id
+            self._fragments.clear()
+            self._byte_size = 0
+        if frame.fragment_index >= frame.fragment_count or frame.fragment_index in self._fragments:
+            return
+        next_bytes = self._byte_size + len(frame.payload)
+        if next_bytes > MAX_AUDIO_FRAME_BYTES:
+            self._fragments.clear()
+            self._byte_size = 0
+            return
+        self._fragments[frame.fragment_index] = bytes(frame.payload)
+        self._byte_size = next_bytes
+        if len(self._fragments) == frame.fragment_count:
+            payload = b"".join(self._fragments[idx] for idx in range(frame.fragment_count))
+            self._fragments.clear()
+            self._byte_size = 0
+            self._emit(frame.timestamp.ToDatetime(tzinfo=UTC), payload)
+
+    def _emit(self, timestamp: datetime, payload: bytes) -> None:
+        if not payload:
+            return
+        self._handler(
+            AudioPacket(
+                timestamp=timestamp,
+                payload=payload,
+                codec=self.codec,
+                sample_rate_hz=self.sample_rate_hz,
+                channel_count=self.channel_count,
+                decoder_config=self.decoder_config,
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -467,6 +582,18 @@ def _required_string(mapping: Mapping[str, object], key: str) -> str:
     return value
 
 
+_LOCAL_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
 def loopback_hostname(hostname: str | None) -> bool:
     if hostname == "localhost":
         return True
@@ -476,6 +603,24 @@ def loopback_hostname(hostname: str | None) -> bool:
         return ipaddress.ip_address(hostname).is_loopback
     except ValueError:
         return False
+
+
+def local_network_hostname(hostname: str | None) -> bool:
+    """Return whether hostname matches KeepPeek's default trusted local networks or mDNS .local."""
+    if loopback_hostname(hostname):
+        return True
+    if hostname is None:
+        return False
+    normalized = hostname.rstrip(".").casefold()
+    if normalized.endswith(".local") and len(normalized) > len(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in network for network in _LOCAL_NETWORKS)
 
 
 class KeepPeekClient:
@@ -493,7 +638,7 @@ class KeepPeekClient:
             raise ValueError("KeepPeek URL must be an absolute HTTP or HTTPS URL")
         if parsed.username is not None or parsed.password is not None:
             raise ValueError("KeepPeek URL must not contain credentials")
-        if not access_key and not loopback_hostname(parsed.hostname):
+        if not access_key and not local_network_hostname(parsed.hostname):
             raise ValueError("KeepPeek access key is required")
         if not source_id:
             raise ValueError("KeepPeek source ID is required")
@@ -530,6 +675,9 @@ class KeepPeekClient:
         self._capabilities: pb.ServerCapabilities | None = None
         self._subscription: ActiveSubscription | None = None
         self._live_events: LiveEventAssembler | None = None
+        self._snapshot_transfers: dict[str, _SnapshotTransferAssembler] = {}
+        self._audio_receivers: dict[str, _AudioStreamReceiver] = {}
+        self._published_atomic_ids: set[str] = set()
         self._rtp_assembler = RtpVideoAssembler()
         self._rtp_codec: CodecName | None = None
         self._rtp_hook_installed = False
@@ -554,6 +702,50 @@ class KeepPeekClient:
         if self._subscription is None:
             raise RuntimeError("KeepPeek media subscription is not active")
         return self._subscription
+
+    @property
+    def capabilities(self) -> pb.ServerCapabilities | None:
+        return self._capabilities
+
+    @property
+    def atomic_publications_used(self) -> int:
+        return len(self._published_atomic_ids)
+
+    @property
+    def needs_session_rotation(self) -> bool:
+        return len(self._published_atomic_ids) >= MAX_ATOMIC_PUBLICATIONS_PER_SESSION
+
+    @property
+    def semantic_search_supported(self) -> bool:
+        caps = self._capabilities
+        return caps is not None and SEMANTIC_SEARCH_CAPABILITY in caps.capability_ids
+
+    def advertised_event_types(self, source_id: str | None = None) -> tuple[str, ...]:
+        caps = self._capabilities
+        if caps is None:
+            return ()
+        target = source_id or (
+            self._subscription.source_id if self._subscription else self._source_id
+        )
+        source = next((item for item in caps.source_sessions if item.source_id == target), None)
+        if source is None:
+            return ()
+        return tuple(sorted({et.event_type for et in source.event_types}))
+
+    async def connect_control_only(self) -> pb.ServerCapabilities:
+        """Open a control-only WebRTC session to inspect KeepPeek ServerCapabilities."""
+        offer = await self._peer.createOffer()
+        await self._peer.setLocalDescription(offer)
+        answer = await self._create_session(self._peer.localDescription)
+        await self._peer.setRemoteDescription(answer)
+        await self._wait_for(self._control_open, "control data channel")
+        await self._wait_for(self._reliable_open, "reliable data channel")
+        await self._wait_for(self._unreliable_open, "unreliable data channel")
+        await self._wait_for(self._capabilities_ready, "ServerCapabilities")
+        capabilities = self._capabilities
+        if capabilities is None:
+            raise ProtocolError("KeepPeek did not provide ServerCapabilities")
+        return capabilities
 
     async def connect(self) -> ActiveSubscription:
         offer = await self._peer.createOffer()
@@ -667,7 +859,150 @@ class KeepPeekClient:
             or event.source_session_id != subscription.source_session_id
         ):
             raise ProtocolError("detection identity does not match the active media subscription")
+        self._published_atomic_ids.add(publication_identity(event))
         await self._event_publisher.publish(event, attachment)
+
+    async def get_camera_snapshot(
+        self, source_id: str, *, max_dimension: int = 1920
+    ) -> bytes | None:
+        """Request a high-resolution JPEG snapshot over KeepPeek's control/data channel."""
+        response = await self._request(
+            pb.Request(
+                camera_control_command=pb.CameraControlCommand(
+                    get_snapshot=pb.GetCameraSnapshot(
+                        source_id=source_id,
+                        max_dimension=max(64, min(max_dimension, 4096)),
+                        allow_data_channel_chunking=True,
+                    )
+                )
+            )
+        )
+        if response.ok.WhichOneof("result") != "camera_snapshot_result":
+            return None
+        result = response.ok.camera_snapshot_result
+        if result.payload:
+            return bytes(result.payload)
+        transfer_id = result.transfer_id
+        chunk_count = result.chunk_count
+        if not transfer_id or chunk_count < 1 or chunk_count > MAX_CAMERA_SNAPSHOT_CHUNKS:
+            return None
+        assembler = self._snapshot_transfers.get(transfer_id)
+        if assembler is None:
+            assembler = _SnapshotTransferAssembler(
+                transfer_id, int(chunk_count), int(result.total_bytes)
+            )
+            self._snapshot_transfers[transfer_id] = assembler
+        try:
+            return await asyncio.wait_for(assembler.future, timeout=CONTROL_TIMEOUT_SECONDS)
+        finally:
+            self._snapshot_transfers.pop(transfer_id, None)
+
+    async def replace_event_search_terms(
+        self,
+        event_id: str,
+        source_id: str,
+        terms: Sequence[tuple[pb.EventSearchField.ValueType, str]],
+    ) -> None:
+        """Replace searchable face, object-class, or text terms on a committed event."""
+        proto_terms: list[pb.EventSearchTerm] = []
+        for field_enum, raw_value in terms:
+            cleaned = " ".join(raw_value.split()).strip()
+            if not cleaned:
+                continue
+            encoded = cleaned.encode("utf-8")[:256].decode("utf-8", errors="ignore").strip()
+            if not encoded:
+                continue
+            proto_terms.append(pb.EventSearchTerm(field=field_enum, value=encoded))
+            if len(proto_terms) >= MAX_SEARCH_TERMS_PER_EVENT:
+                break
+        if not proto_terms:
+            return
+        await self._request(
+            pb.Request(
+                event_search_command=pb.EventSearchCommand(
+                    replace_terms=pb.ReplaceEventSearchTerms(
+                        event_id=event_id,
+                        source_id=source_id,
+                        terms=proto_terms,
+                    )
+                )
+            )
+        )
+
+    async def set_event_search_embedding(
+        self,
+        event_id: str,
+        source_id: str,
+        model_id: str,
+        values: Sequence[float],
+        *,
+        model_version: str = "1",
+        producer_id: str = "keeppeek-ai",
+        event_revision: int | None = None,
+    ) -> None:
+        """Store a normalized semantic vector embedding for a committed KeepPeek event."""
+        if not self.semantic_search_supported or not values or len(values) > 4096:
+            return
+        created = timestamp_pb2.Timestamp()
+        created.FromDatetime(datetime.now(UTC))
+        embedding = pb.EventSearchEmbedding(
+            model_id=model_id.strip()[:128],
+            values=[float(v) for v in values],
+            model_version=model_version.strip()[:128],
+            producer_id=producer_id.strip()[:128],
+            created_at=created,
+        )
+        if event_revision is not None and event_revision >= 1:
+            embedding.event_revision = event_revision
+        await self._request(
+            pb.Request(
+                event_search_command=pb.EventSearchCommand(
+                    set_embedding=pb.SetEventSearchEmbedding(
+                        event_id=event_id,
+                        source_id=source_id,
+                        embedding=embedding,
+                    )
+                )
+            )
+        )
+
+    async def subscribe_audio(
+        self,
+        subscription_id: str,
+        audio_handler: AudioHandler,
+        *,
+        variant_id: str = "",
+    ) -> str | None:
+        """Subscribe to live camera audio over KeepPeek reliable-data delivery."""
+        subscription = self.subscription
+        response = await self._request(
+            pb.Request(
+                subscribe_media=pb.SubscribeMedia(
+                    subscription_id=subscription_id,
+                    source_session_id=subscription.source_session_id,
+                    kind=pb.MEDIA_KIND_AUDIO,
+                    requested_delivery_transport=pb.DELIVERY_TRANSPORT_RELIABLE_DATA,
+                    variant_id=variant_id,
+                )
+            )
+        )
+        if response.ok.WhichOneof("result") != "subscription_result":
+            return None
+        result = response.ok.subscription_result
+        if result.WhichOneof("delivery") != "media_data":
+            return None
+        delivery = result.media_data
+        audio_fmt = delivery.format.audio if delivery.HasField("format") else pb.AudioDataFormat()
+        receiver = _AudioStreamReceiver(
+            binding_id=delivery.stream_binding_id,
+            codec=delivery.codec.name.casefold() if delivery.HasField("codec") else "aac",
+            sample_rate_hz=int(audio_fmt.sample_rate_hz) or 16000,
+            channel_count=int(audio_fmt.channel_count) or 1,
+            decoder_config=bytes(audio_fmt.decoder_config),
+            handler=audio_handler,
+        )
+        self._audio_receivers[delivery.stream_binding_id] = receiver
+        return delivery.stream_binding_id
 
     def ptz_capability(self, source_id: str | None = None) -> PtzCapabilities:
         if source_id is not None:
@@ -854,7 +1189,7 @@ class KeepPeekClient:
         if not source.HasField("video"):
             raise ProtocolError("configured KeepPeek source has no active video stream")
         event_types = {event_type.event_type for event_type in source.event_types}
-        if not event_types.intersection({"person", "vehicle"}):
+        if not event_types.intersection(SUPPORTED_DETECTION_EVENT_TYPES):
             raise ProtocolError("configured KeepPeek source accepts no detector event type")
         eligible = [
             variant
@@ -1094,12 +1429,26 @@ class KeepPeekClient:
         except ProtobufDecodeError:
             LOGGER.warning("discarding malformed reliable-data protobuf")
             return
+        kind = message.WhichOneof("message")
         if (
-            message.WhichOneof("message") == "event"
+            kind == "event"
             and message.event.WhichOneof("message") == "attachment"
             and self._live_events is not None
         ):
             self._live_events.receive_chunk(message.event.attachment)
+        elif kind == "camera_snapshot" and message.camera_snapshot.WhichOneof("message") == "chunk":
+            chunk = message.camera_snapshot.chunk
+            assembler = self._snapshot_transfers.get(chunk.transfer_id)
+            if assembler is None and 1 <= chunk.chunk_count <= MAX_CAMERA_SNAPSHOT_CHUNKS:
+                assembler = _SnapshotTransferAssembler(chunk.transfer_id, int(chunk.chunk_count), 0)
+                self._snapshot_transfers[chunk.transfer_id] = assembler
+            if assembler is not None:
+                assembler.receive_chunk(chunk)
+        elif kind == "audio" and message.audio.WhichOneof("message") == "frame":
+            frame = message.audio.frame
+            receiver = self._audio_receivers.get(frame.stream_binding_id)
+            if receiver is not None:
+                receiver.receive_frame(frame)
 
     def _on_connection_state_change(self) -> None:
         if self._peer.connectionState in {"closed", "failed", "disconnected"}:
@@ -1113,3 +1462,15 @@ class KeepPeekClient:
         for future in self._pending.values():
             if not future.done():
                 future.set_exception(error)
+        for transfer in self._snapshot_transfers.values():
+            if not transfer.future.done():
+                transfer.future.set_exception(error)
+
+
+async def discover_capabilities(base_url: str, access_key: str) -> pb.ServerCapabilities:
+    """Connect briefly to KeepPeek and return its live ServerCapabilities snapshot."""
+    client = KeepPeekClient(base_url, access_key, "__discover__", "auto", 1, lambda *_: None)
+    try:
+        return await client.connect_control_only()
+    finally:
+        await client.close()

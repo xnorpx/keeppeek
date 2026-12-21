@@ -1209,12 +1209,24 @@ mod tests {
         let list_text = String::from_utf8(list_out).unwrap();
         assert!(list_text.contains("keeppeek-mcp\t"));
         assert!(list_text.contains("keeppeek-camera-debug\t"));
-        assert_eq!(list_text.lines().count(), 2);
+        assert!(list_text.contains("frigate-to-keeppeek-migration\t"));
+        assert_eq!(list_text.lines().count(), 3);
 
         let canonical_debug = canonical_skill_markdown("keeppeek-camera-debug");
         let mut debug_out = Vec::new();
         execute_skill_command(Some("camera-debug"), false, None, &mut debug_out).unwrap();
         assert_eq!(String::from_utf8(debug_out).unwrap(), canonical_debug);
+
+        let canonical_frigate = canonical_skill_markdown("frigate-to-keeppeek-migration");
+        let mut frigate_out = Vec::new();
+        execute_skill_command(
+            Some("frigate-to-keeppeek-migration"),
+            false,
+            None,
+            &mut frigate_out,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(frigate_out).unwrap(), canonical_frigate);
 
         let temp_dir =
             std::env::temp_dir().join(format!("keeppeek-stdio-skill-{}", uuid::Uuid::new_v4()));

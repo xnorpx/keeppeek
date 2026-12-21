@@ -139,7 +139,31 @@ PTZ tracking is **`off` by default** so no physical camera moves unless you opt 
 python3.12 object_detection_service.py --source-id front-door --stream sub --ptz-mode mimic
 ```
 
-Switch to `--ptz-mode live` on a camera advertising continuous PTZ to send bounded move pulses (`--ptz-step-ms 50..1000`, default `250`) followed by mandatory `PtzStop` commands over KeepPeek's MIT-licensed WebRTC `PtzCommand` contract. Tune `--ptz-deadzone` (`0.05..0.45`, default `0.15`), `--ptz-speed` (`0.1..1.0`, default `0.4`), `--ptz-cooldown-seconds` (`0.5..30.0`, default `1.5`), and `--ptz-target-class` (`person|vehicle|any`, default `person`), or set matching `KEEPPEEK_PTZ_*` environment variables.
+Switch to `--ptz-mode live` on a camera advertising continuous PTZ to send bounded move pulses (`--ptz-step-ms 50..1000`, default `250`) followed by mandatory `PtzStop` commands over KeepPeek's MIT-licensed WebRTC `PtzCommand` contract. Tune `--ptz-deadzone` (`0.05..0.45`, default `0.15`), `--ptz-speed` (`0.1..1.0`, default `0.4`), `--ptz-cooldown-seconds` (`0.5..30.0`, default `1.5`), `--ptz-target-class` (`person|vehicle|any`, default `person`), `--ptz-return-preset`, and `--ptz-return-timeout-seconds`, or set matching `KEEPPEEK_PTZ_*` environment variables.
+
+### Multi-camera auto-planner, all YOLO families, and Frigate parity
+
+Inspect all online KeepPeek cameras and select streams (`sub`/`main`/`audio`), hardware device (`cuda`/`mps`/`cpu`), YOLO model size, and per-camera FPS automatically:
+
+```sh
+python3.12 object_detection_service.py --auto-plan --plan-only
+python3.12 object_detection_service.py --all-cameras --auto-plan --motion-gate --track --snapshots
+```
+
+Supported Ultralytics model families and tasks:
+
+- `yolo` (YOLOv3, v5, v6, v8, v9, v10, YOLO11, YOLO12, YOLO26 across `detect`, `segment`, `pose`, `obb`, `classify`, plus `.onnx`, OpenVINO, TensorRT, CoreML, TFLite, and NCNN exports)
+- `yoloworld` and `yoloe` with open-vocabulary prompts (`--classes "person,car,delivery package,dog"`)
+- `rtdetr` and `nas` (`--model-family rtdetr|nas`)
+
+Import an existing Frigate `config.yml` directly (including zones, motion/object masks, per-object filters, stationary suppression, PTZ autotracking, audio, bird/custom classification, face recognition, LPR, semantic search, and GenAI) or export a redacted migration report:
+
+```sh
+python3.12 object_detection_service.py --frigate-config /path/to/frigate/config.yml --frigate-report
+python3.12 object_detection_service.py --frigate-config /path/to/frigate/config.yml --auto-plan --snapshots
+```
+
+For full migration guidance, export the bundled `frigate-to-keeppeek-migration` skill with `keeppeek mcp skill frigate-to-keeppeek-migration`.
 
 ## Latency impact & bounded processing
 

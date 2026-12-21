@@ -35,8 +35,8 @@ if ! "$python_cmd" -m pip install --quiet --upgrade -r "$requirements" >/dev/nul
         "$python_cmd" -m pip install --quiet --upgrade --break-system-packages -r "$requirements"
 fi
 
-if ! "$python_cmd" -c 'import black' >/dev/null 2>&1; then
-        printf '%s\n' "Black is required: $python_cmd -m pip install -r $requirements" >&2
+if ! "$python_cmd" -c 'import black, ruff' >/dev/null 2>&1; then
+        printf '%s\n' "Black and ruff are required: $python_cmd -m pip install -r $requirements" >&2
         exit 1
 fi
 
@@ -46,8 +46,10 @@ cargo fmt --all
 echo "Formatting TOML files..."
 bunx @taplo/cli fmt
 
-echo "Formatting Python files..."
-"$python_cmd" -m black --config examples/object_detection_service/pyproject.toml .
+echo "Formatting and linting Python files..."
+"$python_cmd" -m ruff check --fix --config pyproject.toml .
+"$python_cmd" -m ruff format --config pyproject.toml .
+"$python_cmd" -m black --config pyproject.toml .
 
 cd "$repo_dir/ui"
 echo "Formatting Markdown files..."

@@ -70,19 +70,18 @@ impl ArchiveRead {
     }
 }
 
+const ARCHIVE_PLAYBACK_READ_SQL: &str =
+    "SELECT a.local_evicted, a.state, a.target_id, b.root, b.filesystem,
+                    b.root_identity, a.object_id, a.version, a.bytes, a.digest, a.chunk_hashes
+             FROM archive_replicas a LEFT JOIN archive_bindings b ON b.id=a.target_id
+             WHERE a.kind='recording' AND a.recording_id=?1";
+
 pub(super) async fn read(
     connection: &turso::Connection,
     recording_id: &str,
 ) -> anyhow::Result<Option<ArchiveRead>> {
-    let mut rows = connection
-        .query(
-            "SELECT a.local_evicted, a.state, a.target_id, b.root, b.filesystem,
-                    b.root_identity, a.object_id, a.version, a.bytes, a.digest, a.chunk_hashes
-             FROM archive_replicas a LEFT JOIN archive_bindings b ON b.id=a.target_id
-             WHERE a.kind='recording' AND a.recording_id=?1",
-            [recording_id],
-        )
-        .await?;
+    let mut rows =
+        super::query_cached(connection, ARCHIVE_PLAYBACK_READ_SQL, [recording_id]).await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };

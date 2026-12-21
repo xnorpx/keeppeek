@@ -70,10 +70,15 @@ impl FromStr for TransferEncoding {
     }
 }
 
-/// Builds a Date: header with the current date.
-fn build_date_header() -> Header {
-    let d = HttpDate::from(SystemTime::now());
-    Header::from_bytes(&b"Date"[..], &d.to_string().into_bytes()[..]).unwrap()
+const SMALL_COPY_BUF_BYTES: usize = 4 * 1024;
+const LARGE_COPY_BUF_BYTES: usize = 64 * 1024;
+
+struct HeaderExtras<'a> {
+    include_server: bool,
+    include_date: bool,
+    upgrade: Option<&'a str>,
+    transfer_encoding: Option<TransferEncoding>,
+    data_length: Option<usize>,
 }
 
 fn write_message_header<W>(
@@ -81,32 +86,80 @@ fn write_message_header<W>(
     http_version: &HTTPVersion,
     status_code: &StatusCode,
     headers: &[Header],
+    extras: &HeaderExtras<'_>,
 ) -> IoResult<()>
 where
     W: Write,
 {
-    // writing status line
-    write!(
-        &mut writer,
+    let mut buf = Vec::with_capacity(192 + headers.len() * 48);
+    let _ = write!(
+        buf,
         "HTTP/{}.{} {} {}\r\n",
         http_version.0,
         http_version.1,
         status_code.0,
         status_code.default_reason_phrase()
-    )?;
-
-    // writing headers
-    for header in headers.iter() {
-        writer.write_all(header.field.as_str().as_ref())?;
-        write!(&mut writer, ": ")?;
-        writer.write_all(header.value.as_str().as_ref())?;
-        write!(&mut writer, "\r\n")?;
+    );
+    if let Some(upgrade) = extras.upgrade {
+        buf.extend_from_slice(b"Connection: upgrade\r\nUpgrade: ");
+        buf.extend_from_slice(upgrade.as_bytes());
+        buf.extend_from_slice(b"\r\n");
     }
+    if extras.include_server {
+        buf.extend_from_slice(b"Server: tiny-http (Rust)\r\n");
+    }
+    if extras.include_date {
+        let _ = write!(buf, "Date: {}\r\n", HttpDate::from(SystemTime::now()));
+    }
+    for header in headers {
+        buf.extend_from_slice(header.field.as_str().as_bytes());
+        buf.extend_from_slice(b": ");
+        buf.extend_from_slice(header.value.as_str().as_bytes());
+        buf.extend_from_slice(b"\r\n");
+    }
+    match extras.transfer_encoding {
+        Some(TransferEncoding::Chunked) => {
+            buf.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+        }
+        Some(TransferEncoding::Identity) => {
+            let data_length = extras
+                .data_length
+                .expect("identity transfer requires known data length");
+            let _ = write!(buf, "Content-Length: {data_length}\r\n");
+        }
+        None => {}
+    }
+    buf.extend_from_slice(b"\r\n");
+    writer.write_all(&buf)
+}
 
-    // separator between header and data
-    write!(&mut writer, "\r\n")?;
+fn copy_with_buf<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    buf: &mut [u8],
+) -> IoResult<()> {
+    loop {
+        match reader.read(buf) {
+            Ok(0) => return Ok(()),
+            Ok(len) => writer.write_all(&buf[..len])?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
 
-    Ok(())
+fn copy_body<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    data_length: Option<usize>,
+) -> IoResult<()> {
+    if data_length.is_some_and(|len| len <= SMALL_COPY_BUF_BYTES) {
+        let mut buf = [0u8; SMALL_COPY_BUF_BYTES];
+        copy_with_buf(reader, writer, &mut buf)
+    } else {
+        let mut buf = [0u8; LARGE_COPY_BUF_BYTES];
+        copy_with_buf(reader, writer, &mut buf)
+    }
 }
 
 fn choose_transfer_encoding(
@@ -348,46 +401,23 @@ where
             self.chunked_threshold(),
         ));
 
-        // add `Date` if not in the headers
-        if !self.headers.iter().any(|h| h.field.equiv("Date")) {
-            self.headers.insert(0, build_date_header());
-        }
-
-        // add `Server` if not in the headers
-        if !self.headers.iter().any(|h| h.field.equiv("Server")) {
-            self.headers.insert(
-                0,
-                Header::from_bytes(&b"Server"[..], &b"tiny-http (Rust)"[..]).unwrap(),
-            );
-        }
-
-        // handling upgrade
-        if let Some(upgrade) = upgrade {
-            self.headers.insert(
-                0,
-                Header::from_bytes(&b"Upgrade"[..], upgrade.as_bytes()).unwrap(),
-            );
-            self.headers.insert(
-                0,
-                Header::from_bytes(&b"Connection"[..], &b"upgrade"[..]).unwrap(),
-            );
+        let include_date = !self.headers.iter().any(|h| h.field.equiv("Date"));
+        let include_server = !self.headers.iter().any(|h| h.field.equiv("Server"));
+        if upgrade.is_some() {
             transfer_encoding = None;
         }
 
-        // if the transfer encoding is identity, the content length must be known ; therefore if
-        // we don't know it, we buffer the entire response first here
-        // while this is an expensive operation, it is only ever needed for clients using HTTP 1.0
-        let (mut reader, data_length): (Box<dyn Read>, _) =
-            match (self.data_length, transfer_encoding) {
-                (Some(l), _) => (Box::new(self.reader), Some(l)),
-                (None, Some(TransferEncoding::Identity)) => {
-                    let mut buf = Vec::new();
-                    self.reader.read_to_end(&mut buf)?;
-                    let l = buf.len();
-                    (Box::new(Cursor::new(buf)), Some(l))
-                }
-                _ => (Box::new(self.reader), None),
-            };
+        // HTTP/1.0 identity responses require a known Content-Length; buffer only that legacy case.
+        let (buffered_body, data_length) = match (self.data_length, transfer_encoding) {
+            (Some(l), _) => (None, Some(l)),
+            (None, Some(TransferEncoding::Identity)) => {
+                let mut buf = Vec::new();
+                self.reader.read_to_end(&mut buf)?;
+                let l = buf.len();
+                (Some(buf), Some(l))
+            }
+            _ => (None, None),
+        };
 
         // checking whether to ignore the body of the response
         let do_not_send_body = do_not_send_body
@@ -397,31 +427,19 @@ where
                 _ => false,
             };
 
-        // preparing headers for transfer
-        match transfer_encoding {
-            Some(TransferEncoding::Chunked) => self
-                .headers
-                .push(Header::from_bytes(&b"Transfer-Encoding"[..], &b"chunked"[..]).unwrap()),
-
-            Some(TransferEncoding::Identity) => {
-                assert!(data_length.is_some());
-                let data_length = data_length.unwrap();
-
-                self.headers.push(
-                    Header::from_bytes(&b"Content-Length"[..], format!("{data_length}").as_bytes())
-                        .unwrap(),
-                );
-            }
-
-            _ => (),
-        };
-
-        // sending headers
+        // sending headers in a single write
         write_message_header(
             writer.by_ref(),
             &http_version,
             &self.status_code,
             &self.headers,
+            &HeaderExtras {
+                include_server,
+                include_date,
+                upgrade,
+                transfer_encoding,
+                data_length,
+            },
         )?;
 
         // sending the body
@@ -430,16 +448,23 @@ where
                 Some(TransferEncoding::Chunked) => {
                     use chunked_transfer::Encoder;
 
-                    let mut writer = Encoder::new(writer);
-                    io::copy(&mut reader, &mut writer)?;
+                    let mut encoder = Encoder::new(writer);
+                    if let Some(buf) = buffered_body {
+                        encoder.write_all(&buf)?;
+                    } else {
+                        copy_body(&mut self.reader, &mut encoder, data_length)?;
+                    }
                 }
 
                 Some(TransferEncoding::Identity) => {
-                    assert!(data_length.is_some());
-                    let data_length = data_length.unwrap();
-
+                    let data_length =
+                        data_length.expect("identity transfer requires known data length");
                     if data_length >= 1 {
-                        io::copy(&mut reader, &mut writer)?;
+                        if let Some(buf) = buffered_body {
+                            writer.write_all(&buf)?;
+                        } else {
+                            copy_body(&mut self.reader, &mut writer, Some(data_length))?;
+                        }
                     }
                 }
 

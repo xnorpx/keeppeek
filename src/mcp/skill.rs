@@ -11,6 +11,8 @@ pub const SKILL_FILE_NAME: &str = "SKILL.md";
 const KEEPPEEK_MCP_MARKDOWN: &str = include_str!("../../.agents/skills/keeppeek-mcp/SKILL.md");
 const KEEPPEEK_CAMERA_DEBUG_MARKDOWN: &str =
     include_str!("../../.agents/skills/keeppeek-camera-debug/SKILL.md");
+const FRIGATE_TO_KEEPPEEK_MIGRATION_MARKDOWN: &str =
+    include_str!("../../.agents/skills/frigate-to-keeppeek-migration/SKILL.md");
 
 /// Identifier for a bundled KeepPeek agent skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +21,15 @@ pub enum BundledSkill {
     KeeppeekMcp,
     /// Camera protocol debugging, PCAPNG capture, and offline replay skill.
     KeeppeekCameraDebug,
+    /// Frigate NVR to KeepPeek and external YOLO AI migration skill.
+    FrigateToKeeppeekMigration,
 }
 
-const ALL_SKILLS: [BundledSkill; 2] =
-    [BundledSkill::KeeppeekMcp, BundledSkill::KeeppeekCameraDebug];
+const ALL_SKILLS: [BundledSkill; 3] = [
+    BundledSkill::KeeppeekMcp,
+    BundledSkill::KeeppeekCameraDebug,
+    BundledSkill::FrigateToKeeppeekMigration,
+];
 
 impl BundledSkill {
     /// Returns the canonical skill name used in frontmatter and directories.
@@ -31,6 +38,7 @@ impl BundledSkill {
         match self {
             Self::KeeppeekMcp => "keeppeek-mcp",
             Self::KeeppeekCameraDebug => "keeppeek-camera-debug",
+            Self::FrigateToKeeppeekMigration => "frigate-to-keeppeek-migration",
         }
     }
 
@@ -43,6 +51,9 @@ impl BundledSkill {
             }
             Self::KeeppeekCameraDebug => {
                 "Capture decrypted camera traffic and bitstreams via MCP and reproduce fixes offline with ReplayCameraServer."
+            }
+            Self::FrigateToKeeppeekMigration => {
+                "Migrate cameras, zones, masks, YOLO detection, enrichments, and alerts from Frigate NVR to KeepPeek."
             }
         }
     }
@@ -64,6 +75,9 @@ pub fn resolve_skill(name: &str) -> anyhow::Result<BundledSkill> {
     match normalized {
         "keeppeek-mcp" => Ok(BundledSkill::KeeppeekMcp),
         "keeppeek-camera-debug" | "camera-debug" => Ok(BundledSkill::KeeppeekCameraDebug),
+        "frigate-to-keeppeek-migration" | "frigate-migration" => {
+            Ok(BundledSkill::FrigateToKeeppeekMigration)
+        }
         "" => anyhow::bail!(
             "bundled skill name cannot be empty; run `keeppeek mcp skill --list` to inspect available skills"
         ),
@@ -79,6 +93,7 @@ pub const fn render_named_skill_markdown(skill: BundledSkill) -> &'static str {
     match skill {
         BundledSkill::KeeppeekMcp => KEEPPEEK_MCP_MARKDOWN,
         BundledSkill::KeeppeekCameraDebug => KEEPPEEK_CAMERA_DEBUG_MARKDOWN,
+        BundledSkill::FrigateToKeeppeekMigration => FRIGATE_TO_KEEPPEEK_MIGRATION_MARKDOWN,
     }
 }
 
@@ -136,6 +151,18 @@ mod tests {
         assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
         let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let frigate_md = render_named_skill_markdown(BundledSkill::FrigateToKeeppeekMigration);
+        assert!(frigate_md.starts_with("---\nname: frigate-to-keeppeek-migration\n"));
+        let canonical_frigate = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents")
+            .join("skills")
+            .join("frigate-to-keeppeek-migration")
+            .join(SKILL_FILE_NAME);
+        assert_eq!(
+            frigate_md,
+            std::fs::read_to_string(&canonical_frigate).unwrap()
+        );
     }
 
     #[test]
@@ -143,7 +170,11 @@ mod tests {
         let skills = list_skills();
         assert_eq!(
             skills,
-            &[BundledSkill::KeeppeekMcp, BundledSkill::KeeppeekCameraDebug]
+            &[
+                BundledSkill::KeeppeekMcp,
+                BundledSkill::KeeppeekCameraDebug,
+                BundledSkill::FrigateToKeeppeekMigration,
+            ]
         );
         for skill in skills {
             assert!(!skill.name().is_empty());
@@ -161,6 +192,14 @@ mod tests {
         assert_eq!(
             resolve_skill(" camera-debug ").unwrap(),
             BundledSkill::KeeppeekCameraDebug
+        );
+        assert_eq!(
+            resolve_skill("frigate-to-keeppeek-migration").unwrap(),
+            BundledSkill::FrigateToKeeppeekMigration
+        );
+        assert_eq!(
+            resolve_skill("frigate-migration").unwrap(),
+            BundledSkill::FrigateToKeeppeekMigration
         );
         assert!(resolve_skill("").is_err());
         assert!(resolve_skill("unknown-skill").is_err());
@@ -186,5 +225,17 @@ mod tests {
         assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
         let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let frigate_md = render_named_skill_markdown(BundledSkill::FrigateToKeeppeekMigration);
+        assert!(frigate_md.starts_with("---\nname: frigate-to-keeppeek-migration\n"));
+        let canonical_frigate = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents")
+            .join("skills")
+            .join("frigate-to-keeppeek-migration")
+            .join(SKILL_FILE_NAME);
+        assert_eq!(
+            frigate_md,
+            std::fs::read_to_string(&canonical_frigate).unwrap()
+        );
     }
 }

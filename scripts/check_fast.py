@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import os
 import re
@@ -13,18 +14,17 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-
-import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 UI_ROOT = REPOSITORY_ROOT / "ui"
 
 # ponytail: Skip multi-second Turso churn, qualification, storage soak, and heavyweight MCP/profile
-# lifecycle unit tests in fast local runs so core Rust + UI coverage stays under ~60s; full
-# `scripts/check.bat` / `scripts/check.sh` still executes every test binary across the entire workspace.
+# lifecycle unit tests in fast local runs so core Rust + UI coverage stays under ~60s;
+# full `scripts/check.bat` / `scripts/check.sh` still executes every test binary across workspace.
 FAST_RUST_SKIP_PATTERNS: tuple[str, ...] = (
     "state_store_durable::qualification",
     "state_store_durable::tests::continuous_churn",
@@ -180,18 +180,14 @@ def _terminate_active_processes() -> None:
     with _PROC_LOCK:
         procs = list(_ACTIVE_PROCS)
     for proc in procs:
-        try:
+        with contextlib.suppress(OSError):
             proc.terminate()
-        except OSError:
-            pass
     for proc in procs:
         try:
             proc.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired):
-            try:
+            with contextlib.suppress(OSError):
                 proc.kill()
-            except OSError:
-                pass
 
 
 def _changed_repo_files(git_exe: str | None) -> list[str]:
@@ -271,6 +267,21 @@ def _changed_browser_specs(changed_files: list[str]) -> list[str]:
     return sorted(set(specs))
 
 
+def _ensure_python_protos() -> None:
+    generated_pb = (
+        REPOSITORY_ROOT / "examples" / "object_detection_service" / "generated" / "webrtc_pb2.py"
+    )
+    if generated_pb.is_file():
+        return
+    if importlib.util.find_spec("grpc_tools") is None:
+        return
+    subprocess.run(
+        [sys.executable, "generate_protos.py"],
+        cwd=REPOSITORY_ROOT / "examples" / "object_detection_service",
+        check=True,
+    )
+
+
 def _run_rust_lane(
     cargo_exe: str,
     bun_exe: str,
@@ -278,21 +289,26 @@ def _run_rust_lane(
     temp_dir: Path,
 ) -> list[StepResult]:
     results: list[StepResult] = []
+    _ensure_python_protos()
     static_jobs: list[tuple[str, list[str]]] = [
         ("Godzilla async gate", [sys.executable, "scripts/godzilla.py"]),
         ("Rust fmt", [cargo_exe, "fmt", "--all", "--", "--check"]),
         ("Cargo machete", [cargo_exe, "machete"]),
         (
             "Python Black",
-            [
-                sys.executable,
-                "-m",
-                "black",
-                "--check",
-                "--config",
-                "examples/object_detection_service/pyproject.toml",
-                ".",
-            ],
+            [sys.executable, "-m", "black", "--check", "--config", "pyproject.toml", "."],
+        ),
+        (
+            "Python Ruff lint",
+            [sys.executable, "-m", "ruff", "check", "--config", "pyproject.toml", "."],
+        ),
+        (
+            "Python Ruff format",
+            [sys.executable, "-m", "ruff", "format", "--check", "--config", "pyproject.toml", "."],
+        ),
+        (
+            "Python Mypy (--strict)",
+            [sys.executable, "-m", "mypy", "--config-file", "pyproject.toml", "."],
         ),
         ("TOML fmt (taplo)", [bun_exe, "x", "@taplo/cli", "fmt", "--check"]),
     ]
@@ -301,8 +317,7 @@ def _run_rust_lane(
             pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT, temp_dir)
             for name, cmd in static_jobs
         ]
-        for future in futures:
-            results.append(future.result())
+        results.extend(future.result() for future in futures)
 
     if any(step.status == "fail" for step in results):
         return results
@@ -343,16 +358,16 @@ def _run_rust_lane(
     )
     results.append(rust_tests)
 
-    for crate_name in _changed_workspace_crates(changed_files):
-        results.append(
-            _run_step(
-                f"changed crate {crate_name} --lib",
-                "Rust",
-                [cargo_exe, "test", "--locked", "-p", crate_name, "--lib", "--", "-q"],
-                REPOSITORY_ROOT,
-                temp_dir,
-            )
+    results.extend(
+        _run_step(
+            f"changed crate {crate_name} --lib",
+            "Rust",
+            [cargo_exe, "test", "--locked", "-p", crate_name, "--lib", "--", "-q"],
+            REPOSITORY_ROOT,
+            temp_dir,
         )
+        for crate_name in _changed_workspace_crates(changed_files)
+    )
     return results
 
 
@@ -362,7 +377,7 @@ def _run_ui_lane(
     temp_dir: Path,
 ) -> list[StepResult]:
     results: list[StepResult] = []
-    # Run sequential UI steps so svelte-kit sync inside `check` and `test:unit:bun` never race on .svelte-kit.
+    # Run sequential UI steps so svelte-kit sync inside `check` and `test:unit:bun` never race.
     for name, cmd in [
         ("UI lint (oxlint)", [bun_exe, "run", "lint"]),
         ("UI svelte-check", [bun_exe, "run", "check"]),
@@ -428,17 +443,18 @@ def main(argv: list[str] | None = None) -> int:
     if not args.ui_only:
         cargo_exe = _resolve_tool("cargo", "https://rustup.rs/")
         _resolve_tool("cargo-machete", "cargo install cargo-machete")
-        if importlib.util.find_spec("black") is None:
-            raise RuntimeError(
-                "Black is required: python -m pip install -r "
-                "examples/object_detection_service/requirements.txt"
-            )
+        for pkg in ("black", "ruff", "mypy"):
+            if importlib.util.find_spec(pkg) is None:
+                raise RuntimeError(
+                    f"{pkg} is required: python -m pip install -r "
+                    "examples/object_detection_service/requirements.txt"
+                )
     git_exe = shutil.which("git")
 
     changed_files = _changed_repo_files(git_exe)
     started_at = time.perf_counter()
     all_results: list[StepResult] = []
-    # ponytail: Scope child TEMP/TMP per run so repeated test runs never accumulate gigabytes of temp files.
+    # ponytail: Scope child TEMP/TMP per run so repeated runs never leave gigabytes of temp files.
     run_temp_dir = Path(tempfile.mkdtemp(prefix="keeppeek-check-fast-"))
 
     try:

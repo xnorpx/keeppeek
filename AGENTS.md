@@ -12,7 +12,8 @@ All repository and bundled KeepPeek skills live in `.agents/skills/`:
   [`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/SKILL.md),
   [`keeppeek-camera-setup`](.agents/skills/keeppeek-camera-setup/SKILL.md),
   [`keeppeek-configuration`](.agents/skills/keeppeek-configuration/SKILL.md),
-  [`keeppeek-file-bug`](.agents/skills/keeppeek-file-bug/SKILL.md), and
+  [`keeppeek-file-bug`](.agents/skills/keeppeek-file-bug/SKILL.md),
+  [`frigate-to-keeppeek-migration`](.agents/skills/frigate-to-keeppeek-migration/SKILL.md), and
   [`setup-repo`](.agents/skills/setup-repo/SKILL.md).
 
 Repository instructions take precedence when they differ from a skill.

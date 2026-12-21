@@ -32,9 +32,9 @@ if defined KEEPPEEK_PYTHON (
         set "PYTHON_CMD=python"
 )
 
-"%PYTHON_CMD%" -c "import black" >nul 2>&1
+"%PYTHON_CMD%" -c "import black, ruff, mypy" >nul 2>&1
 if errorlevel 1 (
-        echo Black is required: python -m pip install -r examples\object_detection_service\requirements.txt 1>&2
+        echo Black, ruff, and mypy are required: python -m pip install -r examples\object_detection_service\requirements.txt 1>&2
         exit /b 1
 )
 
@@ -51,10 +51,16 @@ cargo clippy --all --all-targets -- -D warnings || exit /b 1
 echo Checking for unused Rust dependencies...
 cargo machete || exit /b 1
 
-echo Formatting checks...
+echo Formatting and Python lint/type checks...
 cargo fmt --all -- --check || exit /b 1
 call bunx @taplo/cli fmt --check || exit /b 1
-"%PYTHON_CMD%" -m black --check --config examples\object_detection_service\pyproject.toml . || exit /b 1
+if not exist examples\object_detection_service\generated\webrtc_pb2.py (
+        pushd examples\object_detection_service && "%PYTHON_CMD%" generate_protos.py && popd || exit /b 1
+)
+"%PYTHON_CMD%" -m black --check --config pyproject.toml . || exit /b 1
+"%PYTHON_CMD%" -m ruff check --config pyproject.toml . || exit /b 1
+"%PYTHON_CMD%" -m ruff format --check --config pyproject.toml . || exit /b 1
+"%PYTHON_CMD%" -m mypy --config-file pyproject.toml . || exit /b 1
 
 cd /d "%~dp0..\ui" || exit /b 1
 

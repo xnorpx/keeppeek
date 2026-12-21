@@ -62,7 +62,7 @@ fn new_native_kind_queues_complete_snapshot_before_event() {
             .iter()
             .map(|kind| kind.event_type.as_str())
             .collect::<Vec<_>>(),
-        ["person", "vehicle"]
+        ["person", "vehicle", "animal", "package", "motion", "sound"]
     );
     assert!(
         !initial.cameras[0]

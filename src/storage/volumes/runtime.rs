@@ -95,6 +95,8 @@ pub struct ReservedFile {
     // Close the file before releasing the reservation's recovery fence.
     file: OwnedFile,
     reservation: Reservation,
+    position: u64,
+    materialized_len: u64,
     evidence: RefCell<Option<Publication>>,
     published: Cell<bool>,
     failed: Arc<AtomicBool>,
@@ -792,6 +794,8 @@ impl ReservedFile {
         Self {
             file,
             reservation,
+            position: 0,
+            materialized_len: 0,
             evidence: RefCell::new(None),
             published: Cell::new(false),
             failed: Arc::new(AtomicBool::new(false)),
@@ -997,16 +1001,75 @@ impl Write for ReservedFile {
             }
             let amount = buffer.len().min(GROWTH_BYTES as usize);
             let needed = self
-                .file
-                .file_mut()
-                .stream_position()?
+                .position
                 .checked_add(amount as u64)
                 .ok_or_else(|| io::Error::other("file position overflow"))?;
             self.grow(needed).map_err(io::Error::other)?;
             *self.evidence.borrow_mut() = None;
-            self.file.file_mut().write(&buffer[..amount])
+            let written = self.file.file_mut().write(&buffer[..amount])?;
+            self.position += written as u64;
+            self.materialized_len = self.materialized_len.max(self.position);
+            Ok(written)
         })();
         // A buffered owner's drop must not replay a failed write into this file.
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        if self.published.get() || self.failed.load(Ordering::Acquire) {
+            return Err(io::Error::other("sealed or failed files cannot be changed"));
+        }
+        let result = (|| {
+            self.reservation
+                .inner
+                .writable_root(self.reservation.index)
+                .map_err(io::Error::other)?;
+            let mut total = 0usize;
+            let mut bounded_count = 0usize;
+            for slice in bufs {
+                if total + slice.len() > GROWTH_BYTES as usize {
+                    break;
+                }
+                total += slice.len();
+                bounded_count += 1;
+            }
+            if bounded_count == 0 {
+                // First non-empty slice alone exceeds GROWTH_BYTES; fall back to bounded write().
+                let Some(first) = bufs.iter().find(|s| !s.is_empty()) else {
+                    return Ok(0);
+                };
+                let amount = first.len().min(GROWTH_BYTES as usize);
+                let needed = self
+                    .position
+                    .checked_add(amount as u64)
+                    .ok_or_else(|| io::Error::other("file position overflow"))?;
+                self.grow(needed).map_err(io::Error::other)?;
+                *self.evidence.borrow_mut() = None;
+                let written = self.file.file_mut().write(&first[..amount])?;
+                self.position += written as u64;
+                self.materialized_len = self.materialized_len.max(self.position);
+                return Ok(written);
+            }
+            if total == 0 {
+                return Ok(0);
+            }
+            let needed = self
+                .position
+                .checked_add(total as u64)
+                .ok_or_else(|| io::Error::other("file position overflow"))?;
+            self.grow(needed).map_err(io::Error::other)?;
+            *self.evidence.borrow_mut() = None;
+            let written = self
+                .file
+                .file_mut()
+                .write_vectored(&bufs[..bounded_count])?;
+            self.position += written as u64;
+            self.materialized_len = self.materialized_len.max(self.position);
+            Ok(written)
+        })();
         if result.is_err() {
             self.failed.store(true, Ordering::Release);
         }
@@ -1020,16 +1083,18 @@ impl Write for ReservedFile {
 
 impl Seek for ReservedFile {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        let file = self.file.file_mut();
-        let length = file.metadata()?.len();
         let destination = match position {
             SeekFrom::Start(value) => Some(value),
-            SeekFrom::End(delta) => length.checked_add_signed(delta),
-            SeekFrom::Current(delta) => file.stream_position()?.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.materialized_len.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
         }
-        .filter(|value| *value <= length)
+        .filter(|value| *value <= self.materialized_len)
         .ok_or_else(|| io::Error::other("seek exceeds materialized file"))?;
-        file.seek(SeekFrom::Start(destination))
+        if destination != self.position {
+            self.file.file_mut().seek(SeekFrom::Start(destination))?;
+            self.position = destination;
+        }
+        Ok(self.position)
     }
 }
 

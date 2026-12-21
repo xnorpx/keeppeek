@@ -50,6 +50,7 @@ htmlcov/
 *.toml
 !Cargo.toml
 !taplo.toml
+!pyproject.toml
 !.cargo/config.toml
 !.config/nextest.toml
 !ui/bunfig.toml

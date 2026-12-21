@@ -165,6 +165,14 @@ impl ApiMediaRuntime {
             return self.replace_audio_subscription(request, plan, index, selected_stream);
         }
         let reserved_bitrate_bps = bandwidth::audio_reservation_bps(&plan.format);
+        let aac_specific_config = match &plan.format.format {
+            Some(proto::media_data_format::Format::Audio(audio))
+                if !audio.decoder_config.is_empty() =>
+            {
+                Some(audio.decoder_config.clone())
+            }
+            _ => None,
+        };
         let delivery = self.take_delivery(&request.subscription_id, &mut plan)?;
         let mut runtime = AudioTrackRuntime::new(
             session,
@@ -174,6 +182,7 @@ impl ApiMediaRuntime {
                 stream: selected_stream,
             },
             delivery,
+            aac_specific_config,
         );
         if let Some(mid) = runtime.delivery.mid()
             && let Some(mut clock) = self.audio_clocks_by_mid.remove(&mid)

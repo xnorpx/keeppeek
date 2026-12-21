@@ -1,0 +1,70 @@
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+extend-exclude = '''
+/(
+    \.agents/skills/asd-ste100/scripts
+  | data/sample-videos
+  | examples/object_detection_service/generated
+  | generated
+  | target
+  | ui/build
+  | ui/node_modules
+)/
+'''
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = [".", "scripts", "examples/object_detection_service"]
+extend-exclude = [
+  ".agents/skills/asd-ste100/scripts",
+  "data/sample-videos",
+  "examples/object_detection_service/generated",
+  "generated",
+  "target",
+  "ui/build",
+  "ui/node_modules",
+]
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+  "ARG",
+  "ASYNC",
+  "B",
+  "DTZ",
+  "E",
+  "ERA",
+  "F",
+  "G",
+  "I",
+  "LOG",
+  "PERF",
+  "PIE",
+  "PT",
+  "PTH",
+  "RET",
+  "RUF",
+  "SIM",
+  "UP",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+explicit_package_bases = true
+mypy_path = [
+  "scripts",
+  "examples/object_detection_service",
+  "examples/object_detection_service/typings",
+]
+exclude = [
+  "\\.agents/skills/asd-ste100/scripts/",
+  "data/sample-videos/",
+  "examples/object_detection_service/generated/",
+  "target/",
+  "ui/",
+]

@@ -1,5 +1,8 @@
 use aes::Aes128;
-use cfb_mode::{Decryptor as CfbDecryptor, Encryptor as CfbEncryptor, cipher::KeyIvInit};
+use cfb_mode::{
+    Decryptor as CfbDecryptor, Encryptor as CfbEncryptor,
+    cipher::{InnerIvInit, KeyInit},
+};
 use md5::{Digest, Md5};
 
 const BC_XOR_KEY: [u8; 8] = [0x1F, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0xFF];
@@ -10,9 +13,19 @@ const AES_IV: [u8; 16] = *b"0123456789abcdef";
 ///
 /// Cycles the 8-byte key from `channel_id % 8` and XORs each byte with `channel_id`.
 pub fn bc_xor(data: &mut [u8], channel_id: u8) {
-    let skip = (channel_id as usize) % BC_XOR_KEY.len();
-    for (i, byte) in data.iter_mut().enumerate() {
-        *byte ^= BC_XOR_KEY[(skip + i) % BC_XOR_KEY.len()] ^ channel_id;
+    let skip = (channel_id as usize) & 7;
+    let mut rotated = [0u8; 8];
+    for (idx, slot) in rotated.iter_mut().enumerate() {
+        *slot = BC_XOR_KEY[(skip + idx) & 7] ^ channel_id;
+    }
+    let key64 = u64::from_ne_bytes(rotated);
+    let (chunks, remainder) = data.as_chunks_mut::<8>();
+    for chunk in chunks {
+        let word = u64::from_ne_bytes(*chunk) ^ key64;
+        *chunk = word.to_ne_bytes();
+    }
+    for (byte, &mask) in remainder.iter_mut().zip(rotated.iter()) {
+        *byte ^= mask;
     }
 }
 
@@ -48,14 +61,17 @@ pub fn credential_hash(nonce: &str, value: &str) -> [u8; 31] {
     result
 }
 
-/// Holds a derived 16-byte key for AES-128-CFB message encryption and decryption.
+/// Holds a derived 16-byte key and expanded AES-128 schedule for CFB encryption and decryption.
+#[derive(Clone)]
 pub struct AesCipherState {
     key: [u8; 16],
+    cipher: Aes128,
 }
 
 impl AesCipherState {
-    pub const fn new(key: [u8; 16]) -> Self {
-        Self { key }
+    pub fn new(key: [u8; 16]) -> Self {
+        let cipher = Aes128::new((&key).into());
+        Self { key, cipher }
     }
 
     pub fn from_credentials(nonce: &str, password: &str) -> Self {
@@ -68,13 +84,15 @@ impl AesCipherState {
 
     /// Encrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn encrypt(&self, data: &mut [u8]) {
-        let encryptor = CfbEncryptor::<Aes128>::new((&self.key).into(), (&AES_IV).into());
+        let encryptor =
+            CfbEncryptor::<Aes128>::inner_iv_init(self.cipher.clone(), (&AES_IV).into());
         encryptor.encrypt(data);
     }
 
     /// Decrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn decrypt(&self, data: &mut [u8]) {
-        let decryptor = CfbDecryptor::<Aes128>::new((&self.key).into(), (&AES_IV).into());
+        let decryptor =
+            CfbDecryptor::<Aes128>::inner_iv_init(self.cipher.clone(), (&AES_IV).into());
         decryptor.decrypt(data);
     }
 }

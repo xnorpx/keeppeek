@@ -211,6 +211,7 @@ message CameraInfo {
   PtzCapability ptz = 18;
   PrivacyStatus privacy = 19;
   repeated string group_ids = 20;
+  bool sleep_when_idle = 21;
 }
 
 message PrivacyStatus {

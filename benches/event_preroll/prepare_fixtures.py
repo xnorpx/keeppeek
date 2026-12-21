@@ -2,8 +2,9 @@
 
 import hashlib
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "target" / "event-preroll-fixtures"
@@ -62,7 +63,7 @@ def encoder_command(height: int, codec: str, gop_seconds: int, output: Path) -> 
     return command
 
 
-def fixture(height: int, codec: str, gop_seconds: int) -> dict:
+def fixture(height: int, codec: str, gop_seconds: int) -> dict[str, Any]:
     output = OUTPUT / f"{height}p-{codec}-gop{gop_seconds}.mp4"
     command = encoder_command(height, codec, gop_seconds, output)
     if not output.exists():

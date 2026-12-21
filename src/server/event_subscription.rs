@@ -478,7 +478,9 @@ fn validate_subscription(
                 "event subscription media kind is unavailable",
             )
         })?;
-        if kind != proto::MediaKind::Video || !media_kinds.insert(kind) {
+        if !matches!(kind, proto::MediaKind::Video | proto::MediaKind::Audio)
+            || !media_kinds.insert(kind)
+        {
             return Err(subscription_error(
                 &request.subscription_id,
                 proto::SubscriptionErrorCode::MediaNotFound,
@@ -821,14 +823,14 @@ mod tests {
             ),
             (
                 proto::SubscribeEvents {
-                    event_types: vec!["motion".to_owned()],
+                    event_types: vec!["unsupported_custom".to_owned()],
                     ..base.clone()
                 },
                 proto::SubscriptionErrorCode::EventTypeUnavailable,
             ),
             (
                 proto::SubscribeEvents {
-                    media_kinds: vec![proto::MediaKind::Audio as i32],
+                    media_kinds: vec![proto::MediaKind::Unspecified as i32],
                     ..base.clone()
                 },
                 proto::SubscriptionErrorCode::MediaNotFound,

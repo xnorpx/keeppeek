@@ -30,9 +30,9 @@ if errorlevel 1 (
         "%PYTHON_CMD%" -m pip install --quiet --upgrade --break-system-packages -r "%REQUIREMENTS%" || exit /b 1
 )
 
-"%PYTHON_CMD%" -c "import black" >nul 2>&1
+"%PYTHON_CMD%" -c "import black, ruff" >nul 2>&1
 if errorlevel 1 (
-        echo Black is required: "%PYTHON_CMD%" -m pip install -r "%REQUIREMENTS%" 1>&2
+        echo Black and ruff are required: "%PYTHON_CMD%" -m pip install -r "%REQUIREMENTS%" 1>&2
         exit /b 1
 )
 
@@ -42,8 +42,10 @@ cargo fmt --all || exit /b 1
 echo Formatting TOML files...
 call bunx @taplo/cli fmt || exit /b 1
 
-echo Formatting Python files...
-"%PYTHON_CMD%" -m black --config examples\object_detection_service\pyproject.toml . || exit /b 1
+echo Formatting and linting Python files...
+"%PYTHON_CMD%" -m ruff check --fix --config pyproject.toml . || exit /b 1
+"%PYTHON_CMD%" -m ruff format --config pyproject.toml . || exit /b 1
+"%PYTHON_CMD%" -m black --config pyproject.toml . || exit /b 1
 
 cd /d "%~dp0..\ui" || exit /b 1
 echo Formatting Markdown files...

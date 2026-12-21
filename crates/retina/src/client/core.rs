@@ -8,7 +8,7 @@ use super::{
     sanitize::{SafeUrl, sanitize_rtp_info, sanitize_sdp, sanitize_url_str},
 };
 use crate::rtsp::{
-    inputs::{Contiguous, Input as _, Slice as _},
+    inputs::{Contiguous, Input as _},
     msg,
     parse::{FeedError, Parser},
 };
@@ -26,6 +26,7 @@ const DEFAULT_SESSION_TIMEOUT_SECS: u32 = 60;
 const DEFAULT_USER_AGENT: &str = concat!("retina_", env!("CARGO_PKG_VERSION"));
 const MAX_PENDING_UDP_DATAGRAMS: usize = 64;
 const RTSP_FRAMER_INPUT_CHUNK_SIZE: usize = 4096;
+const RTSP_FRAMER_SLAB_BYTES: usize = 65_536;
 
 /// A pair of caller-supplied clocks associated with an I/O event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub struct ClientOptions {
     pub credentials: Option<super::Credentials>,
     /// Policy for RTCP packets whose SSRC differs from the RTP stream.
     pub unknown_rtcp_ssrc: super::UnknownRtcpSsrcPolicy,
+    /// Allocator used by video depacketizers to reserve each assembled frame buffer.
+    pub frame_allocator: fn(usize) -> Vec<u8>,
 }
 
 impl Default for ClientOptions {
@@ -73,6 +76,7 @@ impl Default for ClientOptions {
             response_timeout: DEFAULT_RESPONSE_TIMEOUT,
             credentials: None,
             unknown_rtcp_ssrc: super::UnknownRtcpSsrcPolicy::Default,
+            frame_allocator: Vec::with_capacity,
         }
     }
 }
@@ -305,25 +309,48 @@ impl RtspFramer {
     /// Appends TCP bytes and returns every newly completed RTSP message.
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<FramedMessage>, CoreError> {
         let mut messages = Vec::new();
+        self.push_with(data, |msg| {
+            messages.push(msg);
+            Ok(())
+        })?;
+        Ok(messages)
+    }
+
+    /// Appends TCP bytes and delivers each completed RTSP message to `on_message`.
+    pub fn push_with(
+        &mut self,
+        data: &[u8],
+        mut on_message: impl FnMut(FramedMessage) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
         let chunk_size = self
             .max_message_size
             .map_or(data.len(), |_| RTSP_FRAMER_INPUT_CHUNK_SIZE);
+        let slab_size = self.max_message_size.map_or(RTSP_FRAMER_SLAB_BYTES, |max| {
+            max.min(RTSP_FRAMER_SLAB_BYTES)
+        });
         let mut offset = 0;
 
         loop {
             if offset < data.len() {
                 let end = offset + chunk_size.min(data.len() - offset);
-                self.buffer.extend_from_slice(&data[offset..end]);
+                let chunk = &data[offset..end];
+                if self.buffer.capacity() - self.buffer.len() < chunk.len() {
+                    self.buffer.reserve(chunk.len().max(slab_size));
+                }
+                self.buffer.extend_from_slice(chunk);
                 offset = end;
             }
-            self.drain_messages(&mut messages)?;
+            self.drain_messages(&mut on_message)?;
             if offset == data.len() {
-                return Ok(messages);
+                return Ok(());
             }
         }
     }
 
-    fn drain_messages(&mut self, messages: &mut Vec<FramedMessage>) -> Result<(), CoreError> {
+    fn drain_messages(
+        &mut self,
+        on_message: &mut impl FnMut(FramedMessage) -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
         loop {
             let initial_len = self.buffer.len();
             let mut input = Contiguous::new(&self.buffer, true);
@@ -332,9 +359,22 @@ impl RtspFramer {
 
             match parsed {
                 Ok(Some((message, body))) => {
-                    let body = Bytes::copy_from_slice(&body.to_cow());
-                    self.buffer.advance(consumed);
-                    messages.push(FramedMessage { message, body });
+                    let body = if body.is_empty() {
+                        self.buffer.advance(consumed);
+                        Bytes::new()
+                    } else {
+                        let body_offset = body.as_ptr() as usize - self.buffer.as_ptr() as usize;
+                        let body_len = body.len();
+                        debug_assert!(
+                            body_offset
+                                .checked_add(body_len)
+                                .is_some_and(|end| end <= consumed)
+                        );
+                        // Zero-copy slice out of the shared framing slab.
+                        let frame = self.buffer.split_to(consumed).freeze();
+                        frame.slice(body_offset..body_offset + body_len)
+                    };
+                    on_message(FramedMessage { message, body })?;
                 }
                 Ok(None) | Err(FeedError::Incomplete(_)) => {
                     if consumed > 0 {
@@ -763,10 +803,13 @@ impl RtspClient {
             ));
         }
 
-        for framed in self.framer.push(data)? {
-            self.handle_framed_message(time, connection, framed)?;
-        }
-        Ok(())
+        // Detach framer briefly so push_with streams directly into handle_framed_message without a Vec.
+        let mut framer = std::mem::take(&mut self.framer);
+        let result = framer.push_with(data, |framed| {
+            self.handle_framed_message(time, connection, framed)
+        });
+        self.framer = framer;
+        result
     }
 
     fn handle_framed_message(
@@ -879,7 +922,12 @@ impl RtspClient {
         }
         if response.status_code.is_success() {
             match super::parse::parse_describe(url.clone(), &response, &body) {
-                Ok(presentation) => {
+                Ok(mut presentation) => {
+                    for stream in &mut presentation.streams {
+                        if let Ok(depacketizer) = &mut stream.depacketizer {
+                            depacketizer.set_frame_allocator(self.options.frame_allocator);
+                        }
+                    }
                     log_presentation_summary(connection, &url, &presentation);
                     self.presentation = Some(presentation);
                     self.phase = Phase::Described { connection, url };
@@ -989,13 +1037,8 @@ impl RtspClient {
                     }));
                     return Ok(());
                 }
-                let items = self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
+                self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
                 self.note_playing_media();
-                for item in items {
-                    self.outputs
-                        .push_back(Output::Event(Event::CodecItem(item)));
-                }
-                Ok(())
             }
             msg::Message::Response(response) => {
                 if let Some((url, cseq, retried_auth)) = self.pending_keepalive_cseq(&response) {
@@ -1020,7 +1063,6 @@ impl RtspClient {
                     message: msg::Message::Response(response),
                     body: framed.body,
                 }));
-                Ok(())
             }
             message => {
                 self.outputs.push_back(Output::Event(Event::Message {
@@ -1029,9 +1071,9 @@ impl RtspClient {
                     message,
                     body: framed.body,
                 }));
-                Ok(())
             }
         }
+        Ok(())
     }
 
     fn pending_keepalive_cseq(&self, response: &msg::Response) -> Option<(Url, u32, bool)> {
@@ -1157,7 +1199,7 @@ impl RtspClient {
         time: Time,
         channel_id: u8,
         body: Bytes,
-    ) -> Result<Vec<crate::codec::CodecItem>, CoreError> {
+    ) -> Result<(), CoreError> {
         let mapping = self.channels.lookup(channel_id).ok_or_else(|| {
             CoreError::InvalidState("interleaved channel mapping disappeared".to_string())
         })?;
@@ -1206,7 +1248,7 @@ impl RtspClient {
                     )
                     .map_err(|error| CoreError::Framing(error.to_string()))?;
                 let Some(super::PacketItem::Rtp(packet)) = packet else {
-                    return Ok(Vec::new());
+                    return Ok(());
                 };
                 let depacketizer = stream.depacketizer.as_mut().map_err(|description| {
                     CoreError::UnexpectedResponse(format!(
@@ -1215,11 +1257,12 @@ impl RtspClient {
                     ))
                 })?;
                 depacketizer.push(packet).map_err(CoreError::Framing)?;
-                let mut items = Vec::new();
                 while let Some(item) = depacketizer.pull() {
-                    items.push(item.map_err(|error| CoreError::Framing(error.description))?);
+                    let item = item.map_err(|error| CoreError::Framing(error.description))?;
+                    self.outputs
+                        .push_back(Output::Event(Event::CodecItem(item)));
                 }
-                Ok(items)
+                Ok(())
             }
             ChannelType::Rtcp => {
                 let packet = rtp_handler
@@ -1234,13 +1277,15 @@ impl RtspClient {
                         body,
                     )
                     .map_err(CoreError::Framing)?;
-                Ok(packet
-                    .into_iter()
-                    .map(|packet| match packet {
-                        super::PacketItem::Rtcp(packet) => crate::codec::CodecItem::Rtcp(packet),
+                if let Some(packet) = packet {
+                    match packet {
+                        super::PacketItem::Rtcp(packet) => self.outputs.push_back(Output::Event(
+                            Event::CodecItem(crate::codec::CodecItem::Rtcp(packet)),
+                        )),
                         super::PacketItem::Rtp(_) => unreachable!("RTCP parser returned RTP data"),
-                    })
-                    .collect())
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -1303,7 +1348,7 @@ impl RtspClient {
                 )));
             }
         };
-        let items = match kind {
+        match kind {
             UdpPacketKind::Rtp => {
                 let packet = rtp_handler
                     .rtp(
@@ -1326,34 +1371,34 @@ impl RtspClient {
                     ))
                 })?;
                 depacketizer.push(packet).map_err(CoreError::Framing)?;
-                let mut items = Vec::new();
                 while let Some(item) = depacketizer.pull() {
-                    items.push(item.map_err(|error| CoreError::Framing(error.description))?);
+                    let item = item.map_err(|error| CoreError::Framing(error.description))?;
+                    self.outputs
+                        .push_back(Output::Event(Event::CodecItem(item)));
                 }
-                items
             }
-            UdpPacketKind::Rtcp => rtp_handler
-                .rtcp(
-                    &session_options,
-                    stream_context,
-                    tool,
-                    &connection_context,
-                    &packet_context,
-                    timeline,
-                    stream_id,
-                    data,
-                )
-                .map_err(CoreError::Framing)?
-                .into_iter()
-                .map(|packet| match packet {
-                    super::PacketItem::Rtcp(packet) => crate::codec::CodecItem::Rtcp(packet),
-                    super::PacketItem::Rtp(_) => unreachable!("RTCP parser returned RTP data"),
-                })
-                .collect(),
-        };
-        for item in items {
-            self.outputs
-                .push_back(Output::Event(Event::CodecItem(item)));
+            UdpPacketKind::Rtcp => {
+                let packets = rtp_handler
+                    .rtcp(
+                        &session_options,
+                        stream_context,
+                        tool,
+                        &connection_context,
+                        &packet_context,
+                        timeline,
+                        stream_id,
+                        data,
+                    )
+                    .map_err(CoreError::Framing)?;
+                if let Some(packet) = packets {
+                    match packet {
+                        super::PacketItem::Rtcp(packet) => self.outputs.push_back(Output::Event(
+                            Event::CodecItem(crate::codec::CodecItem::Rtcp(packet)),
+                        )),
+                        super::PacketItem::Rtp(_) => unreachable!("RTCP parser returned RTP data"),
+                    }
+                }
+            }
         }
         Ok(())
     }

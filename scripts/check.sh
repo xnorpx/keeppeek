@@ -36,8 +36,8 @@ else
         exit 1
 fi
 
-if ! "$python_cmd" -c 'import black' >/dev/null 2>&1; then
-        printf '%s\n' 'Black is required: python -m pip install -r examples/object_detection_service/requirements.txt' >&2
+if ! "$python_cmd" -c 'import black, ruff, mypy' >/dev/null 2>&1; then
+        printf '%s\n' 'Black, ruff, and mypy are required: python -m pip install -r examples/object_detection_service/requirements.txt' >&2
         exit 1
 fi
 
@@ -58,10 +58,16 @@ cargo clippy --locked --all --all-targets -- -D warnings
 echo "Checking for unused Rust dependencies..."
 cargo machete
 
-echo "Formatting checks..."
+echo "Formatting and Python lint/type checks..."
 cargo fmt --all -- --check
 bunx @taplo/cli fmt --check
-"$python_cmd" -m black --check --config examples/object_detection_service/pyproject.toml .
+if [ ! -f examples/object_detection_service/generated/webrtc_pb2.py ]; then
+        (cd examples/object_detection_service && "$python_cmd" generate_protos.py)
+fi
+"$python_cmd" -m black --check --config pyproject.toml .
+"$python_cmd" -m ruff check --config pyproject.toml .
+"$python_cmd" -m ruff format --check --config pyproject.toml .
+"$python_cmd" -m mypy --config-file pyproject.toml .
 
 cd "$repo_dir/ui"
 echo "Running UI Quality checks..."

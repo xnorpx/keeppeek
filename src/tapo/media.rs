@@ -665,16 +665,16 @@ struct AudioPublishParams {
 fn resolve_inband_dimensions(codec: TapoVideoCodec, avcc: &[u8]) -> Option<(u16, u16)> {
     match codec {
         TapoVideoCodec::H264 => {
-            let (Some(sps), Some(pps)) = nal::extract_h264_sps_pps(avcc) else {
+            let (Some(sps), Some(pps)) = nal::extract_h264_sps_pps_slices(avcc) else {
                 return None;
             };
-            nal::h264_pixel_dimensions(&sps, &pps)
+            nal::h264_pixel_dimensions(sps, pps)
         }
         TapoVideoCodec::H265 => {
-            let (Some(vps), Some(sps), Some(pps)) = nal::extract_h265_params(avcc) else {
+            let (Some(vps), Some(sps), Some(pps)) = nal::extract_h265_param_slices(avcc) else {
                 return None;
             };
-            nal::h265_pixel_dimensions(&vps, &sps, &pps)
+            nal::h265_pixel_dimensions(vps, sps, pps)
         }
     }
 }

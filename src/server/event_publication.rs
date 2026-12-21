@@ -2,7 +2,8 @@
 use super::proto_camera_source_session;
 use super::{
     ControlCommandError, PUBLISHED_DETECTION_EVENT_TYPES, ServerState, millis_timestamp,
-    proto_camera_source_session_with_wake, required_timestamp_ms, validate_client_id,
+    proto_camera_source_session_with_wake, required_timestamp_ms, valid_published_media_kind,
+    validate_client_id,
 };
 use crate::{
     api::proto::{self, event_publication_command},
@@ -1234,8 +1235,7 @@ fn validate_event_identity(
         || validate_client_id(&event.source_id, "event source ID").is_err()
         || event.subscription_id.is_some()
         || !PUBLISHED_DETECTION_EVENT_TYPES.contains(&event.event_type.as_str())
-        || proto::MediaKind::try_from(event.media_kind.unwrap_or_default())
-            != Ok(proto::MediaKind::Video)
+        || !valid_published_media_kind(&event.event_type, event.media_kind, false)
     {
         return Err(publication_error(
             publication_id,
@@ -1445,7 +1445,7 @@ fn validate_attachments(
             &event.event_id,
             proto::EventPublicationErrorCode::AttachmentCountMismatch,
             None,
-            "person and vehicle events require exactly one snapshot",
+            "published events with attachments require exactly one snapshot",
         ));
     }
     let descriptor = &event.attachments[0];

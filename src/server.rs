@@ -227,7 +227,8 @@ const MEBIBYTE_BYTES: u64 = 1_048_576;
 const GIBIBYTE_BYTES: u64 = 1_073_741_824;
 const MAX_CREATE_BODY_BYTES: u64 = 4 * 1_024 * 1_024;
 const MAX_DELETE_BODY_BYTES: u64 = 16 * 1_024;
-const PUBLISHED_DETECTION_EVENT_TYPES: [&str; 2] = ["person", "vehicle"];
+const PUBLISHED_DETECTION_EVENT_TYPES: [&str; 6] =
+    ["person", "vehicle", "animal", "package", "motion", "sound"];
 const STORED_QUERY_PAGE_ITEMS: usize = 128;
 const DATA_MESSAGE_CHUNK_BYTES: usize = 32 * 1_024;
 const DEFAULT_STORED_MEDIA_BUFFER: Duration = Duration::from_secs(120);
@@ -1538,6 +1539,7 @@ fn camera_capability(
     info: &CameraInfo,
 ) -> proto::CameraInfo {
     let mut camera = proto_camera_info(info, camera_control::ptz_capability(entry), &entry.groups);
+    camera.sleep_when_idle = entry.sleep_when_idle;
     let (active, epoch, error) = match state.privacy.decision(&entry.info.id, chrono::Utc::now()) {
         Ok((active, epoch)) => (active, epoch, None),
         Err(error) => (true, u64::MAX, Some(error.to_string())),
@@ -1830,10 +1832,13 @@ pub(super) fn proto_camera_source_session_with_wake(
     let audio_variants = live_audio_sources
         .into_iter()
         .map(|source| {
-            let delivery_transport = if source.codec == "aac" {
-                proto::DeliveryTransport::ReliableData
+            let delivery_transports = if source.codec == "aac" {
+                vec![
+                    proto::DeliveryTransport::Rtp as i32,
+                    proto::DeliveryTransport::ReliableData as i32,
+                ]
             } else {
-                proto::DeliveryTransport::Rtp
+                vec![proto::DeliveryTransport::Rtp as i32]
             };
             proto::MediaVariantCapability {
                 variant_id: source.stream.to_string(),
@@ -1850,7 +1855,7 @@ pub(super) fn proto_camera_source_session_with_wake(
                         },
                     )),
                 }),
-                delivery_transports: vec![delivery_transport as i32],
+                delivery_transports,
                 nominal_bitrate_bps: 0,
                 quality_rank: if source.stream == StreamKind::Main {
                     2
@@ -1985,6 +1990,7 @@ fn proto_camera_info(
         ptz: Some(ptz),
         privacy: None,
         group_ids: group_ids.to_vec(),
+        sleep_when_idle: false,
     }
 }
 
@@ -2394,16 +2400,14 @@ impl ServerControlHandler {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::UnsupportedRequest,
                 400,
-                "published event type must be person or vehicle",
+                "published event type must be person, vehicle, animal, package, motion, or sound",
             ));
         }
-        if let Some(media_kind) = event.media_kind
-            && proto::MediaKind::try_from(media_kind) != Ok(proto::MediaKind::Video)
-        {
+        if !valid_published_media_kind(&event.event_type, event.media_kind, true) {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "published detection media kind must be video",
+                "published detection media kind must be video (or audio for sound events)",
             ));
         }
         let source_session_id = event.source_session_id.as_deref().ok_or_else(|| {
@@ -5486,14 +5490,21 @@ fn append_fragmented_mp4_codecs(
 
 fn stored_media_period(
     initialization: &[u8],
-    fragment: &[u8],
+    mut fragment: Vec<u8>,
 ) -> Result<StoredMediaPeriod, ControlCommandError> {
-    let mut media = Vec::with_capacity(initialization.len() + fragment.len());
+    // Parse only initialization + leading moof header (avoid copying mdat payload).
+    let moof_len = mp4::BoxHeader::read(&mut Cursor::new(fragment.as_slice()))
+        .ok()
+        .filter(|header| {
+            header.name == mp4::BoxType::MoofBox && header.size <= fragment.len() as u64
+        })
+        .map_or(fragment.len(), |header| header.size as usize);
+    let mut media = Vec::with_capacity(initialization.len() + moof_len);
     media.extend_from_slice(initialization);
-    media.extend_from_slice(fragment);
+    media.extend_from_slice(&fragment[..moof_len]);
     let reader = mp4::Mp4Reader::read_header(
         Cursor::new(media),
-        (initialization.len() + fragment.len())
+        (initialization.len() + moof_len)
             .try_into()
             .unwrap_or(u64::MAX),
     )
@@ -5540,7 +5551,7 @@ fn stored_media_period(
     let bytes = writer.into_writer().into_inner();
     let initialization =
         bytes[range.offset as usize..(range.offset + range.size) as usize].to_vec();
-    let fragment = mp4::normalize_fragment_sample_description_indices(fragment)
+    mp4::normalize_fragment_sample_description_indices_in_place(&mut fragment)
         .map_err(|error| stored_mp4_period_error("normalize fragment", error))?;
     let content_type = fragmented_mp4_content_type(&initialization)?;
     Ok(StoredMediaPeriod {
@@ -8228,6 +8239,21 @@ fn validate_client_id(value: &str, name: &str) -> Result<(), ControlCommandError
         ));
     }
     Ok(())
+}
+
+fn valid_published_media_kind(
+    event_type: &str,
+    media_kind: Option<i32>,
+    allow_absent: bool,
+) -> bool {
+    let Some(raw) = media_kind else {
+        return allow_absent;
+    };
+    match proto::MediaKind::try_from(raw) {
+        Ok(proto::MediaKind::Video) => true,
+        Ok(proto::MediaKind::Audio) => event_type == "sound",
+        _ => false,
+    }
 }
 
 fn validate_export_job_id(value: &str) -> Result<(), ControlCommandError> {
@@ -11602,11 +11628,13 @@ fn serve_with_state_on_listener_inner(
     state
         .webrtc
         .set_control_handler(Arc::downgrade(&control_handler));
+    let http_workers = std::thread::available_parallelism().map_or(8, |n| n.get().clamp(8, 32));
     let server = Server::from_tcp_listener(listener, move |request| {
         let _control_handler = &control_handler;
         handle_request(request, &router_tx, &state)
     })
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?
+    .pool_size(http_workers);
     let guest_watchdog = session_reaper_state
         .guest_review
         .start_deadline_watchdog(shutdown.clone())?;
@@ -15874,8 +15902,9 @@ mod tests {
             .map(|fragment| {
                 stored_media_period(
                     initialization,
-                    &bytes[fragment.range.offset as usize
-                        ..(fragment.range.offset + fragment.range.size) as usize],
+                    bytes[fragment.range.offset as usize
+                        ..(fragment.range.offset + fragment.range.size) as usize]
+                        .to_vec(),
                 )
                 .unwrap()
             })
@@ -21196,6 +21225,92 @@ mod tests {
     }
 
     #[test]
+    fn audio_subscription_advertises_and_resolves_rtp_for_aac_and_g711() {
+        let source = crate::webrtc::Source {
+            camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            stream: StreamKind::Main,
+        };
+
+        // 1. AAC audio must advertise RTP (transcoded to Opus) in addition to ReliableData.
+        let aac_state = media_test_state();
+        aac_state.webrtc.live().publish_audio_with_config(
+            source,
+            crate::webrtc::audio::AudioFrame {
+                codec: crate::webrtc::audio::AudioCodec::Aac,
+                sample_rate_hz: 48_000,
+                channel_count: 1,
+                timestamp: Some(Duration::from_millis(20)),
+                duration: Some(Duration::from_micros(21_333)),
+                received_at: Instant::now(),
+                data: bytes::Bytes::from_static(&[0x00, 0x00, 0x00, 0x07]),
+            },
+            &[0x11, 0x88],
+        );
+        let aac_handler = test_control_handler(aac_state);
+        let aac_source = aac_handler
+            .initial_capabilities(SessionId::from_u64(0))
+            .unwrap()
+            .source_sessions
+            .into_iter()
+            .find(|s| s.source_id == "127.0.0.1")
+            .unwrap();
+        let aac_variant = aac_source.audio.unwrap().variants.remove(0);
+        assert_eq!(
+            aac_variant.delivery_transports,
+            vec![
+                proto::DeliveryTransport::Rtp as i32,
+                proto::DeliveryTransport::ReliableData as i32,
+            ]
+        );
+        let aac_rtp_plan = aac_handler
+            .resolve_media_subscription(&media_request(
+                proto::MediaKind::Audio,
+                proto::DeliveryTransport::Rtp,
+                proto::VideoQuality::Auto,
+                "",
+            ))
+            .unwrap();
+        assert_eq!(
+            aac_rtp_plan.delivery_transport,
+            proto::DeliveryTransport::Rtp
+        );
+        assert_eq!(aac_rtp_plan.codec.name, "aac");
+        let Some(proto::media_data_format::Format::Audio(audio_fmt)) = aac_rtp_plan.format.format
+        else {
+            panic!("expected audio format on AAC RTP plan");
+        };
+        assert_eq!(audio_fmt.decoder_config, vec![0x11, 0x88]);
+
+        // 2. G.711 audio must advertise RTP only (forwarded verbatim).
+        let g711_state = media_test_state();
+        g711_state.webrtc.live().publish_audio(
+            source,
+            crate::webrtc::audio::AudioFrame {
+                codec: crate::webrtc::audio::AudioCodec::G711Ulaw,
+                sample_rate_hz: 8_000,
+                channel_count: 1,
+                timestamp: Some(Duration::from_millis(20)),
+                duration: Some(Duration::from_millis(20)),
+                received_at: Instant::now(),
+                data: bytes::Bytes::from_static(&[0xff; 160]),
+            },
+        );
+        let g711_handler = test_control_handler(g711_state);
+        let g711_source = g711_handler
+            .initial_capabilities(SessionId::from_u64(0))
+            .unwrap()
+            .source_sessions
+            .into_iter()
+            .find(|s| s.source_id == "127.0.0.1")
+            .unwrap();
+        let g711_variant = g711_source.audio.unwrap().variants.remove(0);
+        assert_eq!(
+            g711_variant.delivery_transports,
+            vec![proto::DeliveryTransport::Rtp as i32]
+        );
+    }
+
+    #[test]
     fn published_detection_is_persisted_and_retry_is_idempotent() {
         let directory = std::env::temp_dir().join(format!(
             "keeppeek-published-event-{}",
@@ -21238,7 +21353,7 @@ mod tests {
                 .iter()
                 .map(|event_type| event_type.event_type.as_str())
                 .collect::<Vec<_>>(),
-            ["person", "vehicle"]
+            ["person", "vehicle", "animal", "package", "motion", "sound"]
         );
         for event_type in &source.event_types {
             assert_eq!(
@@ -21362,6 +21477,107 @@ mod tests {
             stored.rejected_icon_key.as_deref(),
             Some("<svg?onload=alert(1)>")
         );
+
+        drop(handler);
+        drop(handle);
+        drop(catalog);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn external_event_publication_supports_frigate_types_and_audio_sound_events() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-event-publication-types-{}",
+            rand::random::<u64>()
+        ));
+        let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        let events = EventStore::new(handle.clone(), &directory.join("thumbnails"), 0).unwrap();
+        let mut state = media_test_state();
+        state.events = Some(events);
+        state.catalog = Some(handle.clone());
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(SessionId::from_u64(7), local_test_session());
+        state.webrtc.live().publish(
+            crate::webrtc::Source {
+                camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                stream: StreamKind::Sub,
+            },
+            crate::storage::VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            bytes::Bytes::from_static(&[0, 0, 0, 1]),
+        );
+        let handler = test_control_handler(state);
+        let session = camera_source_session_id("127.0.0.1", 0);
+        let publish =
+            |request_id: u64, event_id: &str, event_type: &str, kind: proto::MediaKind| {
+                let request = proto::Request {
+                    request_id,
+                    command: Some(control_request::Command::PublishEvent(
+                        proto::PublishEvent {
+                            event: Some(proto::Event {
+                                event_id: event_id.to_owned(),
+                                revision: 1,
+                                source_id: "127.0.0.1".to_owned(),
+                                media_kind: Some(kind as i32),
+                                origin: proto::EventOrigin::Keeppeek as i32,
+                                event_type: event_type.to_owned(),
+                                start_time: Some(millis_timestamp(20_000 + request_id as i64)),
+                                confidence: Some(0.85),
+                                source_session_id: Some(session.clone()),
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                };
+                handler.handle_for_session(SessionId::from_u64(7), request)
+            };
+
+        for (index, (event_type, kind, expected_icon)) in [
+            ("animal", proto::MediaKind::Video, "animal"),
+            ("package", proto::MediaKind::Video, "package"),
+            ("motion", proto::MediaKind::Video, "motion"),
+            ("sound", proto::MediaKind::Audio, "sound"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let event_id = format!("detector-ext-{event_type}");
+            let outcome = publish(101 + (index as u64) * 2, &event_id, event_type, kind);
+            assert!(matches!(
+                outcome.response.result,
+                Some(control_response::Result::Ok(_))
+            ));
+            let stored = handle.event_by_id(&event_id).unwrap().unwrap();
+            assert_eq!(stored.kind, event_type);
+            assert_eq!(stored.icon_key, expected_icon);
+        }
+
+        for (request_id, event_id, event_type, kind) in [
+            (
+                121,
+                "detector-bad-audio-person",
+                "person",
+                proto::MediaKind::Audio,
+            ),
+            (
+                123,
+                "detector-bad-type",
+                "unsupported_custom",
+                proto::MediaKind::Video,
+            ),
+        ] {
+            let outcome = publish(request_id, event_id, event_type, kind);
+            assert!(matches!(
+                outcome.response.result,
+                Some(control_response::Result::Error(_))
+            ));
+        }
 
         drop(handler);
         drop(handle);
@@ -22010,7 +22226,7 @@ mod tests {
         unknown_source.event.as_mut().unwrap().source_id = "unknown-camera".to_owned();
         let mut unsupported_type = start.clone();
         unsupported_type.publication_id = "reject-type".to_owned();
-        unsupported_type.event.as_mut().unwrap().event_type = "motion".to_owned();
+        unsupported_type.event.as_mut().unwrap().event_type = "unsupported_custom".to_owned();
         let mut wrong_channel = start.clone();
         wrong_channel.publication_id = "reject-channel".to_owned();
         wrong_channel.attachment_channel = proto::DataChannelKind::UnreliableData as i32;

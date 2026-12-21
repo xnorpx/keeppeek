@@ -289,12 +289,12 @@ impl Server {
 
         // building the SSL capabilities
         type SslContext = crate::ssl::SslContextImpl;
-        let ssl: Option<SslContext> = {
+        let ssl: Option<Arc<SslContext>> = {
             match ssl_config {
-                Some(config) => Some(SslContext::from_pem(
+                Some(config) => Some(Arc::new(SslContext::from_pem(
                     config.certificate,
                     Zeroizing::new(config.private_key),
-                )?),
+                )?)),
                 None => None,
             }
         };
@@ -313,7 +313,7 @@ impl Server {
 
             log::debug!("Running accept thread");
             while !inside_close_trigger.load(Relaxed) {
-                let new_client = match server.accept() {
+                let accepted = match server.accept() {
                     Ok((sock, _)) => {
                         if !connection_capacity_available(inside_connections.load(Acquire))
                             || (single_request && inside_connections.load(Acquire) >= 16)
@@ -333,56 +333,51 @@ impl Server {
                             .and_then(|()| sock.try_clone())
                         {
                             Err(error) => Err(error),
-                            Ok(response_connection) => {
-                                use util::RefinedTcpStream;
-                                let (mut read_closable, write_closable) = match ssl {
-                                    None => RefinedTcpStream::new(sock),
-                                    Some(ref ssl) => {
-                                        // trying to apply SSL over the connection
-                                        // if an error occurs, we just close the socket and resume listening
-                                        let sock = match ssl.accept(sock) {
-                                            Ok(s) => s,
-                                            Err(_) => continue,
-                                        };
-
-                                        RefinedTcpStream::new(sock)
-                                    }
-                                };
-
-                                if single_request {
-                                    read_closable.set_read_deadline(
-                                        std::time::Instant::now() + Duration::from_secs(15),
-                                    );
-                                }
-                                Ok(ClientConnection::new(write_closable, read_closable)
-                                    .with_response_connection(response_connection, timeout)
-                                    .single_request(single_request))
-                            }
+                            Ok(response_connection) => Ok((sock, response_connection, timeout)),
                         }
                     }
                     Err(e) => Err(e),
                 };
 
-                match new_client {
-                    Ok(client) => {
+                match accepted {
+                    Ok((sock, response_connection, timeout)) => {
                         let messages = inside_messages.clone();
                         let connection_guard =
                             ConnectionCountGuard::new(inside_connections.clone());
-                        let mut client = Some(client);
+                        let ssl_ctx = ssl.clone();
+                        let mut pending = Some((sock, response_connection, ssl_ctx));
                         tasks_pool.spawn(Box::new(move || {
+                            use util::RefinedTcpStream;
                             let _connection_guard = &connection_guard;
-                            if let Some(client) = client.take() {
-                                // Synchronization is needed for HTTPS requests to avoid a deadlock
-                                if client.secure() || single_request {
-                                    let (sender, receiver) = mpsc::channel();
-                                    for rq in client {
-                                        messages.push(rq.with_notify_sender(sender.clone()).into());
-                                        receiver.recv().unwrap();
-                                    }
-                                } else {
-                                    for rq in client {
-                                        messages.push(rq.into());
-                                    }
+                            let Some((sock, response_connection, ssl_ctx)) = pending.take() else {
+                                return;
+                            };
+                            // Run TLS handshakes off the accept loop so slow clients cannot stall accepts.
+                            let (mut read_closable, write_closable) = match ssl_ctx {
+                                None => RefinedTcpStream::new(sock),
+                                Some(ssl_ctx) => match ssl_ctx.accept(sock) {
+                                    Ok(stream) => RefinedTcpStream::new(stream),
+                                    Err(_) => return,
+                                },
+                            };
+                            if single_request {
+                                read_closable.set_read_deadline(
+                                    std::time::Instant::now() + Duration::from_secs(15),
+                                );
+                            }
+                            let client = ClientConnection::new(write_closable, read_closable)
+                                .with_response_connection(response_connection, timeout)
+                                .single_request(single_request);
+                            // Synchronization is needed for HTTPS requests to avoid a deadlock
+                            if client.secure() || single_request {
+                                let (sender, receiver) = mpsc::channel();
+                                for rq in client {
+                                    messages.push(rq.with_notify_sender(sender.clone()).into());
+                                    receiver.recv().unwrap();
+                                }
+                            } else {
+                                for rq in client {
+                                    messages.push(rq.into());
                                 }
                             }
                         }));

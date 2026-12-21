@@ -135,7 +135,7 @@ struct ExportSample {
     track_id: u32,
     track_type: mp4::TrackType,
     timescale: u32,
-    sample_description: mp4::MediaConfig,
+    description_index: u32,
     sample: mp4::Mp4Sample,
 }
 
@@ -642,6 +642,9 @@ fn selected_export_track_indexes<'a>(
                 selected[index] = true;
             }
         }
+        if selected.iter().all(|&present| present) {
+            break;
+        }
     }
     Ok(selected
         .into_iter()
@@ -734,6 +737,10 @@ fn write_export_recording<R: Read + Seek, W: Write + Seek>(
     callbacks: &ExportContext<'_>,
 ) -> anyhow::Result<()> {
     let mut samples = Vec::new();
+    let mut track_desc_maps: Vec<Vec<Option<u32>>> = tracks
+        .iter()
+        .map(|track| vec![None; track.sample_descriptions.len()])
+        .collect();
     for (index, track) in tracks.iter().enumerate() {
         if export_intervals(recording, track).is_empty() {
             continue;
@@ -768,9 +775,18 @@ fn write_export_recording<R: Read + Seek, W: Write + Seek>(
         {
             continue;
         }
-        append_export_sample(writer, sample, progress, callbacks, |remaining| {
-            limited_export::read_payload(reader, track_id, sample_id, remaining)
-        })?;
+        let track_index = usize::try_from(sample.track_id - 1).context("track index underflow")?;
+        let source_descriptions = &tracks[track_index].sample_descriptions;
+        let desc_map = &mut track_desc_maps[track_index];
+        append_export_sample(
+            writer,
+            sample,
+            source_descriptions,
+            desc_map,
+            progress,
+            callbacks,
+            |remaining| limited_export::read_payload(reader, track_id, sample_id, remaining),
+        )?;
     }
     Ok(())
 }
@@ -815,8 +831,7 @@ fn read_export_sample<R: Read + Seek>(
         .tracks()
         .get(&track.source_id)
         .context("export source track disappeared")?;
-    let description = source_track.sample_description_index(sample_id)?;
-    let sample_description = source_track.media_config_for_description(description)?;
+    let description_index = source_track.sample_description_index(sample_id)?;
     let source_bounds = ExportMediaBounds::source_sample(
         recording.recording_started_at_ms,
         source_track.timescale(),
@@ -829,7 +844,7 @@ fn read_export_sample<R: Read + Seek>(
         track_id,
         track_type: track.config.track_type,
         timescale: track.config.timescale,
-        sample_description,
+        description_index,
         sample,
     }))
 }
@@ -998,6 +1013,8 @@ fn normalized_sample_start(
 fn append_export_sample<W: Write + Seek>(
     writer: &mut mp4::FragmentedMp4Writer<W>,
     mut sample: ExportSample,
+    source_descriptions: &[mp4::MediaConfig],
+    desc_map: &mut [Option<u32>],
     progress: &mut ExportProgress,
     callbacks: &ExportContext<'_>,
     read_payload: impl FnOnce(Option<u64>) -> anyhow::Result<bytes::Bytes>,
@@ -1018,8 +1035,21 @@ fn append_export_sample<W: Write + Seek>(
     if callbacks.selection.audio_offset_ms == 0 {
         progress.source_bounds.include(sample.source_bounds);
     }
-    let description_index =
-        writer.add_sample_description(sample.track_id, sample.sample_description)?;
+    let slot = usize::try_from(sample.description_index.saturating_sub(1)).unwrap_or(usize::MAX);
+    let description_index = match desc_map.get(slot).copied().flatten() {
+        Some(mapped) => mapped,
+        None => {
+            let desc = source_descriptions.get(slot).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "export sample description index {} out of range",
+                    sample.description_index
+                )
+            })?;
+            let mapped = writer.add_sample_description(sample.track_id, desc.clone())?;
+            desc_map[slot] = Some(mapped);
+            mapped
+        }
+    };
     let remaining = if let Some(maximum) = callbacks.selection.maximum_bytes {
         let committed =
             writer.projected_end_before_payload(sample.track_id, sample.sample.rendering_offset)?;
@@ -1129,7 +1159,7 @@ fn remux_recording(source: &Path, destination: &Path) -> anyhow::Result<()> {
         ],
         timescale: 1_000,
     };
-    let output = BufWriter::new(File::create(destination)?);
+    let output = BufWriter::with_capacity(64 * 1024, File::create(destination)?);
     let track_configs = tracks
         .iter()
         .map(|track| mp4::FragmentedTrackConfig {
@@ -1144,18 +1174,29 @@ fn remux_recording(source: &Path, destination: &Path) -> anyhow::Result<()> {
         &config,
         &track_configs,
     )?;
-    let samples = collect_compatibility_samples(&mut reader, &tracks)?;
+    // Sort compact sample headers first, then stream payloads one-by-one so remux memory stays O(1 GOP).
+    let schedule = collect_compatibility_schedule(&reader, &tracks)?;
     let mut pending_video = false;
-    for sample in samples {
-        if sample.track_type == mp4::TrackType::Video && sample.sample.is_sync {
+    for entry in schedule {
+        if entry.track_type == mp4::TrackType::Video && entry.is_sync {
             if pending_video {
                 writer.flush_fragment()?;
             }
             pending_video = true;
         }
-        let description_index =
-            writer.add_sample_description(sample.track_id, sample.sample_description)?;
-        writer.write_sample_with_description(sample.track_id, description_index, sample.sample)?;
+        let sample = reader
+            .read_sample(entry.source_track_id, entry.sample_id)?
+            .with_context(|| {
+                format!(
+                    "track {} sample {} is missing",
+                    entry.source_track_id, entry.sample_id
+                )
+            })?;
+        writer.write_sample_with_description(
+            entry.output_track_id,
+            entry.description_index,
+            sample,
+        )?;
     }
     writer.write_end()?;
     let mut output = writer.into_writer();
@@ -1163,45 +1204,59 @@ fn remux_recording(source: &Path, destination: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn collect_compatibility_samples<R: Read + Seek>(
-    reader: &mut mp4::Mp4Reader<R>,
+struct CompatibilitySampleRef {
+    absolute_ms: i64,
+    track_type: mp4::TrackType,
+    source_track_id: u32,
+    output_track_id: u32,
+    sample_id: u32,
+    description_index: u32,
+    is_sync: bool,
+}
+
+fn collect_compatibility_schedule<R: Read + Seek>(
+    reader: &mp4::Mp4Reader<R>,
     tracks: &[PlaybackTrack],
-) -> anyhow::Result<Vec<ExportSample>> {
-    let mut samples = Vec::new();
+) -> anyhow::Result<Vec<CompatibilitySampleRef>> {
+    let total_samples: usize = tracks
+        .iter()
+        .map(|track| reader.sample_count(track.source_id).unwrap_or(0) as usize)
+        .sum();
+    let mut schedule = Vec::with_capacity(total_samples);
     for (output_index, track) in tracks.iter().enumerate() {
-        let sample_count = reader.sample_count(track.source_id)?;
+        let source_track = reader
+            .tracks()
+            .get(&track.source_id)
+            .context("compatibility source track disappeared")?;
+        let output_track_id = u32::try_from(output_index + 1).unwrap_or(u32::MAX);
+        let sample_count = source_track.sample_count();
         for sample_id in 1..=sample_count {
-            let sample = reader
-                .read_sample(track.source_id, sample_id)?
-                .with_context(|| {
-                    format!("track {} sample {sample_id} is missing", track.source_id)
-                })?;
-            let description_index =
-                reader.tracks()[&track.source_id].sample_description_index(sample_id)?;
-            let sample_description = reader.tracks()[&track.source_id]
-                .media_config_for_description(description_index)?;
-            samples.push(ExportSample {
-                source_bounds: None,
+            let header = source_track.sample_header(sample_id)?.with_context(|| {
+                format!("track {} sample {sample_id} is missing", track.source_id)
+            })?;
+            let description_index = source_track.sample_description_index(sample_id)?;
+            schedule.push(CompatibilitySampleRef {
                 absolute_ms: i64::try_from(
-                    sample.start_time.saturating_mul(1_000) / u64::from(track.config.timescale),
+                    header.start_time.saturating_mul(1_000) / u64::from(track.config.timescale),
                 )
                 .unwrap_or(i64::MAX),
-                track_id: u32::try_from(output_index + 1).unwrap_or(u32::MAX),
                 track_type: track.config.track_type,
-                timescale: track.config.timescale,
-                sample_description,
-                sample,
+                source_track_id: track.source_id,
+                output_track_id,
+                sample_id,
+                description_index,
+                is_sync: header.is_sync,
             });
         }
     }
-    samples.sort_unstable_by(|left, right| {
+    schedule.sort_unstable_by(|left, right| {
         left.absolute_ms.cmp(&right.absolute_ms).then_with(|| {
             let left_rank = u8::from(left.track_type != mp4::TrackType::Video);
             let right_rank = u8::from(right.track_type != mp4::TrackType::Video);
             left_rank.cmp(&right_rank)
         })
     });
-    Ok(samples)
+    Ok(schedule)
 }
 
 fn playback_track_config(track: &mp4::Mp4Track) -> anyhow::Result<Option<mp4::TrackConfig>> {
