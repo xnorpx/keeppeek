@@ -69,11 +69,11 @@ fn setup_runtime(
         revision: 1,
         enabled: true,
         image_previews_enabled: false,
-        service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(TEST_NVR_ID.to_owned()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
         relay_token: None,
+        relay_token_expires_at: None,
     };
     let transport = Arc::new(CountingAcceptTransport {
         sent: AtomicUsize::new(0),

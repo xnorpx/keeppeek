@@ -1,10 +1,15 @@
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use rouille::Request;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
@@ -13,14 +18,19 @@ use crate::{
         self, cloud_notification_command, cloud_notification_result, event_search_command,
         ok as control_ok, request as control_request, response as control_response,
     },
-    config::cloud_notifications::Settings,
+    config::cloud_notifications::{
+        KEEPPEEK_PUSH_RELAY_AUDIENCE, KEEPPEEK_PUSH_RELAY_ORIGIN, KEEPPEEK_PUSH_RELAY_SCOPE,
+        KEEPPEEK_PUSH_RELAY_SECRET_KEY, KEEPPEEK_PUSH_RELAY_SECRET_REF,
+        RELAY_TOKEN_ROTATE_LEAD_SECS, RelayBearerToken, Settings,
+    },
     notifications::{
         cloud::{CloudSignalRuntime, SignalTransport},
+        cloud_limits::{CloudFailureCode, CloudState},
         cloud_protocol::CANONICAL_BODY_BYTES,
         cloud_state::SignalDeliveryOutcome,
     },
     server::{
-        ApiPrincipal, ServerState,
+        ApiPrincipal, ServerState, handle_request,
         tests::{local_test_session, test_control_handler, test_session_record},
     },
     storage::metadata::{EventAttachment, EventSource, TimelineEvent},
@@ -39,6 +49,39 @@ impl SignalTransport for AlwaysAcceptTransport {
         _service_origin: &str,
         _body: &[u8; CANONICAL_BODY_BYTES],
     ) -> SignalDeliveryOutcome {
+        SignalDeliveryOutcome::Accepted
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        _service_origin: &str,
+        _bearer_token: &RelayBearerToken,
+        _body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        SignalDeliveryOutcome::Accepted
+    }
+}
+
+struct CountingBearerTransport {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl SignalTransport for CountingBearerTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        _body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        panic!("expected bearer JSON transport");
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        _service_origin: &str,
+        _bearer_token: &RelayBearerToken,
+        _body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         SignalDeliveryOutcome::Accepted
     }
 }
@@ -67,11 +110,11 @@ fn setup_server(
             revision: 0,
             enabled: false,
             image_previews_enabled: false,
-            service_origin: Some("https://service.keeppeek.example".to_owned()),
             nvr_id: Some(NVR_A.to_owned()),
             signing_key_version: Some(1),
             signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
             relay_token: None,
+            relay_token_expires_at: None,
         }
     } else {
         Settings::default()
@@ -643,5 +686,513 @@ fn paired_mobile_preview_resolution_enforces_authoritative_nvr_setting_binding_a
     drop(state);
     runtime.shutdown();
     catalog.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn make_relay_jwt(nvr_id: &str, iss: &str, aud: &str, scope: &str, exp: i64) -> String {
+    let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({ "alg": "ES256" })).unwrap());
+    let payload = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "iss": iss,
+            "aud": aud,
+            "scope": scope,
+            "nvr_id": nvr_id,
+            "exp": exp
+        }))
+        .unwrap(),
+    );
+    format!("{header}.{payload}.c2ln")
+}
+
+fn read_json_response(response: rouille::Response) -> (u16, Value, Option<String>) {
+    let status = response.status_code;
+    let cache = response
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("Cache-Control"))
+        .map(|(_, v)| v.to_string());
+    let mut body = Vec::new();
+    let (mut reader, _) = response.data.into_reader_and_size();
+    reader.read_to_end(&mut body).unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, json, cache)
+}
+
+fn http_json(
+    state: &ServerState,
+    router_tx: &crate::server::FacadeSender<crate::server::RouterMessage>,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (u16, Value, Option<String>) {
+    let mut headers = Vec::new();
+    if let Some(key) = bearer {
+        headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
+    }
+    let bytes = body.map_or_else(Vec::new, |value| {
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+        serde_json::to_vec(&value).unwrap()
+    });
+    let req = Request::fake_http(method, path, headers, bytes);
+    read_json_response(handle_request(&req, router_tx, state))
+}
+
+fn now_unix_secs() -> i64 {
+    super::unix_time_ms().max(0) / 1_000
+}
+
+#[test]
+fn http_routes_allow_user_role_reject_unauthenticated_and_wrong_methods() {
+    let (dir, state, runtime, _cloud, catalog) = setup_server("http-auth", false);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+    let user_cred = state
+        .access_manager
+        .create_credential("Standard user", None, AccessRole::User, None, 1_000)
+        .unwrap();
+    let user_key = user_cred.access_key.canonical();
+
+    let remote = SocketAddr::from(([203, 0, 113, 7], 42_000));
+    for (method, path) in [
+        ("GET", "/cloud-notifications/status"),
+        ("PUT", "/cloud-notifications/pairing"),
+        ("DELETE", "/cloud-notifications/pairing"),
+        ("POST", "/cloud-notifications/test"),
+    ] {
+        let unauth_req = Request::fake_https_from(remote, method, path, Vec::new(), Vec::new());
+        assert_eq!(
+            handle_request(&unauth_req, &router_tx, &state).status_code,
+            401,
+            "{method} {path} must reject unauthenticated remote request"
+        );
+    }
+
+    let auth_header = ("Authorization".to_owned(), format!("Bearer {user_key}"));
+    let status_req = Request::fake_https_from(
+        remote,
+        "GET",
+        "/cloud-notifications/status",
+        vec![auth_header.clone()],
+        Vec::new(),
+    );
+    let (status_code, initial, _) =
+        read_json_response(handle_request(&status_req, &router_tx, &state));
+    assert_eq!(status_code, 200, "GET status must allow User role");
+    let nvr_id = initial["nvr_id"].as_str().unwrap().to_owned();
+
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let valid_jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+    let put_body = serde_json::to_vec(&json!({
+        "expected_revision": 0,
+        "nvr_id": nvr_id,
+        "relay_token": valid_jwt,
+        "relay_token_expires_at": future_exp,
+        "enabled": true
+    }))
+    .unwrap();
+    let put_req = Request::fake_https_from(
+        remote,
+        "PUT",
+        "/cloud-notifications/pairing",
+        vec![
+            auth_header.clone(),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ],
+        put_body,
+    );
+    assert_eq!(
+        handle_request(&put_req, &router_tx, &state).status_code,
+        200,
+        "PUT pairing must allow User role"
+    );
+
+    let test_req = Request::fake_https_from(
+        remote,
+        "POST",
+        "/cloud-notifications/test",
+        vec![auth_header.clone()],
+        Vec::new(),
+    );
+    assert_eq!(
+        handle_request(&test_req, &router_tx, &state).status_code,
+        200,
+        "POST test must allow User role"
+    );
+
+    let delete_req = Request::fake_https_from(
+        remote,
+        "DELETE",
+        "/cloud-notifications/pairing",
+        vec![auth_header],
+        Vec::new(),
+    );
+    assert_eq!(
+        handle_request(&delete_req, &router_tx, &state).status_code,
+        204,
+        "DELETE pairing must allow User role"
+    );
+
+    for (method, path, allow) in [
+        ("POST", "/cloud-notifications/status", "GET, OPTIONS"),
+        (
+            "POST",
+            "/cloud-notifications/pairing",
+            "PUT, DELETE, OPTIONS",
+        ),
+        ("GET", "/cloud-notifications/test", "POST, OPTIONS"),
+    ] {
+        let req = Request::fake_http(method, path, Vec::new(), Vec::new());
+        let resp = handle_request(&req, &router_tx, &state);
+        assert_eq!(resp.status_code, 405);
+        assert!(
+            resp.headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("Allow") && v == allow)
+        );
+    }
+
+    runtime.shutdown();
+    catalog.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn admin_http_pairing_validation_rejects_bad_inputs() {
+    let (dir, state, runtime, _cloud, catalog) = setup_server("http-validate", false);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+    let (_, initial, cache) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    assert_eq!(cache.as_deref(), Some("no-store"));
+    let nvr_id = initial["nvr_id"].as_str().unwrap().to_owned();
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let valid_jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+
+    // Wrong Content-Type -> 415.
+    let bad_ct = Request::fake_http(
+        "PUT",
+        "/cloud-notifications/pairing",
+        vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+        b"{}".to_vec(),
+    );
+    assert_eq!(handle_request(&bad_ct, &router_tx, &state).status_code, 415);
+
+    // Oversized body > 4096 B -> 413.
+    let oversized = Request::fake_http(
+        "PUT",
+        "/cloud-notifications/pairing",
+        vec![("Content-Type".to_owned(), "application/json".to_owned())],
+        vec![b' '; 4_097],
+    );
+    assert_eq!(
+        handle_request(&oversized, &router_tx, &state).status_code,
+        413
+    );
+
+    // Reject unknown service_origin field, stale revision, and invalid JWT claims.
+    let bad_cases = [
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": valid_jwt, "relay_token_expires_at": future_exp,
+                "enabled": true, "service_origin": "https://evil.example"
+            }),
+        ),
+        (
+            409,
+            json!({
+                "expected_revision": 9, "nvr_id": nvr_id,
+                "relay_token": valid_jwt, "relay_token_expires_at": future_exp,
+                "enabled": true
+            }),
+        ),
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": make_relay_jwt(&nvr_id, "https://evil.example", KEEPPEEK_PUSH_RELAY_AUDIENCE, KEEPPEEK_PUSH_RELAY_SCOPE, future_exp),
+                "relay_token_expires_at": future_exp, "enabled": true
+            }),
+        ),
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": make_relay_jwt(&nvr_id, KEEPPEEK_PUSH_RELAY_ORIGIN, "wrong-aud", KEEPPEEK_PUSH_RELAY_SCOPE, future_exp),
+                "relay_token_expires_at": future_exp, "enabled": true
+            }),
+        ),
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": make_relay_jwt(&nvr_id, KEEPPEEK_PUSH_RELAY_ORIGIN, KEEPPEEK_PUSH_RELAY_AUDIENCE, "wrong_scope", future_exp),
+                "relay_token_expires_at": future_exp, "enabled": true
+            }),
+        ),
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": make_relay_jwt(NVR_B, KEEPPEEK_PUSH_RELAY_ORIGIN, KEEPPEEK_PUSH_RELAY_AUDIENCE, KEEPPEEK_PUSH_RELAY_SCOPE, future_exp),
+                "relay_token_expires_at": future_exp, "enabled": true
+            }),
+        ),
+        (
+            400,
+            json!({
+                "expected_revision": 0, "nvr_id": nvr_id,
+                "relay_token": make_relay_jwt(&nvr_id, KEEPPEEK_PUSH_RELAY_ORIGIN, KEEPPEEK_PUSH_RELAY_AUDIENCE, KEEPPEEK_PUSH_RELAY_SCOPE, now_unix_secs() - 10),
+                "relay_token_expires_at": future_exp, "enabled": true
+            }),
+        ),
+    ];
+    for (expected_status, payload) in bad_cases {
+        let (status, _, _) = http_json(
+            &state,
+            &router_tx,
+            "PUT",
+            "/cloud-notifications/pairing",
+            None,
+            Some(payload),
+        );
+        assert_eq!(status, expected_status);
+    }
+
+    runtime.shutdown();
+    catalog.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn admin_http_pairing_lifecycle_stores_secret_tests_and_deletes() {
+    let (dir, state, runtime, _cloud, catalog) = setup_server("http-lifecycle", false);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+
+    // First GET lazily creates stable nvr_id; second GET preserves it.
+    let (s1, first, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    let (s2, second, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    assert_eq!((s1, s2), (200, 200));
+    let nvr_id = first["nvr_id"].as_str().unwrap().to_owned();
+    assert_eq!(second["nvr_id"].as_str(), Some(nvr_id.as_str()));
+    assert_eq!(first["paired"].as_bool(), Some(false));
+
+    // Pair with token expiring inside 7 days -> relay_token_expiring_soon == true.
+    let soon_exp = now_unix_secs() + RELAY_TOKEN_ROTATE_LEAD_SECS - 3_600;
+    let jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        soon_exp,
+    );
+    let (put_status, paired, cache) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 0,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": soon_exp + 86_400,
+            "enabled": true
+        })),
+    );
+    assert_eq!(put_status, 200);
+    assert_eq!(cache.as_deref(), Some("no-store"));
+    assert_eq!(paired["paired"].as_bool(), Some(true));
+    assert_eq!(paired["relay_token_expires_at"].as_i64(), Some(soon_exp));
+    assert_eq!(paired["relay_token_expiring_soon"].as_bool(), Some(true));
+    assert!(!paired.to_string().contains(&jwt));
+
+    // Verify config.toml stores only secret reference and secrets.toml has 0600 permissions.
+    let config_text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(config_text.contains(KEEPPEEK_PUSH_RELAY_SECRET_REF));
+    assert!(!config_text.contains(&jwt));
+    let secrets_path = dir.join("secrets.toml");
+    let secrets_text = std::fs::read_to_string(&secrets_path).unwrap();
+    assert!(secrets_text.contains(KEEPPEEK_PUSH_RELAY_SECRET_KEY));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&secrets_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // POST /test returns cloud_event_id and enforces 3/hr cap.
+    for attempt in 0..4 {
+        let (ts, body, _) = http_json(
+            &state,
+            &router_tx,
+            "POST",
+            "/cloud-notifications/test",
+            None,
+            None,
+        );
+        assert_eq!(ts, 200);
+        if attempt < 3 {
+            assert_eq!(body["accepted"].as_bool(), Some(true));
+            assert!(body["cloud_event_id"].as_str().is_some());
+        } else {
+            assert_eq!(body["accepted"].as_bool(), Some(false));
+            assert_eq!(body["failure"].as_str(), Some("cloud_local_limit"));
+        }
+    }
+
+    // DELETE clears pairing, removes secret, and preserves stable nvr_id.
+    let (del_status, _, del_cache) = http_json(
+        &state,
+        &router_tx,
+        "DELETE",
+        "/cloud-notifications/pairing",
+        None,
+        None,
+    );
+    assert_eq!(del_status, 204);
+    assert_eq!(del_cache.as_deref(), Some("no-store"));
+    let secrets_after = std::fs::read_to_string(&secrets_path).unwrap();
+    assert!(!secrets_after.contains(KEEPPEEK_PUSH_RELAY_SECRET_KEY));
+    let (_, after, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    assert_eq!(after["paired"].as_bool(), Some(false));
+    assert_eq!(after["nvr_id"].as_str(), Some(nvr_id.as_str()));
+
+    runtime.shutdown();
+    catalog.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tamper_proof_jwt_expiry_blocks_outbound_calls_and_rotation_recovers() {
+    let dir = std::env::temp_dir().join(format!("keeppeek-cloud-exp-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let now_secs = 2_000_000_000_i64;
+    let now_ms = now_secs * 1_000;
+    let expired_jwt = make_relay_jwt(
+        NVR_A,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        now_secs - 60,
+    );
+    std::fs::write(
+        dir.join("secrets.toml"),
+        format!("{KEEPPEEK_PUSH_RELAY_SECRET_KEY} = \"{expired_jwt}\"\n"),
+    )
+    .unwrap();
+    // Tamper config metadata far into the future. Runtime must still enforce JWT exp.
+    let tampered = Settings {
+        revision: 1,
+        enabled: true,
+        image_previews_enabled: false,
+        nvr_id: Some(NVR_A.to_owned()),
+        signing_key_version: None,
+        signing_key: None,
+        relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+        relay_token_expires_at: Some(now_secs + 365 * 86_400),
+    };
+    let transport = Arc::new(CountingBearerTransport {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let cloud = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &dir.join("cloud-notifications.db"),
+        tampered,
+        transport.clone(),
+        now_ms,
+    )
+    .unwrap();
+
+    let status = cloud.status(now_ms);
+    assert_eq!(status.state, CloudState::Unavailable);
+    assert_eq!(status.last_failure, CloudFailureCode::Expired);
+    cloud
+        .enqueue_logical_event("exp-1", "rule-1", "evt-1", "cam-1", 1, now_ms)
+        .unwrap();
+    assert!(!cloud.step_once(now_ms, 0.5).unwrap());
+    let test_res = cloud.send_test_signal(now_ms).unwrap();
+    assert!(!test_res.accepted);
+    assert_eq!(test_res.failure, CloudFailureCode::Expired);
+    assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Rotating to a fresh JWT clears expiry and allows outbound delivery.
+    let fresh_exp = now_secs + 30 * 86_400;
+    let fresh_jwt = make_relay_jwt(
+        NVR_A,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        fresh_exp,
+    );
+    std::fs::write(
+        dir.join("secrets.toml"),
+        format!("{KEEPPEEK_PUSH_RELAY_SECRET_KEY} = \"{fresh_jwt}\"\n"),
+    )
+    .unwrap();
+    cloud
+        .apply_settings(
+            Settings {
+                revision: 2,
+                enabled: true,
+                image_previews_enabled: false,
+                nvr_id: Some(NVR_A.to_owned()),
+                signing_key_version: None,
+                signing_key: None,
+                relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+                relay_token_expires_at: Some(fresh_exp),
+            },
+            now_ms + 1_000,
+        )
+        .unwrap();
+    assert_eq!(cloud.status(now_ms + 1_000).state, CloudState::Ready);
+    assert!(cloud.send_test_signal(now_ms + 1_000).unwrap().accepted);
+    assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    drop(cloud);
     std::fs::remove_dir_all(dir).unwrap();
 }

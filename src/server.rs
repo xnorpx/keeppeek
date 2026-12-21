@@ -12030,9 +12030,28 @@ fn handle_request(
         return mcp_secret_handoff::handle_unsupported_method(state);
     }
     if request.method() == "OPTIONS"
-        && matches!(request_path.as_str(), "/config/apply" | "/config/export")
+        && matches!(
+            request_path.as_str(),
+            "/config/apply"
+                | "/config/export"
+                | "/cloud-notifications/status"
+                | "/cloud-notifications/pairing"
+                | "/cloud-notifications/test"
+        )
     {
-        return config_api_preflight(request, state);
+        return cloud_or_config_preflight(request, state, &request_path);
+    }
+    if let Some(allowed) = match request_path.as_str() {
+        "/cloud-notifications/status" if request.method() != "GET" => Some("GET, OPTIONS"),
+        "/cloud-notifications/pairing" if !matches!(request.method(), "PUT" | "DELETE") => {
+            Some("PUT, DELETE, OPTIONS")
+        }
+        "/cloud-notifications/test" if request.method() != "POST" => Some("POST, OPTIONS"),
+        _ => None,
+    } {
+        return api_status(405, "method not allowed")
+            .with_additional_header("Allow", allowed)
+            .with_additional_header("Cache-Control", "no-store");
     }
     router!(request,
         (POST) (/create) => {
@@ -12077,6 +12096,26 @@ fn handle_request(
         },
         (POST) (/mcp/secret-entry) => {
             mcp_secret_handoff::handle_post(request, state)
+        },
+        (GET) (/cloud-notifications/status) => {
+            authenticated_api_request(request, state, true, AccessRole::User, |_| {
+                cloud_notifications::http_get_status(state)
+            })
+        },
+        (PUT) (/cloud-notifications/pairing) => {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
+                cloud_notifications::http_put_pairing(request, state, &identity)
+            })
+        },
+        (DELETE) (/cloud-notifications/pairing) => {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
+                cloud_notifications::http_delete_pairing(state, &identity)
+            })
+        },
+        (POST) (/cloud-notifications/test) => {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
+                cloud_notifications::http_post_test(state, &identity)
+            })
         },
         _ => serve_ui(request)
     )
@@ -12158,11 +12197,17 @@ fn config_apply(
     })
 }
 
-fn config_api_preflight(request: &Request, state: &ServerState) -> Response {
+fn cloud_or_config_preflight(request: &Request, state: &ServerState, path: &str) -> Response {
+    let methods = match path {
+        "/cloud-notifications/status" => "GET, OPTIONS",
+        "/cloud-notifications/pairing" => "PUT, DELETE, OPTIONS",
+        "/cloud-notifications/test" => "POST, OPTIONS",
+        _ => "GET, POST, OPTIONS",
+    };
     preflight_with_methods(
         request,
         state,
-        "GET, POST, OPTIONS",
+        methods,
         "Authorization, Content-Type, Content-Encoding, Prefer",
     )
 }
