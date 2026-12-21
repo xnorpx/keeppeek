@@ -63,7 +63,13 @@ impl RecordingStreamIdentity {
     }
 
     pub fn with_recording_stream(mut self, stream_id: &str) -> Self {
-        if self.0.stream_id == stream_id {
+        if self.0.stream_id == stream_id
+            && self
+                .0
+                .storage_key
+                .rsplit_once('/')
+                .is_some_and(|(_, suffix)| suffix == stream_id)
+        {
             return self;
         }
         let storage_label = self

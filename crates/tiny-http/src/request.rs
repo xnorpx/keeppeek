@@ -23,6 +23,12 @@ enum RequestWriter {
 }
 
 impl RequestWriter {
+    fn poison(&self) {
+        if let Self::Sequential(writer) = self {
+            writer.poison();
+        }
+    }
+
     fn into_boxed(self) -> Box<dyn Write + Send + 'static> {
         match self {
             Self::Sequential(writer) => Box::new(writer),
@@ -212,7 +218,10 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal constructor forwards parsed HTTP request fields directly"
+)]
 pub fn new_connection_request<R>(
     secure: bool,
     method: Method,
@@ -240,7 +249,10 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper shares request construction across connection and raw inputs"
+)]
 fn new_request_inner<R>(
     secure: bool,
     method: Method,
@@ -314,8 +326,8 @@ fn build_body_reader<R: Read + Send + 'static>(
 ) -> Result<Box<dyn Read + Send + 'static>, RequestCreationError> {
     let connection_upgrade = headers
         .iter()
-        .find(|h| h.field.equiv("Connection"))
-        .is_some_and(|h| contains_ignore_ascii_case(h.value.as_str(), b"upgrade"));
+        .filter(|h| h.field.equiv("Connection"))
+        .any(|h| contains_ignore_ascii_case(h.value.as_str(), b"upgrade"));
     if connection_upgrade {
         return Ok(Box::new(source_data));
     }
@@ -370,7 +382,9 @@ impl Request {
         };
         let handle = ResponseAbortHandle::new(connection, timeout);
         self.response_writer = Some(match writer {
-            RequestWriter::Sequential(inner) => {
+            RequestWriter::Sequential(mut inner) => {
+                // ResponseWriter owns abort/revocation checks before flushing on drop.
+                inner.disable_flush_on_drop();
                 RequestWriter::Aborted(Box::new(ResponseWriter::new(inner, handle.clone())))
             }
             RequestWriter::Aborted(inner) => RequestWriter::Aborted(inner),
@@ -620,7 +634,7 @@ impl Request {
         let mut writer = self.extract_writer_impl();
         let do_not_send_body = self.method == Method::Head;
 
-        Self::ignore_client_closing_errors(raw_print_bytes(
+        let write_result = raw_print_bytes(
             writer.by_ref(),
             &self.http_version,
             self.requested_te,
@@ -628,7 +642,11 @@ impl Request {
             headers,
             body,
             do_not_send_body,
-        ))?;
+        );
+        if write_result.is_err() {
+            writer.poison();
+        }
+        Self::ignore_client_closing_errors(write_result)?;
 
         Self::ignore_client_closing_errors(writer.flush())
     }
@@ -641,13 +659,17 @@ impl Request {
 
         let do_not_send_body = self.method == Method::Head;
 
-        Self::ignore_client_closing_errors(response.raw_print_with_te(
+        let write_result = response.raw_print_with_te(
             writer.by_ref(),
             self.http_version.clone(),
             self.requested_te,
             do_not_send_body,
             None,
-        ))?;
+        );
+        if write_result.is_err() {
+            writer.poison();
+        }
+        Self::ignore_client_closing_errors(write_result)?;
 
         Self::ignore_client_closing_errors(writer.flush())
     }

@@ -60,7 +60,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for StssBox {
                 "stss entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::with_capacity((entry_count as usize).min(256 * 1024 / entry_size));
         read_table_records(reader, entry_count, entry_size, |record| {
             entries.push(record_u32(record, 0));
             Ok(())

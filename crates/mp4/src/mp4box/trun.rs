@@ -239,8 +239,49 @@ fn read_trun_columns_into_slab<R: Read>(
         return Err(Error::InvalidData("trun slab exceeds u32 capacity"));
     }
 
-    slab.resize(end, 0);
+    const MAX_DIRECT_SLAB_U32S: usize = 256 * 1024;
     let ranges = TrunSlabRanges::for_columns(base as u32, sample_count, present);
+    if total > MAX_DIRECT_SLAB_U32S {
+        // Bound initial allocation on large/unbuffered trun boxes so truncated streams fail fast.
+        let init_cap = count.min(MAX_DIRECT_SLAB_U32S / column_count);
+        let mut durations = Vec::with_capacity(if present[0] { init_cap } else { 0 });
+        let mut sizes = Vec::with_capacity(if present[1] { init_cap } else { 0 });
+        let mut sample_flags = Vec::with_capacity(if present[2] { init_cap } else { 0 });
+        let mut cts = Vec::with_capacity(if present[3] { init_cap } else { 0 });
+        let mut idx = 0usize;
+        read_table_records(reader, sample_count, sample_size, |record| {
+            let mut field = 0;
+            if present[0] {
+                durations.push(record_u32(record, field));
+                field += 1;
+            }
+            if present[1] {
+                sizes.push(record_u32(record, field));
+                field += 1;
+            }
+            if present[2] {
+                sample_flags.push(record_u32(record, field));
+                field += 1;
+            }
+            if present[3] {
+                cts.push(record_u32(record, field));
+            }
+            idx += 1;
+            Ok(())
+        })?;
+        assert_eq!(
+            idx, count,
+            "trun decoded sample count mismatch: got {idx}, expected {count}"
+        );
+        slab.reserve(total);
+        slab.extend_from_slice(&durations);
+        slab.extend_from_slice(&sizes);
+        slab.extend_from_slice(&sample_flags);
+        slab.extend_from_slice(&cts);
+        return Ok(ranges);
+    }
+
+    slab.resize(end, 0);
     let rest = &mut slab[base..end];
     let (durations, rest) = rest.split_at_mut(if present[0] { count } else { 0 });
     let (sizes, rest) = rest.split_at_mut(if present[1] { count } else { 0 });

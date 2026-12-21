@@ -247,6 +247,15 @@ pub struct ResponseWriter<W: Write + Send> {
     dirty: bool,
 }
 
+impl<W: Write + Send> std::fmt::Debug for ResponseWriter<W> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResponseWriter")
+            .field("dirty", &self.dirty)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<W: Write + Send> ResponseWriter<W> {
     pub const fn new(writer: W, handle: ResponseAbortHandle) -> Self {
         Self {
@@ -584,7 +593,9 @@ mod tests {
                 }
             })
             .unwrap();
-        let mut buffered = handle_buffered.wrap(Box::new(buffered_writers.next().unwrap()));
+        let mut seq = buffered_writers.next().unwrap();
+        seq.disable_flush_on_drop();
+        let mut buffered = handle_buffered.wrap(Box::new(seq));
         buffered.write_all(b"secret").unwrap();
         allowed.store(false, Ordering::Release);
         assert_eq!(

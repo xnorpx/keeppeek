@@ -309,17 +309,27 @@ impl BcUdpTransport {
     }
 
     fn push_payload_bytes(&mut self, payload: &[u8]) {
-        if payload.is_empty() {
-            return;
+        let mut remaining = payload;
+        while !remaining.is_empty() {
+            if let Some(BcUdpOutput::Payload(existing)) = self.outputs.back_mut() {
+                let space = MAX_COALESCED_UDP_PAYLOAD.saturating_sub(existing.len());
+                if space > 0 {
+                    let take = remaining.len().min(space);
+                    if existing.capacity() < MAX_COALESCED_UDP_PAYLOAD
+                        && existing.len().saturating_add(take) > existing.capacity()
+                    {
+                        existing.reserve(MAX_COALESCED_UDP_PAYLOAD - existing.len());
+                    }
+                    existing.extend_from_slice(&remaining[..take]);
+                    remaining = &remaining[take..];
+                    continue;
+                }
+            }
+            let take = remaining.len().min(MAX_COALESCED_UDP_PAYLOAD);
+            let buf = self.alloc_payload(&remaining[..take]);
+            self.outputs.push_back(BcUdpOutput::Payload(buf));
+            remaining = &remaining[take..];
         }
-        if let Some(BcUdpOutput::Payload(existing)) = self.outputs.back_mut()
-            && existing.len().saturating_add(payload.len()) <= MAX_COALESCED_UDP_PAYLOAD
-        {
-            existing.extend_from_slice(payload);
-            return;
-        }
-        let buf = self.alloc_payload(payload);
-        self.outputs.push_back(BcUdpOutput::Payload(buf));
     }
 
     pub fn queue_payload(&mut self, payload: &[u8]) -> Result<(), BcError> {
@@ -409,17 +419,10 @@ impl BcUdpTransport {
     }
 
     fn flush_received(&mut self) {
-        let Some(first) = self.received.remove(&self.next_receive_packet) else {
-            return;
-        };
-        self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
-        let mut payload = first;
         while let Some(chunk) = self.received.remove(&self.next_receive_packet) {
-            payload.extend_from_slice(&chunk);
             self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
-        }
-        if !payload.is_empty() {
-            self.outputs.push_back(BcUdpOutput::Payload(payload));
+            // Route out-of-order chunks through push_payload_bytes to enforce MAX_COALESCED_UDP_PAYLOAD.
+            self.push_payload_bytes(&chunk);
         }
     }
 

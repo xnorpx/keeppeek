@@ -26,6 +26,7 @@ const DEFAULT_SESSION_TIMEOUT_SECS: u32 = 60;
 const DEFAULT_USER_AGENT: &str = concat!("retina_", env!("CARGO_PKG_VERSION"));
 // Holds a full 4K IDR burst that arrives over UDP before TCP delivers `PLAY 200 OK`.
 const MAX_PENDING_UDP_DATAGRAMS: usize = 512;
+const MAX_PENDING_UDP_BYTES: usize = 2 * 1024 * 1024;
 const RTSP_FRAMER_INPUT_CHUNK_SIZE: usize = 4096;
 const RTSP_FRAMER_SLAB_BYTES: usize = 65_536;
 
@@ -498,6 +499,7 @@ pub struct RtspClient {
     requested_auth: Option<http_auth::PasswordClient>,
     udp_slab: BytesMut,
     pending_udp: VecDeque<PendingUdpDatagram>,
+    pending_udp_bytes: usize,
     outputs: VecDeque<Output>,
 }
 
@@ -534,6 +536,7 @@ impl RtspClient {
             requested_auth: None,
             udp_slab: BytesMut::new(),
             pending_udp: VecDeque::new(),
+            pending_udp_bytes: 0,
             outputs: VecDeque::new(),
         }
     }
@@ -625,6 +628,7 @@ impl RtspClient {
                 self.requested_auth = None;
                 self.udp_slab.clear();
                 self.pending_udp.clear();
+                self.pending_udp_bytes = 0;
                 self.phase = Phase::Connecting { connection, url };
                 self.outputs
                     .push_back(Output::OpenTcp { connection, target });
@@ -1197,6 +1201,7 @@ impl RtspClient {
 
     fn fail_playing_connection(&mut self, connection: TcpConnectionId) {
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         self.phase = Phase::Failed;
         self.outputs.push_back(Output::CloseTcp { connection });
     }
@@ -1330,8 +1335,11 @@ impl RtspClient {
         data: &[u8],
     ) -> Result<(), CoreError> {
         if matches!(&self.phase, Phase::AwaitingPlayResponse { .. }) {
-            if self.pending_udp.len() < MAX_PENDING_UDP_DATAGRAMS {
+            if self.pending_udp.len() < MAX_PENDING_UDP_DATAGRAMS
+                && self.pending_udp_bytes.saturating_add(data.len()) <= MAX_PENDING_UDP_BYTES
+            {
                 let payload = self.copy_udp_datagram(data);
+                self.pending_udp_bytes += payload.len();
                 self.pending_udp.push_back(PendingUdpDatagram {
                     time,
                     stream: stream_id,
@@ -1439,6 +1447,7 @@ impl RtspClient {
 
     fn drain_pending_udp(&mut self) -> Result<(), CoreError> {
         while let Some(datagram) = self.pending_udp.pop_front() {
+            self.pending_udp_bytes = self.pending_udp_bytes.saturating_sub(datagram.data.len());
             self.handle_playing_udp_data(
                 datagram.time,
                 datagram.stream,
@@ -1725,6 +1734,7 @@ impl RtspClient {
                 response.status_code
             );
             self.pending_udp.clear();
+            self.pending_udp_bytes = 0;
             self.phase = Phase::Failed;
             self.outputs.push_back(Output::CloseTcp { connection });
             self.outputs.push_back(Output::Event(Event::PlayResponse {
@@ -1828,6 +1838,7 @@ impl RtspClient {
                 connection.get()
             );
             self.pending_udp.clear();
+            self.pending_udp_bytes = 0;
             self.phase = Phase::Failed;
             self.outputs.push_back(Output::CloseTcp { connection });
             return Err(CoreError::UnexpectedResponse(format!(
@@ -1933,6 +1944,7 @@ impl RtspClient {
         }
 
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         log::debug!("rtsp tcp closed conn={}", connection.get());
         self.phase = Phase::Closed;
         self.outputs
@@ -2003,6 +2015,7 @@ impl RtspClient {
                 let connection = *connection;
                 let cseq = *cseq;
                 self.pending_udp.clear();
+                self.pending_udp_bytes = 0;
                 log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
                 self.phase = Phase::Failed;
                 self.outputs
@@ -2038,6 +2051,7 @@ impl RtspClient {
             return;
         }
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
         self.phase = Phase::Failed;
         self.outputs

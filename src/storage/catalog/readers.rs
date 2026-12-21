@@ -124,10 +124,12 @@ impl Registry {
                 .all(|key| active.get(key).is_none_or(|count| *count < usize::MAX)),
             "recording reader count overflow"
         );
+        // Publish non-zero count before inserting so is_idle() never skips checks during mutation or unwind.
+        self.active_count
+            .store(active.len() + additional, Ordering::Release);
         for key in &keys {
             *active.entry(key.clone()).or_default() += 1;
         }
-        self.active_count.store(active.len(), Ordering::Release);
         Ok(LeaseSet {
             _authority: if keys.is_empty() {
                 None

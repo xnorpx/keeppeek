@@ -990,7 +990,7 @@ impl Write for ReservedFile {
         if self.published.get() || self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other("sealed or failed files cannot be changed"));
         }
-        let result = (|| {
+        let result: io::Result<usize> = (|| {
             self.reservation
                 .inner
                 .writable_root(self.reservation.index)
@@ -1012,7 +1012,10 @@ impl Write for ReservedFile {
             Ok(written)
         })();
         // A buffered owner's drop must not replay a failed write into this file.
-        if result.is_err() {
+        // Interrupted wrote zero bytes and leaves the file position valid for retry.
+        if let Err(ref error) = result
+            && error.kind() != io::ErrorKind::Interrupted
+        {
             self.failed.store(true, Ordering::Release);
         }
         result
@@ -1022,7 +1025,7 @@ impl Write for ReservedFile {
         if self.published.get() || self.failed.load(Ordering::Acquire) {
             return Err(io::Error::other("sealed or failed files cannot be changed"));
         }
-        let result = (|| {
+        let result: io::Result<usize> = (|| {
             self.reservation
                 .inner
                 .writable_root(self.reservation.index)
@@ -1067,7 +1070,9 @@ impl Write for ReservedFile {
             self.materialized_len = self.materialized_len.max(self.position);
             Ok(written)
         })();
-        if result.is_err() {
+        if let Err(ref error) = result
+            && error.kind() != io::ErrorKind::Interrupted
+        {
             self.failed.store(true, Ordering::Release);
         }
         result

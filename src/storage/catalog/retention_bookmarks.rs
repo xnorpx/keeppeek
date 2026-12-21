@@ -351,46 +351,11 @@ const HAS_OVERLAPPING_PIN_SQL: &str = concat!(
 );
 
 fn recording_overlap_sql(alias_rec: &str, alias_pin: &str) -> String {
-    format!(
-        "({alias_rec}.source_id = {alias_pin}.source_id
-            OR ({alias_rec}.source_id IS NULL AND (
-                {alias_rec}.stream_id = {alias_pin}.source_id
-                OR substr({alias_rec}.stream_id, 1, length({alias_pin}.source_id) + 1) = {alias_pin}.source_id || '/'
-            )))
-         AND ({alias_pin}.stream_id IS NULL
-            OR {alias_rec}.logical_stream_id = {alias_pin}.stream_id
-            OR ({alias_rec}.logical_stream_id IS NULL AND (
-                {alias_rec}.stream_id = {alias_pin}.stream_id
-                OR (length({alias_rec}.stream_id) > length({alias_pin}.stream_id)
-                    AND substr({alias_rec}.stream_id, length({alias_rec}.stream_id) - length({alias_pin}.stream_id)) = '/' || {alias_pin}.stream_id)
-            )))
-         AND (
-            ({alias_pin}.start_ms < {alias_pin}.end_ms
-                AND {alias_rec}.started_at_ms < {alias_pin}.end_ms
-                AND COALESCE(
-                    {alias_rec}.ended_at_ms,
-                    (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = {alias_rec}.id),
-                    {alias_rec}.started_at_ms
-                ) > {alias_pin}.start_ms)
-            OR ({alias_pin}.start_ms = {alias_pin}.end_ms
-                AND {alias_rec}.started_at_ms <= {alias_pin}.start_ms
-                AND (
-                    COALESCE(
-                        {alias_rec}.ended_at_ms,
-                        (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = {alias_rec}.id),
-                        {alias_rec}.started_at_ms
-                    ) > {alias_pin}.start_ms
-                    OR (
-                        COALESCE(
-                            {alias_rec}.ended_at_ms,
-                            (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = {alias_rec}.id),
-                            {alias_rec}.started_at_ms
-                        ) = {alias_rec}.started_at_ms
-                        AND {alias_rec}.started_at_ms = {alias_pin}.start_ms
-                    )
-                ))
-         )"
-    )
+    match (alias_rec, alias_pin) {
+        ("recording_files", "b") => recording_overlap_clause!("recording_files", "b").to_owned(),
+        ("r", "b") => recording_overlap_clause!("r", "b").to_owned(),
+        _ => unreachable!("unexpected retention bookmark SQL aliases ({alias_rec}, {alias_pin})"),
+    }
 }
 
 pub(in crate::storage::catalog) async fn initialize(

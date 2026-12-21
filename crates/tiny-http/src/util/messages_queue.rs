@@ -144,6 +144,10 @@ where
             if result.timed_out()
                 || (duration.as_secs() == 0 && duration.subsec_nanos() < 1_000_000)
             {
+                // Avoid dropping a notification delivered right as the timeout expired.
+                if !state.queue.is_empty() && state.waiting_consumers > 0 {
+                    self.condvar.notify_one();
+                }
                 return None;
             }
         }

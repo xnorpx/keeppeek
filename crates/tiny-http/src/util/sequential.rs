@@ -1,7 +1,7 @@
 use std::io::Result as IoResult;
-use std::io::{BufRead, IoSlice, Read, Write};
+use std::io::{BufRead, Error as IoError, ErrorKind, IoSlice, Read, Write};
 use std::mem;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -41,6 +41,7 @@ struct SharedWriter<W> {
     writer: Mutex<W>,
     current_turn: AtomicU64,
     waiters: AtomicUsize,
+    poisoned: AtomicBool,
     wait_lock: Mutex<()>,
     turn_ready: Condvar,
 }
@@ -49,7 +50,7 @@ struct WaiterGuard<'a>(&'a AtomicUsize);
 
 impl Drop for WaiterGuard<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -68,6 +69,8 @@ where
     shared: Arc<SharedWriter<W>>,
     my_turn: u64,
     acquired: bool,
+    dirty: bool,
+    flush_on_drop: bool,
 }
 
 impl<R: Read + Send> SequentialReaderBuilder<R> {
@@ -85,6 +88,7 @@ impl<W: Write + Send> SequentialWriterBuilder<W> {
                 writer: Mutex::new(writer),
                 current_turn: AtomicU64::new(0),
                 waiters: AtomicUsize::new(0),
+                poisoned: AtomicBool::new(false),
                 wait_lock: Mutex::new(()),
                 turn_ready: Condvar::new(),
             }),
@@ -129,11 +133,23 @@ impl<W: Write + Send> Iterator for SequentialWriterBuilder<W> {
             shared: Arc::clone(&self.shared),
             my_turn,
             acquired: false,
+            dirty: false,
+            flush_on_drop: true,
         })
     }
 }
 
 impl<W: Write + Send> SequentialWriter<W> {
+    /// Marks the shared writer as broken so later pipelined turns do not append onto partial output.
+    pub fn poison(&self) {
+        self.shared.poisoned.store(true, Ordering::Release);
+    }
+
+    /// Disables automatic flushing on drop when an outer guard controls flush authorization.
+    pub const fn disable_flush_on_drop(&mut self) {
+        self.flush_on_drop = false;
+    }
+
     #[inline]
     fn acquire_turn(&mut self) {
         if self.acquired {
@@ -204,17 +220,55 @@ impl<R: BufRead + Send> BufRead for SequentialReader<R> {
 impl<W: Write + Send> Write for SequentialWriter<W> {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         self.acquire_turn();
-        self.shared.writer.lock().unwrap().write(buf)
+        if self.shared.poisoned.load(Ordering::Acquire) {
+            return Err(IoError::new(
+                ErrorKind::BrokenPipe,
+                "connection writer poisoned by earlier response error",
+            ));
+        }
+        let result = self.shared.writer.lock().unwrap().write(buf);
+        match &result {
+            Ok(0) => {}
+            Ok(_) => self.dirty = true,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => self.shared.poisoned.store(true, Ordering::Release),
+        }
+        result
     }
 
     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> IoResult<usize> {
         self.acquire_turn();
-        self.shared.writer.lock().unwrap().write_vectored(bufs)
+        if self.shared.poisoned.load(Ordering::Acquire) {
+            return Err(IoError::new(
+                ErrorKind::BrokenPipe,
+                "connection writer poisoned by earlier response error",
+            ));
+        }
+        let result = self.shared.writer.lock().unwrap().write_vectored(bufs);
+        match &result {
+            Ok(0) => {}
+            Ok(_) => self.dirty = true,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => self.shared.poisoned.store(true, Ordering::Release),
+        }
+        result
     }
 
     fn flush(&mut self) -> IoResult<()> {
         self.acquire_turn();
-        self.shared.writer.lock().unwrap().flush()
+        if self.shared.poisoned.load(Ordering::Acquire) {
+            return Err(IoError::new(
+                ErrorKind::BrokenPipe,
+                "connection writer poisoned by earlier response error",
+            ));
+        }
+        let result = self.shared.writer.lock().unwrap().flush();
+        match &result {
+            Ok(()) => self.dirty = false,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => self.shared.poisoned.store(true, Ordering::Release),
+        }
+        result
     }
 }
 
@@ -243,8 +297,13 @@ where
     W: Write + Send,
 {
     fn drop(&mut self) {
-        // Preserve queued turn order on drop without flushing buffered data.
         self.acquire_turn();
+        if self.flush_on_drop && self.dirty && !self.shared.poisoned.load(Ordering::Acquire) {
+            if self.shared.writer.lock().unwrap().flush().is_err() {
+                self.shared.poisoned.store(true, Ordering::Release);
+            }
+            self.dirty = false;
+        }
         let next_turn = self
             .my_turn
             .checked_add(1)

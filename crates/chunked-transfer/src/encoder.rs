@@ -52,7 +52,7 @@ where
     }
 
     pub fn with_chunks_size(output: W, chunks: usize) -> Self {
-        let chunks_size = chunks.min(MAX_CHUNK_SIZE);
+        let chunks_size = chunks.clamp(1, MAX_CHUNK_SIZE);
         let mut encoder = Self {
             output,
             chunks_size,

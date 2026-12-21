@@ -74,7 +74,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for StszBox {
                     "stsz sample_count indicates more values than could fit in the box",
                 ));
             }
-            sample_sizes.reserve_exact(sample_count as usize);
+            sample_sizes.reserve_exact((sample_count as usize).min(256 * 1024 / stsz_item_size));
             read_table_records(reader, sample_count, stsz_item_size, |record| {
                 sample_sizes.push(record_u32(record, 0));
                 Ok(())

@@ -136,7 +136,7 @@ const FRAGMENT_INDEX_STRIDE: usize = 128;
 
 #[derive(Debug, Default)]
 struct SamplePrefixes {
-    // Each entry is the sum preceding sample 64, 128, ... within one trun.
+    // Each entry is the sum preceding sample 128, 256, ... within one trun.
     checkpoints: Box<[u64]>,
 }
 

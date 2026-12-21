@@ -1,6 +1,6 @@
 use std::io::Error as IoError;
 use std::io::Result as IoResult;
-use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind};
+use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Write};
 
 use std::net::SocketAddr;
 use std::str::FromStr;
@@ -98,20 +98,28 @@ impl ClientConnection {
     }
 }
 
-fn find_crlf_pos(available: &[u8]) -> Option<usize> {
-    let mut start = 0usize;
-    while start < available.len() {
-        let offset = available[start..].iter().position(|&byte| byte == b'\r')?;
-        let cr_pos = start + offset;
-        if cr_pos + 1 >= available.len() {
-            return None;
+fn find_crlf_pos(available: &[u8]) -> IoResult<Option<usize>> {
+    for (idx, &byte) in available.iter().enumerate() {
+        if byte == b'\n' {
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                "bare LF in HTTP request line or header",
+            ));
         }
-        if available[cr_pos + 1] == b'\n' {
-            return Some(cr_pos);
+        if byte == b'\r' {
+            if idx + 1 >= available.len() {
+                return Ok(None);
+            }
+            if available[idx + 1] == b'\n' {
+                return Ok(Some(idx));
+            }
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                "bare CR in HTTP request line or header",
+            ));
         }
-        start = cr_pos + 1;
     }
-    None
+    Ok(None)
 }
 
 fn read_limited_line_slow(
@@ -132,8 +140,8 @@ fn read_limited_line_slow(
             if pending_cr {
                 let byte = available[consumed];
                 consumed += 1;
+                reader.consume(consumed);
                 if byte == b'\n' {
-                    reader.consume(consumed);
                     if !scratch.is_ascii() {
                         return Err(IoError::new(
                             ErrorKind::InvalidInput,
@@ -142,32 +150,15 @@ fn read_limited_line_slow(
                     }
                     return Ok(());
                 }
-                if scratch.len() >= max_bytes {
-                    reader.consume(consumed);
-                    return Err(IoError::new(
-                        ErrorKind::InvalidData,
-                        "HTTP request line or header exceeds the configured limit",
-                    ));
-                }
-                scratch.push(b'\r');
-                if byte == b'\r' {
-                    continue;
-                }
-                pending_cr = false;
-                if scratch.len() >= max_bytes {
-                    reader.consume(consumed);
-                    return Err(IoError::new(
-                        ErrorKind::InvalidData,
-                        "HTTP request line or header exceeds the configured limit",
-                    ));
-                }
-                scratch.push(byte);
-                continue;
+                return Err(IoError::new(
+                    ErrorKind::InvalidData,
+                    "bare CR in HTTP request line or header",
+                ));
             }
             let rest = &available[consumed..];
             let chunk_len = rest
                 .iter()
-                .position(|&byte| byte == b'\r')
+                .position(|&byte| matches!(byte, b'\r' | b'\n'))
                 .unwrap_or(rest.len());
             let remaining = max_bytes.saturating_sub(scratch.len());
             if chunk_len > remaining {
@@ -180,7 +171,15 @@ fn read_limited_line_slow(
             scratch.extend_from_slice(&rest[..chunk_len]);
             consumed += chunk_len;
             if consumed < available.len() {
+                let terminator = available[consumed];
                 consumed += 1;
+                if terminator == b'\n' {
+                    reader.consume(consumed);
+                    return Err(IoError::new(
+                        ErrorKind::InvalidData,
+                        "bare LF in HTTP request line or header",
+                    ));
+                }
                 pending_cr = true;
             }
         }
@@ -205,7 +204,11 @@ fn with_limited_line<T, E>(
             "Unexpected EOF",
         )));
     }
-    if let Some(line_len) = find_crlf_pos(available) {
+    let crlf_pos = match find_crlf_pos(available) {
+        Ok(pos) => pos,
+        Err(error) => return Err(map_io(error)),
+    };
+    if let Some(line_len) = crlf_pos {
         if line_len > max_bytes {
             reader.consume(max_bytes + 1);
             return Err(map_io(IoError::new(
@@ -232,11 +235,28 @@ fn with_limited_line<T, E>(
     parse(line)
 }
 
+fn request_closes_connection(headers: &[crate::Header], version: &HTTPVersion) -> bool {
+    let mut saw_connection = false;
+    let mut saw_keep_alive = false;
+    for header in headers.iter().filter(|h| h.field.equiv("Connection")) {
+        saw_connection = true;
+        let val = header.value.as_str();
+        if contains_ignore_ascii_case(val, b"close") || contains_ignore_ascii_case(val, b"upgrade")
+        {
+            return true;
+        }
+        if contains_ignore_ascii_case(val, b"keep-alive") {
+            saw_keep_alive = true;
+        }
+    }
+    *version == HTTPVersion(1, 0) && (!saw_connection || !saw_keep_alive)
+}
+
 fn request_needs_body_reader(headers: &[crate::Header]) -> bool {
     let has_upgrade = headers
         .iter()
-        .find(|h| h.field.equiv("Connection"))
-        .is_some_and(|h| contains_ignore_ascii_case(h.value.as_str(), b"upgrade"));
+        .filter(|h| h.field.equiv("Connection"))
+        .any(|h| contains_ignore_ascii_case(h.value.as_str(), b"upgrade"));
     if has_upgrade {
         return true;
     }
@@ -304,7 +324,9 @@ impl ClientConnection {
             None => None,
         };
         let remote_addr = *self.remote_addr.as_ref().unwrap();
-        let request_result = if request_needs_body_reader(&headers) {
+        let request_result = if request_needs_body_reader(&headers)
+            || request_closes_connection(&headers, &version)
+        {
             let mut data_source = self.source.next().unwrap();
             std::mem::swap(&mut self.next_header_source, &mut data_source);
             crate::request::new_connection_request(
@@ -319,7 +341,8 @@ impl ClientConnection {
                 abort,
             )
         } else {
-            // Skip allocating a SequentialReader channel when the request has no body.
+            // Skip SequentialReader handoff only for bodyless keep-alive requests so
+            // closing/upgrading requests hold the connection guard and read half until done.
             crate::request::new_connection_request(
                 self.secure,
                 method,
@@ -361,37 +384,45 @@ impl Iterator for ClientConnection {
 
         let rq = match self.read() {
             Err(ReadError::WrongRequestLine) => {
-                let writer = self.sink.next().unwrap();
+                let mut writer = self.sink.next().unwrap();
                 let response = Response::new_empty(StatusCode(400));
                 response
-                    .raw_print(writer, HTTPVersion(1, 1), &[], false, None)
+                    .raw_print(writer.by_ref(), HTTPVersion(1, 1), &[], false, None)
                     .ok();
+                std::io::Write::flush(&mut writer).ok();
                 return None; // we don't know where the next request would start,
                 // se we have to close
             }
 
             Err(ReadError::WrongHeader(ver)) => {
-                let writer = self.sink.next().unwrap();
+                let mut writer = self.sink.next().unwrap();
                 let response = Response::new_empty(StatusCode(400));
-                response.raw_print(writer, ver, &[], false, None).ok();
+                response
+                    .raw_print(writer.by_ref(), ver, &[], false, None)
+                    .ok();
+                std::io::Write::flush(&mut writer).ok();
                 return None; // we don't know where the next request would start,
                 // se we have to close
             }
 
             Err(ReadError::ReadIoError(ref err)) if err.kind() == ErrorKind::TimedOut => {
                 // request timeout
-                let writer = self.sink.next().unwrap();
+                let mut writer = self.sink.next().unwrap();
                 let response = Response::new_empty(StatusCode(408));
                 response
-                    .raw_print(writer, HTTPVersion(1, 1), &[], false, None)
+                    .raw_print(writer.by_ref(), HTTPVersion(1, 1), &[], false, None)
                     .ok();
+                std::io::Write::flush(&mut writer).ok();
                 return None; // closing the connection
             }
 
             Err(ReadError::ExpectationFailed(ver)) => {
-                let writer = self.sink.next().unwrap();
+                let mut writer = self.sink.next().unwrap();
                 let response = Response::new_empty(StatusCode(417));
-                response.raw_print(writer, ver, &[], true, None).ok();
+                response
+                    .raw_print(writer.by_ref(), ver, &[], true, None)
+                    .ok();
+                std::io::Write::flush(&mut writer).ok();
                 return None; // TODO: should be recoverable, but needs handling in case of body
             }
 
@@ -402,38 +433,22 @@ impl Iterator for ClientConnection {
 
         // checking HTTP version
         if *rq.http_version() > (1, 1) {
-            let writer = rq.into_writer();
+            let mut writer = rq.into_writer();
             let response = Response::from_string(
                 "This server only supports HTTP versions 1.0 and 1.1".to_owned(),
             )
             .with_status_code(StatusCode(505));
             response
-                .raw_print(writer, HTTPVersion(1, 1), &[], false, None)
+                .raw_print(&mut writer, HTTPVersion(1, 1), &[], false, None)
                 .ok();
+            writer.flush().ok();
             return None;
         }
 
         // updating the status of the connection
-        let connection_header = rq
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Connection"))
-            .map(|h| h.value.as_str());
-
-        match connection_header {
-            Some(val) if contains_ignore_ascii_case(val, b"close") => self.no_more_requests = true,
-            Some(val) if contains_ignore_ascii_case(val, b"upgrade") => {
-                self.no_more_requests = true;
-            }
-            Some(val)
-                if !contains_ignore_ascii_case(val, b"keep-alive")
-                    && *rq.http_version() == HTTPVersion(1, 0) =>
-            {
-                self.no_more_requests = true;
-            }
-            None if *rq.http_version() == HTTPVersion(1, 0) => self.no_more_requests = true,
-            _ => (),
-        };
+        if request_closes_connection(rq.headers(), rq.http_version()) {
+            self.no_more_requests = true;
+        }
 
         // returning the request
         Some(rq)
@@ -520,8 +535,8 @@ mod test {
     }
 
     #[test]
-    fn limited_line_handles_split_crlf_and_embedded_cr_across_refills() {
-        let data = b"GET /a\rb HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    fn limited_line_handles_split_crlf_and_rejects_bare_cr_or_lf() {
+        let data = b"GET /ab HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let mut reader = BufReader::with_capacity(7, Cursor::new(&data[..]));
         let mut scratch = Vec::new();
 
@@ -550,8 +565,30 @@ mod test {
         )
         .unwrap();
 
-        assert_eq!(first, "GET /a\rb HTTP/1.1");
+        assert_eq!(first, "GET /ab HTTP/1.1");
         assert_eq!(second, "Host: localhost");
         assert_eq!(empty, "");
+
+        let mut bare_cr = BufReader::with_capacity(7, Cursor::new(&b"GET /a\rb HTTP/1.1\r\n"[..]));
+        let err = super::with_limited_line(
+            &mut bare_cr,
+            &mut scratch,
+            super::MAX_REQUEST_LINE_BYTES,
+            |s| Ok::<_, std::io::Error>(s.to_owned()),
+            |e| e,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let mut bare_lf = BufReader::with_capacity(7, Cursor::new(&b"GET /a\nb HTTP/1.1\r\n"[..]));
+        let err = super::with_limited_line(
+            &mut bare_lf,
+            &mut scratch,
+            super::MAX_REQUEST_LINE_BYTES,
+            |s| Ok::<_, std::io::Error>(s.to_owned()),
+            |e| e,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 }

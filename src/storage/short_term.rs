@@ -108,6 +108,7 @@ impl ShortTermBuffer {
         drained
     }
 
+    /// Appends frames received strictly before `cutoff` to `out` without clearing existing entries.
     pub fn drain_before_into(&mut self, cutoff: Instant, out: &mut Vec<RecordingFrame>) {
         let expired_count = self
             .chunks
@@ -253,6 +254,7 @@ impl ShortTermBuffer {
         drained
     }
 
+    /// Appends all buffered frames to `out` without clearing existing entries.
     pub fn drain_all_into(&mut self, out: &mut Vec<RecordingFrame>) {
         self.total_bytes = 0;
         self.video_keyframes = 0;

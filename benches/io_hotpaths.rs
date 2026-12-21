@@ -992,9 +992,16 @@ fn bench_fake_rtsp_camera_udp() -> String {
     });
     let url = server.high_resolution_url();
     let (rtp, rtcp, client_port) = bind_loopback_udp_pair();
-    const UDP_RECEIVE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
-    let _ = socket2::SockRef::from(&rtp).set_recv_buffer_size(UDP_RECEIVE_BUFFER_SIZE);
-    let _ = socket2::SockRef::from(&rtcp).set_recv_buffer_size(UDP_RECEIVE_BUFFER_SIZE);
+    let set_udp_rcvbuf = |sock: &UdpSocket| {
+        let sock_ref = socket2::SockRef::from(sock);
+        for size in [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024] {
+            if sock_ref.set_recv_buffer_size(size).is_ok() {
+                break;
+            }
+        }
+    };
+    set_udp_rcvbuf(&rtp);
+    set_udp_rcvbuf(&rtcp);
     let poller = Poller::new().expect("create poller");
     let mode = if poller.supports_level() {
         PollMode::Level
@@ -1173,16 +1180,16 @@ fn bench_fake_rtsp_camera_udp() -> String {
                             })
                             .unwrap();
                     }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e)
                         if matches!(
                             e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::ConnectionRefused
+                            io::ErrorKind::ConnectionRefused
                                 | io::ErrorKind::ConnectionReset
                                 | io::ErrorKind::Interrupted
                         ) =>
                     {
-                        break;
+                        continue;
                     }
                     Err(e) => panic!("UDP RTP recv error: {e}"),
                 }
@@ -1204,16 +1211,16 @@ fn bench_fake_rtsp_camera_udp() -> String {
                             })
                             .unwrap();
                     }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(e)
                         if matches!(
                             e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::ConnectionRefused
+                            io::ErrorKind::ConnectionRefused
                                 | io::ErrorKind::ConnectionReset
                                 | io::ErrorKind::Interrupted
                         ) =>
                     {
-                        break;
+                        continue;
                     }
                     Err(e) => panic!("UDP RTCP recv error: {e}"),
                 }

@@ -686,6 +686,17 @@ impl BlockingRtsp {
             }
         }
         let level_mode = self.poller.supports_level();
+        // Drain TCP control responses (e.g., PLAY 200 OK) before UDP so state transitions before media arrives.
+        if tcp_ready {
+            self.pump_tcp()?;
+            if !level_mode && let Some((_, stream)) = &self.connection {
+                self.poller.modify_with_mode(
+                    stream,
+                    PollEvent::readable(TCP_POLL_KEY),
+                    PollMode::Oneshot,
+                )?;
+            }
+        }
         if udp_overflow {
             self.pump_all_udp()?;
         } else {
@@ -702,16 +713,6 @@ impl BlockingRtsp {
                         PollMode::Oneshot,
                     )?;
                 }
-            }
-        }
-        if tcp_ready {
-            self.pump_tcp()?;
-            if !level_mode && let Some((_, stream)) = &self.connection {
-                self.poller.modify_with_mode(
-                    stream,
-                    PollEvent::readable(TCP_POLL_KEY),
-                    PollMode::Oneshot,
-                )?;
             }
         }
         Ok(())
@@ -2280,7 +2281,10 @@ impl RtspLoop {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "reporting helper passes per-stream telemetry state directly"
+    )]
     fn report_if_due(
         &self,
         stats: &mut IngressStats,

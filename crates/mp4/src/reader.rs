@@ -45,20 +45,44 @@ impl<R: Read> Read for PositionReader<R> {
     }
 }
 
+impl<R: Read + Seek> PositionReader<R> {
+    fn seek_direct(&mut self, target: u64) -> std::io::Result<u64> {
+        if target == self.pos {
+            return Ok(self.pos);
+        }
+        let next = if let Ok(delta) = i64::try_from(i128::from(target) - i128::from(self.pos)) {
+            self.inner.seek(SeekFrom::Current(delta))?
+        } else {
+            self.inner.seek(SeekFrom::Start(target))?
+        };
+        self.pos = next;
+        Ok(next)
+    }
+}
+
 /// Discards up to `remaining` bytes via `read`, falling back to `seek` at EOF
 /// so header-only slices preserve `Seek` semantics past an omitted payload.
 fn discard_or_seek_forward<R: Read + Seek>(
     reader: &mut R,
-    current: u64,
+    pos: &mut u64,
     mut remaining: usize,
 ) -> std::io::Result<u64> {
-    let target = current + remaining as u64;
+    let target = (*pos)
+        .checked_add(remaining as u64)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek overflow"))?;
     let mut scratch = [0u8; SKIP_SCRATCH_BYTES];
     while remaining > 0 {
         let take = remaining.min(scratch.len());
         match reader.read(&mut scratch[..take]) {
-            Ok(0) => return reader.seek(SeekFrom::Start(target)),
-            Ok(n) => remaining -= n,
+            Ok(0) => {
+                let next = reader.seek(SeekFrom::Start(target))?;
+                *pos = next;
+                return Ok(next);
+            }
+            Ok(n) => {
+                *pos += n as u64;
+                remaining -= n;
+            }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
@@ -72,29 +96,15 @@ impl<R: Read + Seek> Seek for PositionReader<R> {
             SeekFrom::Current(0) => Ok(self.pos),
             SeekFrom::Start(target) if target == self.pos => Ok(self.pos),
             SeekFrom::Current(delta) if delta > 0 && (delta as u64) <= SMALL_SKIP_READ_BYTES => {
-                let next = discard_or_seek_forward(&mut self.inner, self.pos, delta as usize)?;
-                self.pos = next;
-                Ok(next)
+                discard_or_seek_forward(&mut self.inner, &mut self.pos, delta as usize)
             }
             SeekFrom::Start(target)
                 if target > self.pos && target - self.pos <= SMALL_SKIP_READ_BYTES =>
             {
                 let delta = (target - self.pos) as usize;
-                let next = discard_or_seek_forward(&mut self.inner, self.pos, delta)?;
-                self.pos = next;
-                Ok(next)
+                discard_or_seek_forward(&mut self.inner, &mut self.pos, delta)
             }
-            SeekFrom::Start(target) => {
-                if let Ok(delta) = i64::try_from(i128::from(target) - i128::from(self.pos)) {
-                    let next = self.inner.seek(SeekFrom::Current(delta))?;
-                    self.pos = next;
-                    Ok(next)
-                } else {
-                    let next = self.inner.seek(SeekFrom::Start(target))?;
-                    self.pos = next;
-                    Ok(next)
-                }
-            }
+            SeekFrom::Start(target) => self.seek_direct(target),
             other => {
                 let next = self.inner.seek(other)?;
                 self.pos = next;
@@ -189,15 +199,29 @@ fn index_fragmented_tracks(
     moof_offsets: Vec<u64>,
     tracks: &mut HashMap<u32, Mp4Track>,
 ) -> Result<()> {
+    // Pre-count exact traf occurrences per track so adversarial files with many
+    // tracks and moofs cannot trigger O(tracks * moofs) over-reservation.
+    let mut traf_counts: HashMap<u32, usize> = HashMap::with_capacity(tracks.len());
+    for moof in moofs {
+        for traf in moof.trafs.iter() {
+            let track_id = traf.tfhd.track_id;
+            if !tracks.contains_key(&track_id) {
+                return Err(Error::TrakNotFound(track_id));
+            }
+            *traf_counts.entry(track_id).or_default() += 1;
+        }
+    }
+    for (track_id, count) in traf_counts {
+        tracks
+            .get_mut(&track_id)
+            .expect("validated track id")
+            .reserve_fragments(count);
+    }
+
     for (moof_index, (moof, moof_offset)) in moofs.iter().zip(moof_offsets).enumerate() {
         for (traf_index, traf) in moof.trafs.iter().enumerate() {
             let track_id = traf.tfhd.track_id;
-            let Some(track) = tracks.get_mut(&track_id) else {
-                return Err(Error::TrakNotFound(track_id));
-            };
-            if track.traf_sample_counts.is_empty() {
-                track.reserve_fragments(moofs.len() - moof_index);
-            }
+            let track = tracks.get_mut(&track_id).expect("validated track id");
             let sample_count = traf.trun.as_ref().map_or(0, |t| t.sample_count);
             let previous = track.traf_sample_counts.last().copied().unwrap_or(0);
             let cumulative = previous
@@ -348,7 +372,8 @@ fn scan_top_level_boxes<R: Read + Seek>(
             BoxType::FreeBox => skip_box(reader, s)?,
             BoxType::MdatBox => {
                 have_open_fragment = false;
-                skip_box(reader, s)?;
+                // Seek directly so bounded metadata readers never charge mdat bytes against their budget.
+                reader.seek_direct(box_end)?;
             }
             BoxType::MoovBox => {
                 parsed.moov = Some(parse_standard_top_level_box(reader, s, &mut box_scratch)?);

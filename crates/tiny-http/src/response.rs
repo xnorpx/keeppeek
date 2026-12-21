@@ -260,6 +260,36 @@ fn format_message_header(
     Ok(buf)
 }
 
+fn is_valid_header_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_valid_header_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii() && (b == b'\t' || (b >= 0x20 && b != 0x7F)))
+}
+
 fn format_raw_headers<K, V>(
     http_version: &HTTPVersion,
     status_code: StatusCode,
@@ -277,7 +307,10 @@ where
     for (idx, (key, value)) in headers.iter().enumerate() {
         let key_str = key.as_ref();
         let val_str = value.as_ref();
-        if !key_str.is_ascii() || !val_str.is_ascii() || is_forbidden_response_header(key_str) {
+        if !is_valid_header_token(key_str)
+            || !is_valid_header_value(val_str)
+            || is_forbidden_response_header(key_str)
+        {
             continue;
         }
         if key_str.eq_ignore_ascii_case("Content-Type") {
@@ -302,7 +335,10 @@ where
     for (idx, (key, value)) in headers.iter().enumerate() {
         let key_str = key.as_ref();
         let val_str = value.as_ref();
-        if !key_str.is_ascii() || !val_str.is_ascii() || is_forbidden_response_header(key_str) {
+        if !is_valid_header_token(key_str)
+            || !is_valid_header_value(val_str)
+            || is_forbidden_response_header(key_str)
+        {
             continue;
         }
         if key_str.eq_ignore_ascii_case("Content-Type") && Some(idx) != last_content_type {

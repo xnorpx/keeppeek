@@ -70,7 +70,7 @@ where
                 has_ext = true;
                 break;
             }
-            if byte.is_ascii_whitespace() {
+            if matches!(byte, b' ' | b'\t') {
                 if saw_digit {
                     saw_trailing_ws = true;
                 }
@@ -99,6 +99,9 @@ where
                 if byte == b'\r' {
                     found_cr = true;
                     break;
+                }
+                if (byte < 0x20 && byte != b'\t') || byte == 0x7F {
+                    return Err(IoError::new(ErrorKind::InvalidInput, DecoderError));
                 }
             }
         }

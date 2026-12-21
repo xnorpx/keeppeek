@@ -7325,6 +7325,16 @@ fn receive_udp_datagrams(
         let (length, source) = match socket.recv_from(udp_buffer) {
             Ok(received) => received,
             Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
             Err(error) => return Err(error.into()),
         };
         // Refresh the clock every 16 datagrams to amortize Instant::now() across bursts.
