@@ -240,6 +240,8 @@ impl Consumer {
                     })
                     .sum::<usize>();
                 if retained + jpeg.len() <= SNAPSHOT_BYTES_MAX {
+                    // Increment before queuing so observers of TimelineEventThumbnail see the update.
+                    self.slot.update(|evidence| evidence.snapshots += 1);
                     self.pending
                         .push_back(KeepPeekEvent::TimelineEventThumbnail {
                             camera_id,
