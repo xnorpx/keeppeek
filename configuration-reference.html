@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-de74b240.js";
+            window.path_to_searchindex_js = "searchindex-034583e1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -1049,15 +1049,15 @@ maximum_attempts = 3
 <tr><td><code>revision</code></td><td><code>u64</code></td><td><code>0</code></td><td>Optimistic concurrency revision incremented on each mutation.</td></tr>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables Keeppeek Service signal emission when paired.</td></tr>
 <tr><td><code>image_previews_enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Authoritative NVR gate allowing paired mobile clients to resolve still-image previews. Requires <code>enabled = true</code> and complete pairing.</td></tr>
-<tr><td><code>service_origin</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Canonical HTTPS origin (<code>1..=512</code> B). No credentials, path, query, or fragment.</td></tr>
-<tr><td><code>nvr_id</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Service-assigned 16-byte opaque NVR UUID/hex ID.</td></tr>
+<tr><td><code>nvr_id</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Stable 16-byte opaque NVR UUID/hex ID. May exist alone while unpaired so clients can request a bound token.</td></tr>
 <tr><td><code>signing_key_version</code></td><td>Optional <code>u32</code></td><td>Absent</td><td>Nonzero (<code>&gt;= 1</code>) Ed25519 signing key version (Ed25519 mode only, mutually exclusive with <code>relay_token</code>).</td></tr>
 <tr><td><code>signing_key</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Complete <code>{secret:KEY}</code> only (<code>&lt;= 128</code>-byte key name, no <code>|url</code>) holding a 32-byte Ed25519 seed (base64, URL-safe base64, or 64-char hex). Mutually exclusive with <code>relay_token</code>.</td></tr>
 <tr><td><code>relay_token</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Complete <code>{secret:KEY}</code> only (<code>&lt;= 128</code>-byte key name, no <code>|url</code>) holding a bearer token (<code>1..=2048</code> B, no ASCII whitespace/controls) for media-free JSON (<code>&lt;= 256</code> B) wake signals.</td></tr>
+<tr><td><code>relay_token_expires_at</code></td><td>Optional <code>i64</code></td><td>Absent</td><td>Positive Unix seconds metadata for bearer relay token expiry. KeepPeek enforces the earlier of this value and the JWT <code>exp</code> claim. Mutually exclusive with Ed25519 fields.</td></tr>
 </tbody>
 </table>
 </div>
-<p>Pairing must be either <strong>all absent</strong> (unpaired) or <code>service_origin</code> + <code>nvr_id</code> plus <strong>either</strong> <code>(signing_key_version, signing_key)</code> <strong>or</strong> <code>relay_token</code>. Settings responses, status, logs, and Prometheus metrics never expose <code>service_origin</code>, <code>nvr_id</code>, signing keys, or relay tokens. Durable runtime state (aliases, newest-only pending and claimed intents, rolling <code>120</code>/hour and <code>500</code>/day limits, <code>3</code>/hour test limits, monotonic clock floor) lives in <code>cloud-notifications.db</code> under <code>storage.long_term_path</code>.</p>
+<p>Production builds always send outbound signals to the hardcoded HTTPS origin <code>https://keeppeek.app</code>. The configuration rejects <code>service_origin</code>. Pairing must be either unpaired (all auth fields absent, with optional <code>nvr_id</code>) or <code>nvr_id</code> plus <strong>either</strong> <code>(signing_key_version, signing_key)</code> <strong>or</strong> <code>relay_token</code> (with optional <code>relay_token_expires_at</code>). Settings responses, logs, and Prometheus metrics never expose signing keys or relay tokens. Status responses expose <code>nvr_id</code> and <code>relay_token_expires_at</code> only to Administrators on the control channel or to authenticated users (User or Administrator role) on <code>GET /cloud-notifications/status</code>. Durable runtime state (aliases, newest-only pending and claimed intents, rolling <code>120</code>/hour and <code>500</code>/day limits, <code>3</code>/hour test limits, monotonic clock floor) lives in <code>cloud-notifications.db</code> under <code>storage.long_term_path</code>.</p>
 <h2 id="operational-events"><a class="header" href="#operational-events">Operational events</a></h2>
 <p><strong>Type:</strong> <code>OperationalEventsConfig</code> &amp; <code>OperationalEventOverride</code> | <strong>Sections:</strong> <code>[operational_events]</code> &amp; <code>[operational_events.cameras."&lt;camera-id-or-ip&gt;"]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a></p>
 <div class="table-wrapper">

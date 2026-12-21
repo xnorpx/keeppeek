@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-de74b240.js";
+            window.path_to_searchindex_js = "searchindex-034583e1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -247,7 +247,14 @@
 <p>Titles cap at 250 characters, bodies at 1,024, deep links at 512, and JPEG attachments at <strong>4 MiB</strong> (below Pushover’s 5 MiB limit). Templates support <code>{{source.name}}</code> and <code>{{source.id}}</code>. Requests use TLS-trusted HTTPS, a 5-second timeout, zero redirects, and at least 5 seconds between retries.</p>
 <h2 id="bounded-keeppeek-service-mobile-push-signaling"><a class="header" href="#bounded-keeppeek-service-mobile-push-signaling">Bounded Keeppeek Service mobile push signaling</a></h2>
 <p>When the server advertises <code>keeppeek.cloud-notifications.v1</code>, Administrators can enable the optional <code>keeppeek_service</code> rule action (<strong>Keeppeek Service</strong> in the UI) for compact mobile push signaling. Both signaling and direct still-image previews default to off (<code>enabled = false</code>, <code>image_previews_enabled = false</code>) under <code>[cloud_notifications]</code> in <code>config.toml</code>.</p>
-<p>Pairing requires a canonical HTTPS <code>service_origin</code>, a 16-byte <code>nvr_id</code>, and <strong>either</strong> Ed25519 mode (<code>signing_key_version &gt;= 1</code> plus <code>signing_key = "{secret:KEY}"</code>) <strong>or</strong> bearer relay mode (<code>relay_token = "{secret:KEY}"</code>). Both modes are mutually exclusive, and secret values live only in <code>secrets.toml</code>.</p>
+<p>Production builds always send outbound signals to the hardcoded HTTPS origin <code>https://keeppeek.app</code>. The configuration rejects <code>service_origin</code>. Pairing requires a 16-byte <code>nvr_id</code> and <strong>either</strong> Ed25519 mode (<code>signing_key_version &gt;= 1</code> plus <code>signing_key = "{secret:KEY}"</code>) <strong>or</strong> bearer relay mode (<code>relay_token = "{secret:KEY}"</code>, with optional <code>relay_token_expires_at</code>). Both modes are mutually exclusive, and secret values live only in <code>secrets.toml</code>.</p>
+<p>Authenticated users (User or Administrator role) can also manage bearer pairing over HTTP (<code>Cache-Control: no-store</code>, CSRF-protected for cookie sessions):</p>
+<ul>
+<li><code>GET /cloud-notifications/status</code>: returns pairing status, lazily generated stable <code>nvr_id</code>, token expiry metadata, and rolling counters.</li>
+<li><code>PUT /cloud-notifications/pairing</code>: checks a compact ES256 Relay JWT (<code>iss</code>, <code>aud</code>, <code>scope</code>, <code>nvr_id</code>, <code>exp</code>), writes it to <code>secrets.toml</code> as <code>KEEPPEEK_PUSH_RELAY_TOKEN</code>, and updates <code>config.toml</code> atomically with <code>expected_revision</code>.</li>
+<li><code>DELETE /cloud-notifications/pairing</code>: clears pairing, disables signaling, and deletes <code>KEEPPEEK_PUSH_RELAY_TOKEN</code> from <code>secrets.toml</code>.</li>
+<li><code>POST /cloud-notifications/test</code>: sends one media-free test signal (separate <code>3</code>/hour cap) and returns the generated <code>cloud_event_id</code>.</li>
+</ul>
 <p>Manage the runtime in <strong>Settings → Notifications</strong> under <strong>Bounded mobile push signaling</strong>:</p>
 <ul>
 <li>Toggle <strong>Enable Keeppeek Service signaling</strong> and optionally <strong>Allow private direct still-image previews</strong> (requires active signaling and pairing), then select <strong>Save cloud settings</strong>.</li>
