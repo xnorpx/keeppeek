@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-485acb63.js";
+            window.path_to_searchindex_js = "searchindex-de74b240.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -182,7 +182,7 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="get-started"><a class="header" href="#get-started">Get started</a></h1>
-<p>Install KeepPeek on Linux, macOS, or Windows, verify local recording storage, and open a live camera wall. Connect local IP cameras right away, or try four built-in free public demo cameras in 60 seconds with no camera hardware. First-run setup requires <strong>Administrator</strong> access, which trusted local networks grant by default.</p>
+<p>Install KeepPeek on Linux, macOS, or Windows, verify local recording storage, and open a live camera wall. Connect local IP cameras right away, or try three built-in free public demo cameras in 60 seconds with no camera hardware. First-run setup requires <strong>Administrator</strong> access, which trusted local networks grant by default.</p>
 <blockquote>
 <p><strong>Pre-1.0.0:</strong> KeepPeek is pre-<code>1.0.0</code>, so the API and configuration can introduce breaking changes in minor releases. Review <a href="./release-readiness.html">Release readiness and known limitations</a> before deploying.</p>
 </blockquote>
@@ -286,7 +286,7 @@ sc.exe qc KeepPeekService
 </video>
 <h2 id="try-keeppeek-in-60-seconds-free-public-demo-cameras"><a class="header" href="#try-keeppeek-in-60-seconds-free-public-demo-cameras">Try KeepPeek in 60 seconds (Free public demo cameras)</a></h2>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="./images/screens/06-camera-wizard-catalog.png" alt="KeepPeek Add Camera wizard and Free public demo cameras"><span class="img-wrapper"><img src="./images/screens/06-camera-wizard-catalog.png" alt="KeepPeek Add Camera wizard and Free public demo cameras"></span></label></p>
-<p>Test live WebRTC playback, multi-camera walls, and digital zoom before connecting physical IP cameras. <strong>Add camera</strong> (<code>/cameras/new</code>) includes four curated, unauthenticated public H.264 RTSP demo streams:</p>
+<p>Test live WebRTC playback, multi-camera walls, and digital zoom before connecting physical IP cameras. <strong>Add camera</strong> (<code>/cameras/new</code>) includes three curated, unauthenticated public H.264 RTSP demo streams:</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -294,7 +294,6 @@ sc.exe qc KeepPeekService
 </thead>
 <tbody>
 <tr><td><strong>Strbske Pleso</strong></td><td>Slovakia</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
-<tr><td><strong>UC San Diego</strong></td><td>USA</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
 <tr><td><strong>Western Cape</strong></td><td>South Africa</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
 <tr><td><strong>Vaison-La-Romaine</strong></td><td>France</td><td>Retina RTSP over TCP, <code>main</code>-only (<code>sub_rtsp_url</code> unset), <code>event-only</code> (<code>30 s</code> clips)</td></tr>
 </tbody>
@@ -302,7 +301,7 @@ sc.exe qc KeepPeekService
 </div>
 <ol>
 <li>Open <strong>Cameras → Add camera</strong> (<code>/cameras/new</code>).</li>
-<li>Select <strong>Add 4 free demo cameras</strong> in the header bar. Alternatively, scroll to <strong>Free public demo cameras</strong>, toggle individual streams (<strong>Select all</strong> / <strong>Clear</strong>), and select <strong>Add selected (N)</strong>.</li>
+<li>Select <strong>Add 3 free demo cameras</strong> in the header bar. Alternatively, scroll to <strong>Free public demo cameras</strong>, toggle individual streams (<strong>Select all</strong> / <strong>Clear</strong>), and select <strong>Add selected (N)</strong>.</li>
 <li>KeepPeek saves each camera as <code>main</code>-only (<code>sub_rtsp_url</code> unset) with <code>recording_mode = "event-only"</code>, <code>event_recording_duration_secs = 30</code>, and <code>record_generic_motion_events = false</code>. Each camera opens one RTSP session. KeepPeek skips already configured IPs and opens <code>/cameras</code>. Switch to <strong>Dashboard</strong> (<code>/</code>) to watch the live multi-camera WebRTC wall.</li>
 </ol>
 <blockquote>
