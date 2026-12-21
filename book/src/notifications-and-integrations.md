@@ -71,7 +71,7 @@ When the server advertises `keeppeek.cloud-notifications.v1`, Administrators can
 
 Production builds always send outbound signals to the hardcoded HTTPS origin `https://keeppeek.app`. The configuration rejects `service_origin`. Pairing requires a 16-byte `nvr_id` and **either** Ed25519 mode (`signing_key_version >= 1` plus `signing_key = "{secret:KEY}"`) **or** bearer relay mode (`relay_token = "{secret:KEY}"`, with optional `relay_token_expires_at`). Both modes are mutually exclusive, and secret values live only in `secrets.toml`.
 
-Administrators can also manage bearer pairing over HTTP (`Cache-Control: no-store`, CSRF-protected for cookie sessions):
+Authenticated users (User or Administrator role) can also manage bearer pairing over HTTP (`Cache-Control: no-store`, CSRF-protected for cookie sessions):
 
 - `GET /cloud-notifications/status`: returns pairing status, lazily generated stable `nvr_id`, token expiry metadata, and rolling counters.
 - `PUT /cloud-notifications/pairing`: checks a compact ES256 Relay JWT (`iss`, `aud`, `scope`, `nvr_id`, `exp`), writes it to `secrets.toml` as `KEEPPEEK_PUSH_RELAY_TOKEN`, and updates `config.toml` atomically with `expected_revision`.

@@ -610,6 +610,11 @@ const expectedBackupHttpPaths = ['/config/export', '/config/apply'];
 const expectedInternalHttpPaths: string[] = [];
 const expectedReportingHttpPaths: string[] = [];
 const expectedMcpHttpPaths = ['/mcp', '/mcp/secret-entry'];
+const expectedCloudNotificationsHttpPaths = [
+	'/cloud-notifications/status',
+	'/cloud-notifications/pairing',
+	'/cloud-notifications/test'
+];
 if (positioningContract.httpPaths.join('|') !== expectedHttpPaths.join('|')) {
 	throw new Error('Board 01 HTTP boundary changed');
 }
@@ -641,7 +646,8 @@ if (
 		...expectedAuthenticationHttpPaths,
 		...expectedHttpPaths,
 		...expectedReportingHttpPaths,
-		...expectedMcpHttpPaths
+		...expectedMcpHttpPaths,
+		...expectedCloudNotificationsHttpPaths
 	].join('|')
 ) {
 	throw new Error('OpenAPI exposes a noncanonical Board 01 HTTP path');
@@ -663,9 +669,9 @@ if (
 const serverSource = await readFile(resolve('..', 'src/server.rs'), 'utf8');
 const serverPaths = [
 	...new Set(
-		[...serverSource.matchAll(/\((?:GET|POST|PUT|OPTIONS)\) \((\/[a-z-]+(?:\/[a-z-]+)*)\)/g)].map(
-			(match) => match[1]
-		)
+		[
+			...serverSource.matchAll(/\((?:GET|POST|PUT|DELETE|OPTIONS)\) \((\/[a-z-]+(?:\/[a-z-]+)*)\)/g)
+		].map((match) => match[1])
 	)
 ];
 if (
@@ -675,7 +681,8 @@ if (
 		...expectedInternalHttpPaths,
 		...expectedBackupHttpPaths,
 		...expectedReportingHttpPaths,
-		...expectedMcpHttpPaths
+		...expectedMcpHttpPaths,
+		...expectedCloudNotificationsHttpPaths
 	].join('|')
 ) {
 	throw new Error('Rust router exposes a noncanonical Board 01 HTTP path');

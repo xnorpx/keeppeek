@@ -743,7 +743,7 @@ fn now_unix_secs() -> i64 {
 }
 
 #[test]
-fn admin_http_routes_reject_user_role_and_wrong_methods() {
+fn http_routes_allow_user_role_reject_unauthenticated_and_wrong_methods() {
     let (dir, state, runtime, _cloud, catalog) = setup_server("http-auth", false);
     let (_router, router_tx) = crate::runtime::Router::new().unwrap();
     let user_cred = state
@@ -765,19 +765,78 @@ fn admin_http_routes_reject_user_role_and_wrong_methods() {
             401,
             "{method} {path} must reject unauthenticated remote request"
         );
-        let user_req = Request::fake_https_from(
-            remote,
-            method,
-            path,
-            vec![("Authorization".to_owned(), format!("Bearer {user_key}"))],
-            Vec::new(),
-        );
-        assert_eq!(
-            handle_request(&user_req, &router_tx, &state).status_code,
-            403,
-            "{method} {path} must reject User role"
-        );
     }
+
+    let auth_header = ("Authorization".to_owned(), format!("Bearer {user_key}"));
+    let status_req = Request::fake_https_from(
+        remote,
+        "GET",
+        "/cloud-notifications/status",
+        vec![auth_header.clone()],
+        Vec::new(),
+    );
+    let (status_code, initial, _) =
+        read_json_response(handle_request(&status_req, &router_tx, &state));
+    assert_eq!(status_code, 200, "GET status must allow User role");
+    let nvr_id = initial["nvr_id"].as_str().unwrap().to_owned();
+
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let valid_jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+    let put_body = serde_json::to_vec(&json!({
+        "expected_revision": 0,
+        "nvr_id": nvr_id,
+        "relay_token": valid_jwt,
+        "relay_token_expires_at": future_exp,
+        "enabled": true
+    }))
+    .unwrap();
+    let put_req = Request::fake_https_from(
+        remote,
+        "PUT",
+        "/cloud-notifications/pairing",
+        vec![
+            auth_header.clone(),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ],
+        put_body,
+    );
+    assert_eq!(
+        handle_request(&put_req, &router_tx, &state).status_code,
+        200,
+        "PUT pairing must allow User role"
+    );
+
+    let test_req = Request::fake_https_from(
+        remote,
+        "POST",
+        "/cloud-notifications/test",
+        vec![auth_header.clone()],
+        Vec::new(),
+    );
+    assert_eq!(
+        handle_request(&test_req, &router_tx, &state).status_code,
+        200,
+        "POST test must allow User role"
+    );
+
+    let delete_req = Request::fake_https_from(
+        remote,
+        "DELETE",
+        "/cloud-notifications/pairing",
+        vec![auth_header],
+        Vec::new(),
+    );
+    assert_eq!(
+        handle_request(&delete_req, &router_tx, &state).status_code,
+        204,
+        "DELETE pairing must allow User role"
+    );
 
     for (method, path, allow) in [
         ("POST", "/cloud-notifications/status", "GET, OPTIONS"),

@@ -435,7 +435,7 @@ struct HttpTestResponse {
     failure: &'static str,
 }
 
-/// Handles `GET /cloud-notifications/status` for an authenticated Administrator.
+/// Handles `GET /cloud-notifications/status` for an authenticated user.
 pub(super) fn http_get_status(state: &ServerState) -> Response {
     let Some(cloud) = state.cloud_notifications.as_ref() else {
         return no_store(api_status(
@@ -450,7 +450,7 @@ pub(super) fn http_get_status(state: &ServerState) -> Response {
     }
 }
 
-/// Handles `PUT /cloud-notifications/pairing` for an authenticated Administrator.
+/// Handles `PUT /cloud-notifications/pairing` for an authenticated user.
 pub(super) fn http_put_pairing(
     request: &Request,
     state: &ServerState,
@@ -485,7 +485,7 @@ pub(super) fn http_put_pairing(
     }
 }
 
-/// Handles `DELETE /cloud-notifications/pairing` for an authenticated Administrator.
+/// Handles `DELETE /cloud-notifications/pairing` for an authenticated user.
 pub(super) fn http_delete_pairing(
     state: &ServerState,
     identity: &AuthenticatedApiRequest,
@@ -515,7 +515,7 @@ pub(super) fn http_delete_pairing(
     }
 }
 
-/// Handles `POST /cloud-notifications/test` for an authenticated Administrator.
+/// Handles `POST /cloud-notifications/test` for an authenticated user.
 pub(super) fn http_post_test(state: &ServerState, identity: &AuthenticatedApiRequest) -> Response {
     let Some(cloud) = state.cloud_notifications.as_ref() else {
         return no_store(api_status(

@@ -12098,22 +12098,22 @@ fn handle_request(
             mcp_secret_handoff::handle_post(request, state)
         },
         (GET) (/cloud-notifications/status) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |_| {
+            authenticated_api_request(request, state, true, AccessRole::User, |_| {
                 cloud_notifications::http_get_status(state)
             })
         },
         (PUT) (/cloud-notifications/pairing) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
                 cloud_notifications::http_put_pairing(request, state, &identity)
             })
         },
         (DELETE) (/cloud-notifications/pairing) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
                 cloud_notifications::http_delete_pairing(state, &identity)
             })
         },
         (POST) (/cloud-notifications/test) => {
-            authenticated_api_request(request, state, true, AccessRole::Administrator, |identity| {
+            authenticated_api_request(request, state, true, AccessRole::User, |identity| {
                 cloud_notifications::http_post_test(state, &identity)
             })
         },

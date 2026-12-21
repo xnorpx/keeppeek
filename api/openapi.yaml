@@ -795,7 +795,7 @@ paths:
       operationId: getCloudNotificationsStatus
       summary: Read cloud push pairing state, token expiry, and stable NVR ID
       description: >-
-        Requires Administrator role. Lazily generates and persists a canonical UUID
+        Requires an authenticated user (User or Administrator role). Lazily generates and persists a canonical UUID
         nvr_id on first call so multiple Apple devices share the same NVR identity.
         Responses use Cache-Control no-store and never return relay_token.
       responses:
@@ -816,7 +816,7 @@ paths:
       operationId: putCloudNotificationsPairing
       summary: Provision or rotate the Push Relay JWT and enablement
       description: >-
-        Requires Administrator role, Content-Type application/json, and body at most
+        Requires an authenticated user (User or Administrator role), Content-Type application/json, and body at most
         4096 bytes. Rejects unknown fields including service_origin because the relay
         origin is hardcoded. Validates JWT issuer, audience, scope, nvr_id, and
         expiry locally before writing secrets.toml and config.toml atomically.
@@ -855,7 +855,7 @@ paths:
       operationId: deleteCloudNotificationsPairing
       summary: Unlink the NVR and remove the stored Push Relay JWT
       description: >-
-        Requires Administrator role. Removes KEEPPEEK_PUSH_RELAY_TOKEN from
+        Requires an authenticated user (User or Administrator role). Removes KEEPPEEK_PUSH_RELAY_TOKEN from
         secrets.toml, clears pairing metadata in config.toml, disables cloud
         notifications, preserves nvr_id, and cancels pending intents.
       responses:
@@ -872,7 +872,7 @@ paths:
       operationId: testCloudNotifications
       summary: Send one rate-limited test signal to the hardcoded push relay
       description: >-
-        Requires Administrator role. Uses a separate 3-per-hour budget and returns
+        Requires an authenticated user (User or Administrator role). Uses a separate 3-per-hour budget and returns
         the opaque cloud_event_id sent to the relay.
       responses:
         "200":
