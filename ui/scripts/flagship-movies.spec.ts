@@ -332,20 +332,20 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 
 	it('uses live public streams at or above the 2-stream reachability boundary', () => {
 		expect(MIN_REACHABLE_PUBLIC_DEMO_CAMERAS).toBe(2);
-		expect(PUBLIC_DEMO_CAMERAS).toHaveLength(4);
+		expect(PUBLIC_DEMO_CAMERAS).toHaveLength(3);
 
 		const atBoundary = evaluatePublicDemoReachability(makeSamples(2), {
 			offlineFallbackAllowed: false
 		});
 		expect(atBoundary.mode).toBe('live-public-streams');
 		expect(atBoundary.reachableCameras).toHaveLength(2);
-		expect(atBoundary.unreachableCameras).toHaveLength(2);
+		expect(atBoundary.unreachableCameras).toHaveLength(1);
 
-		const allLive = evaluatePublicDemoReachability(makeSamples(4), {
+		const allLive = evaluatePublicDemoReachability(makeSamples(3), {
 			offlineFallbackAllowed: false
 		});
 		expect(allLive.mode).toBe('live-public-streams');
-		expect(allLive.reachableCameras).toHaveLength(4);
+		expect(allLive.reachableCameras).toHaveLength(3);
 	});
 
 	it('switches cleanly to offline fallback when allowed or forced, and fails clearly when disallowed', () => {
@@ -355,7 +355,7 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		expect(fallback.mode).toBe('offline-fallback');
 		expect(fallback.reachableCameras).toHaveLength(1);
 
-		const forced = evaluatePublicDemoReachability(makeSamples(4), {
+		const forced = evaluatePublicDemoReachability(makeSamples(3), {
 			offlineFallbackAllowed: true,
 			forceOfflineFallback: true
 		});
@@ -366,7 +366,7 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		).toThrow('--offline-fallback');
 
 		expect(() =>
-			evaluatePublicDemoReachability(makeSamples(4), {
+			evaluatePublicDemoReachability(makeSamples(3), {
 				offlineFallbackAllowed: true,
 				minimumReachable: 0
 			})
@@ -376,19 +376,19 @@ describe('Movie 2 public RTSP demo wizard CI resilience guard', () => {
 		expect(parseOfflineFallbackFlag([], { KEEPPEEK_DEMO_OFFLINE_FALLBACK: '1' })).toBe(true);
 		expect(parseOfflineFallbackFlag([], {})).toBe(false);
 		expect(publicDemoWizardStory.demo.narration.script).toContain('Slovakia');
-		expect(publicDemoWizardStory.demo.narration.script).toContain('San Diego');
+		expect(publicDemoWizardStory.demo.narration.script).toContain('South Africa');
 
 		const publicIps = new Set(PUBLIC_DEMO_CAMERAS.map((camera) => camera.ip));
 		expect(
 			isTransientPublicCameraConsoleError(
-				'Unable to configure shared live view Error: Camera 132.239.12.145 has no live source session.\n    at LivePeer.subscribeTrack',
+				'Unable to configure shared live view Error: Camera 196.21.92.82 has no live source session.\n    at LivePeer.subscribeTrack',
 				'live-public-streams',
 				publicIps
 			)
 		).toBe(true);
 		expect(
 			isTransientPublicCameraConsoleError(
-				'Unable to configure shared live view Error: Camera 132.239.12.145 has no live source session.',
+				'Unable to configure shared live view Error: Camera 196.21.92.82 has no live source session.',
 				'offline-fallback',
 				publicIps
 			)
