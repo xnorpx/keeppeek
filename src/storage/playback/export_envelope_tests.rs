@@ -270,9 +270,10 @@ fn encoded_samples_are_read_only_within_the_remaining_preparation_budget() {
     );
     let header = track.sample_header(1).unwrap().unwrap();
     assert!(header.bytes.is_empty());
-    assert!(limited_export::read_payload(&mut reader, 1, 1, Some(4)).is_err());
+    let mut arena = bytes::BytesMut::new();
+    assert!(limited_export::read_payload(&mut reader, &mut arena, 1, 1, Some(4)).is_err());
     assert_eq!(
-        limited_export::read_payload(&mut reader, 1, 1, Some(5))
+        limited_export::read_payload(&mut reader, &mut arena, 1, 1, Some(5))
             .unwrap()
             .len(),
         5
@@ -287,7 +288,9 @@ fn bounded_export_removes_an_incomplete_file_and_publishes_at_the_exact_budget()
     let file = std::fs::File::open(&input).unwrap();
     let size = file.metadata().unwrap().len();
     let mut reader = mp4::Mp4Reader::read_header(file, size).unwrap();
-    let payload_error = limited_export::read_payload(&mut reader, 1, 1, Some(4)).unwrap_err();
+    let mut arena = bytes::BytesMut::new();
+    let payload_error =
+        limited_export::read_payload(&mut reader, &mut arena, 1, 1, Some(4)).unwrap_err();
     assert_eq!(
         payload_error.to_string(),
         crate::test_support::guest_range_recovery_messages()["byteLimit"]

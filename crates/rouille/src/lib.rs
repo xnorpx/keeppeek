@@ -96,6 +96,7 @@ pub use crate::log::{log, log_custom};
 pub use crate::response::{Response, ResponseBody};
 pub use tiny_http::ReadWrite;
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::io::Cursor;
@@ -630,60 +631,12 @@ where
             let _ = request.respond(tiny_http::Response::empty(tiny_http::StatusCode(503)));
             return;
         }
-        // We spawn a thread so that requests are processed in parallel.
         let handler = self.handler.clone();
-        self.executor.execute(|| {
-            // Small helper struct that makes it possible to put
-            // a `tiny_http::Request` inside a `Box<Read>`.
-            struct RequestRead(Arc<Mutex<Option<tiny_http::Request>>>);
-            impl Read for RequestRead {
-                #[inline]
-                fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-                    self.0
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .unwrap()
-                        .as_reader()
-                        .read(buf)
-                }
-            }
+        self.executor.execute(move || {
+            let (tiny_http_slot, rouille_request) = build_rouille_request(request);
 
-            // Building the `Request` object.
-            let tiny_http_request;
-            let rouille_request = {
-                let response_abort = request.response_abort_handle();
-                let https = request.secure();
-                let url = request.url().to_owned();
-                let method = request.method().as_str().to_owned();
-                let headers = request
-                    .headers()
-                    .iter()
-                    .map(|h| (h.field.to_string(), h.value.clone().into()))
-                    .collect();
-                let remote_addr = request.remote_addr().copied();
-
-                tiny_http_request = Arc::new(Mutex::new(Some(request)));
-                let data = Arc::new(Mutex::new(Some(
-                    Box::new(RequestRead(tiny_http_request.clone())) as Box<_>,
-                )));
-
-                Request {
-                    response_abort,
-                    url,
-                    method,
-                    headers,
-                    https,
-                    data,
-                    remote_addr,
-                }
-            };
-
-            // Calling the handler ; this most likely takes a lot of time.
-            // If the handler panics, we build a dummy response.
-            let mut rouille_response = {
-                // We don't use the `rouille_request` anymore after the panic, so it's ok to assert
-                // it's unwind safe.
+            // Calling the handler; if it panics, return a 500 response.
+            let rouille_response = {
                 let rouille_request = AssertUnwindSafe(rouille_request);
                 let res = panic::catch_unwind(move || {
                     let rouille_request = rouille_request;
@@ -699,50 +652,120 @@ where
                 })
             };
 
-            // writing the response
-            let (res_data, res_len) = rouille_response.data.into_reader_and_size();
-            let mut response = tiny_http::Response::empty(rouille_response.status_code)
-                .with_data(res_data, res_len);
-            if res_len.is_some() {
-                response = response.with_chunked_threshold(usize::MAX);
-            }
-
-            let mut upgrade_header = "".into();
-
-            for (key, value) in rouille_response.headers {
-                if key.eq_ignore_ascii_case("Content-Length") {
-                    continue;
-                }
-
-                if key.eq_ignore_ascii_case("Upgrade") {
-                    upgrade_header = value;
-                    continue;
-                }
-
-                if let Ok(header) = tiny_http::Header::from_bytes(key.as_bytes(), value.as_bytes())
-                {
-                    response.add_header(header);
-                } else {
-                    // TODO: ?
-                }
-            }
-
-            if let Some(ref mut upgrade) = rouille_response.upgrade {
-                let trq = tiny_http_request.lock().unwrap().take().unwrap();
-                let socket = trq.upgrade(&upgrade_header, response);
-                upgrade.build(socket);
-            } else {
-                // We don't really care if we fail to send the response to the client, as there's
-                // nothing we can do anyway.
-                let _ = tiny_http_request
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .unwrap()
-                    .respond(response);
-            }
+            let trq = tiny_http_slot.lock().unwrap().request.take().unwrap();
+            send_tiny_http_response(trq, rouille_response);
         });
     }
+}
+
+fn tiny_http_method_cow(method: &tiny_http::Method) -> Cow<'static, str> {
+    match method {
+        tiny_http::Method::Get => Cow::Borrowed("GET"),
+        tiny_http::Method::Head => Cow::Borrowed("HEAD"),
+        tiny_http::Method::Post => Cow::Borrowed("POST"),
+        tiny_http::Method::Put => Cow::Borrowed("PUT"),
+        tiny_http::Method::Delete => Cow::Borrowed("DELETE"),
+        tiny_http::Method::Connect => Cow::Borrowed("CONNECT"),
+        tiny_http::Method::Options => Cow::Borrowed("OPTIONS"),
+        tiny_http::Method::Trace => Cow::Borrowed("TRACE"),
+        tiny_http::Method::Patch => Cow::Borrowed("PATCH"),
+        tiny_http::Method::NonStandard(s) => Cow::Owned(s.as_str().to_owned()),
+    }
+}
+
+fn build_rouille_request(
+    mut request: tiny_http::Request,
+) -> (Arc<Mutex<TinyHttpRequestSlot>>, Request) {
+    let https = request.secure();
+    let url = request.take_url();
+    let method = tiny_http_method_cow(request.method());
+    let headers = RequestHeaders::TinyHttp(request.take_headers());
+    let remote_addr = request.remote_addr().copied();
+    let slot = Arc::new(Mutex::new(TinyHttpRequestSlot {
+        request: Some(request),
+        body_taken: false,
+    }));
+    let rouille_request = Request {
+        url,
+        method,
+        headers,
+        https,
+        data: RequestDataSource::TinyHttp(Arc::clone(&slot)),
+        remote_addr,
+    };
+    (slot, rouille_request)
+}
+
+fn send_tiny_http_response(trq: tiny_http::Request, mut rouille_response: Response) {
+    if rouille_response.upgrade.is_none()
+        && let Some(body) = rouille_response.data.as_bytes()
+    {
+        let _ = trq.respond_bytes(
+            tiny_http::StatusCode(rouille_response.status_code),
+            &rouille_response.headers,
+            body,
+        );
+        return;
+    }
+
+    let (res_data, res_len) = rouille_response.data.into_reader_and_size();
+    let mut response =
+        tiny_http::Response::empty(rouille_response.status_code).with_data(res_data, res_len);
+    if res_len.is_some() {
+        response = response.with_chunked_threshold(usize::MAX);
+    }
+
+    let mut upgrade_header: Cow<'static, str> = Cow::Borrowed("");
+
+    for (key, value) in rouille_response.headers {
+        if key.eq_ignore_ascii_case("Content-Length") {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("Upgrade") {
+            upgrade_header = value;
+            continue;
+        }
+        let header = match (key, value) {
+            (Cow::Owned(k), Cow::Owned(v)) => {
+                tiny_http::Header::from_bytes(k.into_bytes(), v.into_bytes())
+            }
+            (Cow::Owned(k), Cow::Borrowed(v)) => {
+                tiny_http::Header::from_bytes(k.into_bytes(), v.as_bytes())
+            }
+            (Cow::Borrowed(k), Cow::Owned(v)) => {
+                tiny_http::Header::from_bytes(k.as_bytes(), v.into_bytes())
+            }
+            (Cow::Borrowed(k), Cow::Borrowed(v)) => {
+                tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes())
+            }
+        };
+        if let Ok(header) = header {
+            response.add_header(header);
+        }
+    }
+
+    if let Some(ref mut upgrade) = rouille_response.upgrade {
+        let socket = trq.upgrade(&upgrade_header, response);
+        upgrade.build(socket);
+    } else {
+        let _ = trq.respond(response);
+    }
+}
+
+struct TinyHttpRequestSlot {
+    request: Option<tiny_http::Request>,
+    body_taken: bool,
+}
+
+#[derive(Clone)]
+enum RequestDataSource {
+    TinyHttp(Arc<Mutex<TinyHttpRequestSlot>>),
+    Fake(Arc<Mutex<Option<Vec<u8>>>>),
+}
+
+enum RequestBodyInner {
+    TinyHttp(Arc<Mutex<TinyHttpRequestSlot>>),
+    Fake(Cursor<Vec<u8>>),
 }
 
 /// Trait for objects that can take ownership of a raw connection to the client data.
@@ -753,17 +776,22 @@ pub trait Upgrade {
     fn build(&mut self, socket: Box<dyn ReadWrite + Send>);
 }
 
+#[derive(Debug, Clone)]
+enum RequestHeaders {
+    TinyHttp(Vec<tiny_http::Header>),
+    Owned(Vec<(String, String)>),
+}
+
 /// Represents a request that your handler must answer to.
 ///
 /// This can be either a real request (received by the HTTP server) or a mock object created with
 /// one of the `fake_*` constructors.
 pub struct Request {
-    response_abort: Option<ResponseAbortHandle>,
-    method: String,
+    method: Cow<'static, str>,
     url: String,
-    headers: Vec<(String, String)>,
+    headers: RequestHeaders,
     https: bool,
-    data: Arc<Mutex<Option<Box<dyn Read + Send>>>>,
+    data: RequestDataSource,
     remote_addr: Option<SocketAddr>,
 }
 
@@ -783,7 +811,15 @@ impl Request {
     /// Returns a connection abort handle until this response writer closes.
     /// Fake requests have no underlying connection and return None.
     pub fn response_abort_handle(&self) -> Option<ResponseAbortHandle> {
-        self.response_abort.clone()
+        match &self.data {
+            RequestDataSource::TinyHttp(slot) => slot
+                .lock()
+                .unwrap()
+                .request
+                .as_mut()
+                .and_then(tiny_http::Request::response_abort_handle),
+            RequestDataSource::Fake(_) => None,
+        }
     }
 
     /// Builds a fake HTTP request to be used during tests.
@@ -795,16 +831,15 @@ impl Request {
         U: Into<String>,
         M: Into<String>,
     {
-        let data = Arc::new(Mutex::new(Some(Box::new(Cursor::new(data)) as Box<_>)));
+        let data = RequestDataSource::Fake(Arc::new(Mutex::new(Some(data))));
         let remote_addr = Some("127.0.0.1:12345".parse().unwrap());
 
         Self {
-            response_abort: None,
             url: url.into(),
-            method: method.into(),
+            method: Cow::Owned(method.into()),
             https: false,
             data,
-            headers,
+            headers: RequestHeaders::Owned(headers),
             remote_addr,
         }
     }
@@ -821,15 +856,14 @@ impl Request {
         U: Into<String>,
         M: Into<String>,
     {
-        let data = Arc::new(Mutex::new(Some(Box::new(Cursor::new(data)) as Box<_>)));
+        let data = RequestDataSource::Fake(Arc::new(Mutex::new(Some(data))));
 
         Self {
-            response_abort: None,
             url: url.into(),
-            method: method.into(),
+            method: Cow::Owned(method.into()),
             https: false,
             data,
-            headers,
+            headers: RequestHeaders::Owned(headers),
             remote_addr: Some(from),
         }
     }
@@ -848,16 +882,15 @@ impl Request {
         U: Into<String>,
         M: Into<String>,
     {
-        let data = Arc::new(Mutex::new(Some(Box::new(Cursor::new(data)) as Box<_>)));
+        let data = RequestDataSource::Fake(Arc::new(Mutex::new(Some(data))));
         let remote_addr = Some("127.0.0.1:12345".parse().unwrap());
 
         Self {
-            response_abort: None,
             url: url.into(),
-            method: method.into(),
+            method: Cow::Owned(method.into()),
             https: true,
             data,
-            headers,
+            headers: RequestHeaders::Owned(headers),
             remote_addr,
         }
     }
@@ -874,15 +907,14 @@ impl Request {
         U: Into<String>,
         M: Into<String>,
     {
-        let data = Arc::new(Mutex::new(Some(Box::new(Cursor::new(data)) as Box<_>)));
+        let data = RequestDataSource::Fake(Arc::new(Mutex::new(Some(data))));
 
         Self {
-            response_abort: None,
             url: url.into(),
-            method: method.into(),
+            method: Cow::Owned(method.into()),
             https: true,
             data,
-            headers,
+            headers: RequestHeaders::Owned(headers),
             remote_addr: Some(from),
         }
     }
@@ -912,10 +944,9 @@ impl Request {
         // TODO: url-encoded characters in the prefix are not implemented
         assert!(self.url.starts_with(prefix));
         Some(Self {
-            response_abort: self.response_abort.clone(),
             method: self.method.clone(),
             url: self.url[prefix.len()..].to_owned(),
-            headers: self.headers.clone(), // TODO: expensive
+            headers: self.headers.clone(),
             https: self.https,
             data: self.data.clone(),
             remote_addr: self.remote_addr,
@@ -1012,11 +1043,16 @@ impl Request {
 
     /// Returns the value of a GET parameter or None if it doesn't exist.
     pub fn get_param(&self, param_name: &str) -> Option<String> {
-        let name_pattern = &format!("{param_name}=");
         let param_pairs = self.raw_query_string().split('&');
         param_pairs
-            .filter(|pair| pair.starts_with(name_pattern) || pair == &param_name)
-            .map(|pair| pair.split('=').nth(1).unwrap_or(""))
+            .filter_map(|pair| {
+                let rest = pair.strip_prefix(param_name)?;
+                if rest.is_empty() {
+                    Some("")
+                } else {
+                    rest.strip_prefix('=')
+                }
+            })
             .next()
             .map(|value| {
                 percent_encoding::percent_decode(value.replace('+', " ").as_bytes())
@@ -1030,18 +1066,26 @@ impl Request {
     /// Returns `None` if no such header could be found.
     #[inline]
     pub fn header(&self, key: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|&(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| &v[..])
+        match &self.headers {
+            RequestHeaders::TinyHttp(headers) => headers
+                .iter()
+                .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(key))
+                .map(|h| h.value.as_str()),
+            RequestHeaders::Owned(headers) => headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.as_str()),
+        }
     }
 
     /// Returns a list of all the headers of the request.
     #[inline]
     pub fn headers(&self) -> HeadersIter<'_> {
-        HeadersIter {
-            iter: self.headers.iter(),
-        }
+        let inner = match &self.headers {
+            RequestHeaders::TinyHttp(headers) => HeadersIterInner::TinyHttp(headers.iter()),
+            RequestHeaders::Owned(headers) => HeadersIterInner::Owned(headers.iter()),
+        };
+        HeadersIter { inner }
     }
 
     /// Returns the state of the `DNT` (Do Not Track) header.
@@ -1100,9 +1144,22 @@ impl Request {
     /// }
     /// ```
     pub fn data(&self) -> Option<RequestBody<'_>> {
-        let reader = self.data.lock().unwrap().take();
-        reader.map(|r| RequestBody {
-            body: r,
+        let body = match &self.data {
+            RequestDataSource::TinyHttp(slot) => {
+                let mut guard = slot.lock().unwrap();
+                if guard.body_taken {
+                    return None;
+                }
+                guard.body_taken = true;
+                RequestBodyInner::TinyHttp(Arc::clone(slot))
+            }
+            RequestDataSource::Fake(data) => {
+                let bytes = data.lock().unwrap().take()?;
+                RequestBodyInner::Fake(Cursor::new(bytes))
+            }
+        };
+        Some(RequestBody {
+            body,
             marker: PhantomData,
         })
     }
@@ -1126,10 +1183,16 @@ impl Request {
     }
 }
 
+#[derive(Debug, Clone)]
+enum HeadersIterInner<'a> {
+    TinyHttp(SliceIter<'a, tiny_http::Header>),
+    Owned(SliceIter<'a, (String, String)>),
+}
+
 /// Iterator to the list of headers in a request.
 #[derive(Debug, Clone)]
 pub struct HeadersIter<'a> {
-    iter: SliceIter<'a, (String, String)>,
+    inner: HeadersIterInner<'a>,
 }
 
 impl<'a> Iterator for HeadersIter<'a> {
@@ -1137,12 +1200,20 @@ impl<'a> Iterator for HeadersIter<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.iter.next().map(|(k, v)| (&k[..], &v[..]))
+        match &mut self.inner {
+            HeadersIterInner::TinyHttp(iter) => iter
+                .next()
+                .map(|h| (h.field.as_str().as_str(), h.value.as_str())),
+            HeadersIterInner::Owned(iter) => iter.next().map(|(k, v)| (k.as_str(), v.as_str())),
+        }
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
+        match &self.inner {
+            HeadersIterInner::TinyHttp(iter) => iter.size_hint(),
+            HeadersIterInner::Owned(iter) => iter.size_hint(),
+        }
     }
 }
 
@@ -1152,14 +1223,24 @@ impl<'a> ExactSizeIterator for HeadersIter<'a> {}
 ///
 /// In order to obtain this object, call `request.data()`.
 pub struct RequestBody<'a> {
-    body: Box<dyn Read + Send>,
+    body: RequestBodyInner,
     marker: PhantomData<&'a ()>,
 }
 
 impl<'a> Read for RequestBody<'a> {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
-        self.body.read(buf)
+        match &mut self.body {
+            RequestBodyInner::TinyHttp(slot) => slot
+                .lock()
+                .unwrap()
+                .request
+                .as_mut()
+                .unwrap()
+                .as_reader()
+                .read(buf),
+            RequestBodyInner::Fake(cursor) => cursor.read(buf),
+        }
     }
 }
 
@@ -1347,6 +1428,44 @@ mod tests {
             vec![],
         );
         assert_eq!(request.do_not_track(), None);
+    }
+
+    #[test]
+    fn real_request_headers_and_lazy_abort_handle_work_across_remove_prefix() {
+        let server = Server::new("127.0.0.1:0", |request| {
+            assert_eq!(request.header("X-Test-Header"), Some("alpha"));
+            assert_eq!(request.header("x-test-header"), Some("alpha"));
+            let all_headers: Vec<_> = request.headers().collect();
+            assert!(
+                all_headers
+                    .iter()
+                    .any(|&(k, v)| k.eq_ignore_ascii_case("X-Test-Header") && v == "alpha")
+            );
+            let prefixed = request.remove_prefix("/api").unwrap();
+            assert_eq!(prefixed.raw_url(), "/ping");
+            assert_eq!(prefixed.header("x-test-header"), Some("alpha"));
+            let h1 = prefixed.response_abort_handle().unwrap();
+            let h2 = request.response_abort_handle().unwrap();
+            assert!(!h1.is_finished().unwrap());
+            assert!(!h2.is_finished().unwrap());
+            Response::text_static("pong")
+        })
+        .unwrap();
+        let addr = server.server_addr();
+        let (handle, stop_tx) = server.stoppable();
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .write_all(
+                b"GET /api/ping HTTP/1.1\r\nHost: localhost\r\nX-Test-Header: alpha\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).unwrap();
+        assert!(resp.ends_with(b"\r\n\r\npong"));
+
+        stop_tx.send(()).unwrap();
+        handle.join().unwrap();
     }
 }
 

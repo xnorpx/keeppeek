@@ -277,12 +277,15 @@ impl ApiHandshake {
     fn drain_server(&mut self) -> anyhow::Result<Instant> {
         drain_api_outputs(
             &mut self.server,
-            &self.socket,
-            self.channels,
-            &self.control,
+            ApiDrainTarget {
+                socket: &self.socket,
+                channels: self.channels,
+                control: &self.control,
+            },
             &mut self.media,
             &mut self.transport,
             &mut self.runtime,
+            Instant::now(),
         )
     }
 

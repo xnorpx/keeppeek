@@ -70,22 +70,21 @@ impl<R: Read + Seek> ReadBox<&mut R> for StscBox {
             ));
         }
         let mut entries = Vec::with_capacity(entry_count as usize);
-        for _ in 0..entry_count {
-            let first_chunk = reader.read_u32::<BigEndian>()?;
-            let samples_per_chunk = reader.read_u32::<BigEndian>()?;
+        read_table_records(reader, entry_count, entry_size, |record| {
+            let samples_per_chunk = record_u32(record, 1);
             if samples_per_chunk == 0 {
                 return Err(Error::InvalidData(
                     "stsc samples_per_chunk must be non-zero",
                 ));
             }
-            let entry = StscEntry {
-                first_chunk,
+            entries.push(StscEntry {
+                first_chunk: record_u32(record, 0),
                 samples_per_chunk,
-                sample_description_index: reader.read_u32::<BigEndian>()?,
+                sample_description_index: record_u32(record, 2),
                 first_sample: 0,
-            };
-            entries.push(entry);
-        }
+            });
+            Ok(())
+        })?;
 
         let mut sample_id = 1;
         for i in 0..entry_count {

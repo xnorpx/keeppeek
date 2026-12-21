@@ -61,10 +61,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for StcoBox {
             ));
         }
         let mut entries = Vec::with_capacity(entry_count as usize);
-        for _i in 0..entry_count {
-            let chunk_offset = reader.read_u32::<BigEndian>()?;
-            entries.push(chunk_offset);
-        }
+        read_table_records(reader, entry_count, entry_size, |record| {
+            entries.push(record_u32(record, 0));
+            Ok(())
+        })?;
 
         skip_bytes_to(reader, end)?;
 

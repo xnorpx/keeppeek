@@ -1,10 +1,11 @@
 //! Bounded cross-thread byte buffer pool backed by `Vec<u8>` reuse.
 
 use bytes::{BufMut, Bytes};
+use std::cell::RefCell;
 use std::fmt;
 use std::io;
 use std::ops::{Deref, DerefMut};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -22,34 +23,128 @@ pub const MAX_POOLED_BYTES: usize = 4_194_304;
 
 static GLOBAL_POOL: LazyLock<ByteVecPoolInner> = LazyLock::new(ByteVecPoolInner::new);
 
-const fn bucket_for_take(min_capacity: usize) -> Option<usize> {
-    let mut idx = 0;
+// Buckets up to 4 KiB (datagrams, audio, control payloads) get per-thread magazines, so
+// high-rate takes and returns skip the shared bucket lock. One thread retains at most
+// MAGAZINE_CAPACITY * (256 + 512 + 1_024 + 2_048 + 4_096) bytes = 62 KiB.
+const MAGAZINE_BUCKETS: usize = 5;
+const MAGAZINE_CAPACITY: usize = 8;
+const MAGAZINE_BATCH: usize = 4;
+
+const MIN_BUCKET_SHIFT: u32 = 8;
+
+const _: () = {
+    assert!(BUCKET_CAPS[0] == (1usize << MIN_BUCKET_SHIFT));
+    let mut idx = 1;
     while idx < BUCKET_CAPS.len() {
-        if BUCKET_CAPS[idx] >= min_capacity {
-            return Some(idx);
-        }
+        assert!(BUCKET_CAPS[idx] == BUCKET_CAPS[idx - 1] * 2);
         idx += 1;
     }
-    None
+    assert!(BUCKET_CAPS[BUCKET_CAPS.len() - 1] == MAX_POOLED_BYTES);
+    assert!(MAGAZINE_BUCKETS <= BUCKET_CAPS.len());
+    assert!(MAGAZINE_BATCH > 0 && MAGAZINE_BATCH <= MAGAZINE_CAPACITY);
+};
+
+thread_local! {
+    static MAGAZINES: RefCell<Magazines> =
+        const { RefCell::new(Magazines([const { Vec::new() }; MAGAZINE_BUCKETS])) };
+}
+
+/// Per-thread stacks of cleared buffers for the small global buckets.
+struct Magazines([Vec<Vec<u8>>; MAGAZINE_BUCKETS]);
+
+impl Magazines {
+    fn take(&mut self, idx: usize) -> Vec<u8> {
+        let magazine = &mut self.0[idx];
+        if magazine.is_empty() {
+            if magazine.capacity() < MAGAZINE_CAPACITY {
+                magazine.reserve_exact(MAGAZINE_CAPACITY);
+            }
+            GLOBAL_POOL.refill(idx, magazine);
+        }
+        let buf = magazine
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(BUCKET_CAPS[idx]));
+        debug_assert!(buf.is_empty());
+        debug_assert!(buf.capacity() >= BUCKET_CAPS[idx]);
+        buf
+    }
+
+    fn put(&mut self, idx: usize, buf: Vec<u8>) {
+        debug_assert!(buf.is_empty());
+        let magazine = &mut self.0[idx];
+        if magazine.len() >= MAGAZINE_CAPACITY {
+            GLOBAL_POOL.flush(idx, magazine, MAGAZINE_CAPACITY - MAGAZINE_BATCH);
+        } else if magazine.capacity() < MAGAZINE_CAPACITY {
+            magazine.reserve_exact(MAGAZINE_CAPACITY);
+        }
+        magazine.push(buf);
+        assert!(magazine.len() <= MAGAZINE_CAPACITY);
+    }
+}
+
+impl Drop for Magazines {
+    fn drop(&mut self) {
+        for (idx, magazine) in self.0.iter_mut().enumerate() {
+            if !magazine.is_empty() {
+                GLOBAL_POOL.flush(idx, magazine, 0);
+            }
+        }
+    }
+}
+
+fn take_global(min_capacity: usize) -> Vec<u8> {
+    if let Some(idx) = bucket_for_take(min_capacity)
+        && idx < MAGAZINE_BUCKETS
+        && let Ok(buf) = MAGAZINES.try_with(|magazines| magazines.borrow_mut().take(idx))
+    {
+        return buf;
+    }
+    GLOBAL_POOL.take_raw(min_capacity)
+}
+
+fn return_global(mut buf: Vec<u8>) {
+    let Some(idx) = bucket_for_return(buf.capacity()) else {
+        return;
+    };
+    buf.clear();
+    if idx >= MAGAZINE_BUCKETS {
+        GLOBAL_POOL.return_to_bucket(idx, buf);
+        return;
+    }
+    // The thread-local slot is gone during thread exit. Return straight to the shared bucket then.
+    let mut slot = Some(buf);
+    let stored = MAGAZINES.try_with(|magazines| {
+        if let Some(buf) = slot.take() {
+            magazines.borrow_mut().put(idx, buf);
+        }
+    });
+    if stored.is_err()
+        && let Some(buf) = slot
+    {
+        GLOBAL_POOL.return_to_bucket(idx, buf);
+    }
+}
+
+const fn bucket_for_take(min_capacity: usize) -> Option<usize> {
+    if min_capacity <= BUCKET_CAPS[0] {
+        return Some(0);
+    }
+    if min_capacity > MAX_POOLED_BYTES {
+        return None;
+    }
+    Some(((min_capacity - 1).ilog2() - (MIN_BUCKET_SHIFT - 1)) as usize)
 }
 
 const fn bucket_for_return(capacity: usize) -> Option<usize> {
     if capacity < BUCKET_CAPS[0] || capacity > MAX_POOLED_BYTES {
         return None;
     }
-    let mut idx = BUCKET_CAPS.len();
-    while idx > 0 {
-        idx -= 1;
-        if capacity >= BUCKET_CAPS[idx] {
-            return Some(idx);
-        }
-    }
-    None
+    Some((capacity.ilog2() - MIN_BUCKET_SHIFT) as usize)
 }
 
 #[derive(Debug)]
 struct ByteVecPoolInner {
-    // ponytail: Per-bucket mutexes keep lock scopes to one Vec::pop/push; shard per thread if contention appears in profiles.
+    // ponytail: Per-bucket mutexes keep lock scopes to one Vec::pop/push. Per-thread magazines absorb contention on the small global buckets.
     buckets: [Mutex<Vec<Vec<u8>>>; BUCKET_CAPS.len()],
 }
 
@@ -60,12 +155,35 @@ impl ByteVecPoolInner {
         }
     }
 
+    fn bucket(&self, idx: usize) -> MutexGuard<'_, Vec<Vec<u8>>> {
+        self.buckets[idx]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves up to `MAGAZINE_BATCH` buffers from bucket `idx` into `magazine`.
+    fn refill(&self, idx: usize, magazine: &mut Vec<Vec<u8>>) {
+        let mut bucket = self.bucket(idx);
+        let keep = bucket.len().saturating_sub(MAGAZINE_BATCH);
+        magazine.extend(bucket.drain(keep..));
+    }
+
+    /// Moves `magazine[keep..]` into bucket `idx` up to its entry limit and frees the rest.
+    fn flush(&self, idx: usize, magazine: &mut Vec<Vec<u8>>, keep: usize) {
+        debug_assert!(keep <= magazine.len());
+        {
+            let mut bucket = self.bucket(idx);
+            let room = BUCKET_MAX_ENTRIES[idx].saturating_sub(bucket.len());
+            let end = magazine.len().min(keep.saturating_add(room));
+            bucket.extend(magazine.drain(keep..end));
+            assert!(bucket.len() <= BUCKET_MAX_ENTRIES[idx]);
+        }
+        magazine.truncate(keep);
+    }
+
     fn take_raw(&self, min_capacity: usize) -> Vec<u8> {
         if let Some(idx) = bucket_for_take(min_capacity) {
-            let recycled = self.buckets[idx]
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop();
+            let recycled = self.bucket(idx).pop();
             if let Some(buf) = recycled {
                 debug_assert!(buf.is_empty());
                 debug_assert!(buf.capacity() >= BUCKET_CAPS[idx]);
@@ -76,16 +194,19 @@ impl ByteVecPoolInner {
         Vec::with_capacity(min_capacity)
     }
 
+    #[cfg(test)]
     fn return_raw(&self, mut buf: Vec<u8>) {
-        let cap = buf.capacity();
-        let Some(idx) = bucket_for_return(cap) else {
+        let Some(idx) = bucket_for_return(buf.capacity()) else {
             return;
         };
         buf.clear();
+        self.return_to_bucket(idx, buf);
+    }
+
+    fn return_to_bucket(&self, idx: usize, buf: Vec<u8>) {
+        debug_assert!(buf.is_empty());
         let rejected = {
-            let mut bucket = self.buckets[idx]
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut bucket = self.bucket(idx);
             if bucket.len() < BUCKET_MAX_ENTRIES[idx] {
                 bucket.push(buf);
                 None
@@ -113,10 +234,26 @@ enum PoolRef {
 }
 
 impl PoolRef {
+    fn take_raw(&self, min_capacity: usize) -> Vec<u8> {
+        match self {
+            Self::Global => take_global(min_capacity),
+            #[cfg(test)]
+            Self::Local(inner) => inner.take_raw(min_capacity),
+        }
+    }
+
+    fn return_raw(&self, buf: Vec<u8>) {
+        match self {
+            Self::Global => return_global(buf),
+            #[cfg(test)]
+            Self::Local(inner) => inner.return_raw(buf),
+        }
+    }
+
+    #[cfg(test)]
     fn inner(&self) -> &ByteVecPoolInner {
         match self {
             Self::Global => &GLOBAL_POOL,
-            #[cfg(test)]
             Self::Local(inner) => inner,
         }
     }
@@ -153,7 +290,7 @@ impl ByteVecPool {
 
     /// Acquires a cleared `PooledVec` with capacity at least `min_capacity`.
     pub fn take(&self, min_capacity: usize) -> PooledVec {
-        let buf = self.pool.inner().take_raw(min_capacity);
+        let buf = self.pool.take_raw(min_capacity);
         debug_assert!(buf.is_empty());
         debug_assert!(buf.capacity() >= min_capacity);
         PooledVec {
@@ -339,7 +476,7 @@ unsafe impl BufMut for PooledVec {
 impl Drop for PooledVec {
     fn drop(&mut self) {
         let buf = std::mem::take(&mut self.buf);
-        self.pool.inner().return_raw(buf);
+        self.pool.return_raw(buf);
     }
 }
 
@@ -493,5 +630,66 @@ mod tests {
         assert_eq!(unpoolable.len(), 128);
         drop(unpoolable);
         assert_eq!(pool.pooled_count(), count_before);
+    }
+
+    #[test]
+    fn bucket_index_math_matches_bucket_table() {
+        assert_eq!(bucket_for_take(0), Some(0));
+        assert_eq!(bucket_for_take(1), Some(0));
+        assert_eq!(bucket_for_return(0), None);
+        assert_eq!(bucket_for_return(BUCKET_CAPS[0] - 1), None);
+
+        for (idx, &cap) in BUCKET_CAPS.iter().enumerate() {
+            assert_eq!(bucket_for_take(cap), Some(idx));
+            assert_eq!(bucket_for_return(cap), Some(idx));
+            if idx > 0 {
+                assert_eq!(bucket_for_take(BUCKET_CAPS[idx - 1] + 1), Some(idx));
+                assert_eq!(bucket_for_return(cap - 1), Some(idx - 1));
+            }
+        }
+
+        assert_eq!(bucket_for_take(MAX_POOLED_BYTES + 1), None);
+        assert_eq!(bucket_for_take(usize::MAX), None);
+        assert_eq!(bucket_for_return(MAX_POOLED_BYTES + 1), None);
+        assert_eq!(bucket_for_return(usize::MAX), None);
+    }
+
+    #[test]
+    fn global_magazine_reuses_locally_and_flushes_on_overflow_and_exit() {
+        const IDX: usize = 1;
+        const CAP: usize = BUCKET_CAPS[IDX];
+
+        let flushed_ptrs: Vec<usize> = std::thread::spawn(|| {
+            // Same-thread adopt -> drop -> take must hit the TLS magazine directly.
+            let raw = Vec::with_capacity(CAP);
+            let expected_ptr = raw.as_ptr() as usize;
+            drop(adopt(raw));
+            let reused = take(CAP);
+            assert_eq!(reused.as_ptr() as usize, expected_ptr);
+            assert!(reused.is_empty());
+            drop(reused);
+
+            // Overflowing the magazine must flush a bounded batch and stay <= MAGAZINE_CAPACITY.
+            let mut ptrs = vec![expected_ptr];
+            for _ in 0..MAGAZINE_CAPACITY {
+                let extra = Vec::with_capacity(CAP);
+                ptrs.push(extra.as_ptr() as usize);
+                drop(adopt(extra));
+            }
+            let local_len = MAGAZINES.with(|magazines| magazines.borrow().0[IDX].len());
+            assert_eq!(local_len, MAGAZINE_CAPACITY - MAGAZINE_BATCH + 1);
+            ptrs
+        })
+        .join()
+        .unwrap();
+
+        let bucket = GLOBAL_POOL.bucket(IDX);
+        assert!(bucket.len() <= BUCKET_MAX_ENTRIES[IDX]);
+        assert!(
+            bucket
+                .iter()
+                .any(|buf| flushed_ptrs.contains(&(buf.as_ptr() as usize))),
+            "thread exit must flush cached magazine buffers to the shared bucket"
+        );
     }
 }

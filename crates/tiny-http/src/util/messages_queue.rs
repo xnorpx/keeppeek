@@ -7,11 +7,17 @@ enum Control<T> {
     Unblock,
 }
 
+struct QueueState<T> {
+    queue: VecDeque<Control<T>>,
+    waiting_producers: usize,
+    waiting_consumers: usize,
+}
+
 pub struct MessagesQueue<T>
 where
     T: Send,
 {
-    queue: Mutex<VecDeque<Control<T>>>,
+    state: Mutex<QueueState<T>>,
     condvar: Condvar,
     not_full: Condvar,
     capacity: usize,
@@ -24,7 +30,11 @@ where
     pub fn with_capacity(capacity: usize) -> Arc<Self> {
         let capacity = capacity.max(1);
         Arc::new(Self {
-            queue: Mutex::new(VecDeque::with_capacity(capacity)),
+            state: Mutex::new(QueueState {
+                queue: VecDeque::with_capacity(capacity),
+                waiting_producers: 0,
+                waiting_consumers: 0,
+            }),
             condvar: Condvar::new(),
             not_full: Condvar::new(),
             capacity,
@@ -33,53 +43,69 @@ where
 
     /// Pushes an element to the queue.
     pub fn push(&self, value: T) {
-        let mut queue = self.queue.lock().unwrap();
-        while queue.len() >= self.capacity {
-            queue = self.not_full.wait(queue).unwrap();
+        let mut state = self.state.lock().unwrap();
+        while state.queue.len() >= self.capacity {
+            state.waiting_producers += 1;
+            state = self.not_full.wait(state).unwrap();
+            state.waiting_producers -= 1;
         }
-        queue.push_back(Control::Elem(value));
-        self.condvar.notify_one();
+        state.queue.push_back(Control::Elem(value));
+        if state.waiting_consumers > 0 {
+            self.condvar.notify_one();
+        }
     }
 
     /// Unblock one thread stuck in pop loop.
     pub fn unblock(&self) {
-        let mut queue = self.queue.lock().unwrap();
-        queue.push_back(Control::Unblock);
-        self.condvar.notify_one();
+        let mut state = self.state.lock().unwrap();
+        state.queue.push_back(Control::Unblock);
+        if state.waiting_consumers > 0 {
+            self.condvar.notify_one();
+        }
     }
 
     /// Pops an element. Blocks until one is available.
     /// Returns None in case unblock() was issued.
     pub fn pop(&self) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
 
         loop {
-            match queue.pop_front() {
+            match state.queue.pop_front() {
                 Some(Control::Elem(value)) => {
-                    self.not_full.notify_one();
+                    if state.waiting_producers > 0 {
+                        self.not_full.notify_one();
+                    }
                     return Some(value);
                 }
                 Some(Control::Unblock) => {
-                    self.not_full.notify_one();
+                    if state.waiting_producers > 0 {
+                        self.not_full.notify_one();
+                    }
                     return None;
                 }
                 None => (),
             }
 
-            queue = self.condvar.wait(queue).unwrap();
+            state.waiting_consumers += 1;
+            state = self.condvar.wait(state).unwrap();
+            state.waiting_consumers -= 1;
         }
     }
 
     /// Tries to pop an element without blocking.
     pub fn try_pop(&self) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
-        match queue.pop_front() {
+        let mut state = self.state.lock().unwrap();
+        match state.queue.pop_front() {
             Some(Control::Elem(value)) => {
-                self.not_full.notify_one();
+                if state.waiting_producers > 0 {
+                    self.not_full.notify_one();
+                }
                 Some(value)
             }
             Some(Control::Unblock) => {
-                self.not_full.notify_one();
+                if state.waiting_producers > 0 {
+                    self.not_full.notify_one();
+                }
                 None
             }
             None => None,
@@ -90,29 +116,31 @@ where
     /// more than the specified timeout duration
     /// or unblock() was issued
     pub fn pop_timeout(&self, timeout: Duration) -> Option<T> {
-        let mut queue = self.queue.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let mut duration = timeout;
         loop {
-            match queue.pop_front() {
+            match state.queue.pop_front() {
                 Some(Control::Elem(value)) => {
-                    self.not_full.notify_one();
+                    if state.waiting_producers > 0 {
+                        self.not_full.notify_one();
+                    }
                     return Some(value);
                 }
                 Some(Control::Unblock) => {
-                    self.not_full.notify_one();
+                    if state.waiting_producers > 0 {
+                        self.not_full.notify_one();
+                    }
                     return None;
                 }
                 None => (),
             }
             let now = Instant::now();
-            let (_queue, result) = self.condvar.wait_timeout(queue, duration).unwrap();
-            queue = _queue;
+            state.waiting_consumers += 1;
+            let (next_state, result) = self.condvar.wait_timeout(state, duration).unwrap();
+            state = next_state;
+            state.waiting_consumers -= 1;
             let sleep_time = now.elapsed();
-            duration = if duration > sleep_time {
-                duration - sleep_time
-            } else {
-                Duration::from_millis(0)
-            };
+            duration = duration.saturating_sub(sleep_time);
             if result.timed_out()
                 || (duration.as_secs() == 0 && duration.subsec_nanos() < 1_000_000)
             {

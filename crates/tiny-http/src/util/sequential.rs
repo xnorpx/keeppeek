@@ -1,11 +1,9 @@
 use std::io::Result as IoResult;
-use std::io::{BufRead, Read, Write};
-
-use std::sync::mpsc::channel;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
-
+use std::io::{BufRead, IoSlice, Read, Write};
 use std::mem;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 pub struct SequentialReaderBuilder<R>
 where
@@ -39,21 +37,37 @@ where
     Empty,
 }
 
+struct SharedWriter<W> {
+    writer: Mutex<W>,
+    current_turn: AtomicU64,
+    waiters: AtomicUsize,
+    wait_lock: Mutex<()>,
+    turn_ready: Condvar,
+}
+
+struct WaiterGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 pub struct SequentialWriterBuilder<W>
 where
     W: Write + Send,
 {
-    writer: Arc<Mutex<W>>,
-    next_trigger: Option<Receiver<()>>,
+    shared: Arc<SharedWriter<W>>,
+    next_turn: u64,
 }
 
 pub struct SequentialWriter<W>
 where
     W: Write + Send,
 {
-    trigger: Option<Receiver<()>>,
-    writer: Arc<Mutex<W>>,
-    on_finish: Sender<()>,
+    shared: Arc<SharedWriter<W>>,
+    my_turn: u64,
+    acquired: bool,
 }
 
 impl<R: Read + Send> SequentialReaderBuilder<R> {
@@ -67,8 +81,14 @@ impl<R: Read + Send> SequentialReaderBuilder<R> {
 impl<W: Write + Send> SequentialWriterBuilder<W> {
     pub fn new(writer: W) -> Self {
         Self {
-            writer: Arc::new(Mutex::new(writer)),
-            next_trigger: None,
+            shared: Arc::new(SharedWriter {
+                writer: Mutex::new(writer),
+                current_turn: AtomicU64::new(0),
+                waiters: AtomicUsize::new(0),
+                wait_lock: Mutex::new(()),
+                turn_ready: Condvar::new(),
+            }),
+            next_turn: 0,
         }
     }
 }
@@ -97,16 +117,53 @@ impl<R: Read + Send> Iterator for SequentialReaderBuilder<R> {
 
 impl<W: Write + Send> Iterator for SequentialWriterBuilder<W> {
     type Item = SequentialWriter<W>;
+
     fn next(&mut self) -> Option<SequentialWriter<W>> {
-        let (tx, rx) = channel();
-        let mut next_next_trigger = Some(rx);
-        ::std::mem::swap(&mut next_next_trigger, &mut self.next_trigger);
+        let my_turn = self.next_turn;
+        self.next_turn = self
+            .next_turn
+            .checked_add(1)
+            .expect("sequential writer turn counter overflowed");
 
         Some(SequentialWriter {
-            trigger: next_next_trigger,
-            writer: self.writer.clone(),
-            on_finish: tx,
+            shared: Arc::clone(&self.shared),
+            my_turn,
+            acquired: false,
         })
+    }
+}
+
+impl<W: Write + Send> SequentialWriter<W> {
+    #[inline]
+    fn acquire_turn(&mut self) {
+        if self.acquired {
+            return;
+        }
+        if self.shared.current_turn.load(Ordering::Acquire) == self.my_turn {
+            self.acquired = true;
+            return;
+        }
+        self.wait_for_turn();
+    }
+
+    #[cold]
+    fn wait_for_turn(&mut self) {
+        // Increment waiters before checking current_turn under SeqCst so drop never misses a wakeup.
+        self.shared.waiters.fetch_add(1, Ordering::SeqCst);
+        let _guard = WaiterGuard(&self.shared.waiters);
+        let mut lock = self
+            .shared
+            .wait_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while self.shared.current_turn.load(Ordering::SeqCst) != self.my_turn {
+            lock = self
+                .shared
+                .turn_ready
+                .wait(lock)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        self.acquired = true;
     }
 }
 
@@ -146,21 +203,18 @@ impl<R: BufRead + Send> BufRead for SequentialReader<R> {
 
 impl<W: Write + Send> Write for SequentialWriter<W> {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-        if let Some(v) = self.trigger.as_mut() {
-            v.recv().unwrap();
-        }
-        self.trigger = None;
+        self.acquire_turn();
+        self.shared.writer.lock().unwrap().write(buf)
+    }
 
-        self.writer.lock().unwrap().write(buf)
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> IoResult<usize> {
+        self.acquire_turn();
+        self.shared.writer.lock().unwrap().write_vectored(bufs)
     }
 
     fn flush(&mut self) -> IoResult<()> {
-        if let Some(v) = self.trigger.as_mut() {
-            v.recv().unwrap();
-        }
-        self.trigger = None;
-
-        self.writer.lock().unwrap().flush()
+        self.acquire_turn();
+        self.shared.writer.lock().unwrap().flush()
     }
 }
 
@@ -189,10 +243,79 @@ where
     W: Write + Send,
 {
     fn drop(&mut self) {
-        if let Some(trigger) = self.trigger.take() {
-            // Preserve queued turn order on drop without flushing buffered data.
-            let _ = trigger.recv();
+        // Preserve queued turn order on drop without flushing buffered data.
+        self.acquire_turn();
+        let next_turn = self
+            .my_turn
+            .checked_add(1)
+            .expect("sequential writer turn counter overflowed");
+        self.shared.current_turn.store(next_turn, Ordering::SeqCst);
+        if self.shared.waiters.load(Ordering::SeqCst) > 0 {
+            let _lock = self
+                .shared
+                .wait_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.shared.turn_ready.notify_all();
         }
-        self.on_finish.send(()).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SequentialWriterBuilder;
+    use std::io::{self, IoSlice, Write};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            let mut out = self.0.lock().unwrap();
+            let mut total = 0;
+            for slice in bufs {
+                out.extend_from_slice(slice);
+                total += slice.len();
+            }
+            Ok(total)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sequential_writer_preserves_pipelined_turn_order_and_vectored_writes() {
+        let capture = Capture::default();
+        let mut builder = SequentialWriterBuilder::new(capture.clone());
+        let mut first = builder.next().unwrap();
+        let second = builder.next().unwrap();
+        let mut third = builder.next().unwrap();
+
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        let t2 = std::thread::spawn(move || drop(second));
+        let t3 = std::thread::spawn(move || {
+            let slices = [IoSlice::new(b"th"), IoSlice::new(b"ird")];
+            assert_eq!(third.write_vectored(&slices).unwrap(), 5);
+            drop(third);
+            done_tx.send(()).unwrap();
+        });
+
+        assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        first.write_all(b"first-").unwrap();
+        drop(first);
+
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        t2.join().unwrap();
+        t3.join().unwrap();
+        assert_eq!(*capture.0.lock().unwrap(), b"first-third");
     }
 }

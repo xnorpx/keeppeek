@@ -607,8 +607,8 @@ impl RecordingAdmission {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             discontinuous.insert(
-                identity.storage_key,
-                (identity.source_id, identity.stream_id),
+                identity.storage_key.clone(),
+                (identity.source_id.clone(), identity.stream_id.clone()),
             );
             self.has_discontinuous.store(true, Ordering::Release);
             return;
@@ -744,8 +744,8 @@ impl RecordingAdmission {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     discontinuous.insert(
-                        identity.storage_key,
-                        (identity.source_id, identity.stream_id),
+                        identity.storage_key.clone(),
+                        (identity.source_id.clone(), identity.stream_id.clone()),
                     );
                     self.has_discontinuous.store(true, Ordering::Release);
                     return;
@@ -1282,8 +1282,8 @@ struct WriterWorker {
     event_recordings: Option<EventRecordings>,
     event_sources: HashMap<String, EventSourceState>,
     event_tick: Option<Instant>,
-    dirty_streams: Vec<(String, String, Instant)>,
-    dirty_indices: HashMap<String, usize>,
+    dirty_streams: Vec<(RecordingStreamIdentity, Instant)>,
+    scratch_drain: Vec<RecordingFrame>,
 }
 
 impl WriterWorker {
@@ -1329,7 +1329,7 @@ impl WriterWorker {
             event_sources: HashMap::new(),
             event_tick: None,
             dirty_streams: Vec::new(),
-            dirty_indices: HashMap::new(),
+            scratch_drain: Vec::new(),
         }
     }
 
@@ -1459,10 +1459,9 @@ impl WriterWorker {
         first: Command,
     ) -> Option<Command> {
         let mut dirty_streams = std::mem::take(&mut self.dirty_streams);
-        let mut dirty_indices = std::mem::take(&mut self.dirty_indices);
         dirty_streams.clear();
-        dirty_indices.clear();
         let direct_write = self.config.is_direct_write();
+        let batch_now = Instant::now();
         let mut privacy_now =
             if !direct_write && self.admission.privacy_enabled.load(Ordering::Acquire) {
                 Some(chrono::Utc::now())
@@ -1497,16 +1496,15 @@ impl WriterWorker {
                     let received_at = frame.received_at;
                     latest_received_at =
                         Some(latest_received_at.map_or(received_at, |prev| prev.max(received_at)));
-                    if self.ingest_buffered(&identity, frame) {
-                        if let Some(&idx) = dirty_indices.get(&identity.storage_key) {
-                            dirty_streams[idx].2 = dirty_streams[idx].2.max(received_at);
+                    if self.ingest_buffered(&identity, frame, batch_now) {
+                        // ponytail: A batch touches at most a few dozen streams; linear scan avoids a HashMap and key clone.
+                        if let Some(entry) = dirty_streams
+                            .iter_mut()
+                            .find(|(existing, _)| existing.storage_key == identity.storage_key)
+                        {
+                            entry.1 = entry.1.max(received_at);
                         } else {
-                            dirty_indices.insert(identity.storage_key.clone(), dirty_streams.len());
-                            dirty_streams.push((
-                                identity.storage_key,
-                                identity.source_id,
-                                received_at,
-                            ));
+                            dirty_streams.push((identity, received_at));
                         }
                     }
                 }
@@ -1524,15 +1522,15 @@ impl WriterWorker {
                 Err(_) => break,
             }
         }
-        for (storage_key, source_id, received_at) in &dirty_streams {
-            self.flush_dirty_stream(storage_key, source_id, *received_at);
+        let had_dirty = !dirty_streams.is_empty();
+        for (identity, received_at) in &dirty_streams {
+            self.flush_dirty_stream(&identity.storage_key, &identity.source_id, *received_at);
         }
         dirty_streams.clear();
-        dirty_indices.clear();
         self.dirty_streams = dirty_streams;
-        self.dirty_indices = dirty_indices;
         if let Some(received_at) = latest_received_at {
-            self.enforce_short_term_memory_cap(Instant::now().max(received_at));
+            let cap_now = if had_dirty { Instant::now() } else { batch_now };
+            self.enforce_short_term_memory_cap(cap_now.max(received_at));
         }
         next
     }
@@ -1654,10 +1652,13 @@ impl WriterWorker {
         }
 
         let received_at = frame.received_at;
-        if self.ingest_buffered(&identity, frame) {
+        let now = Instant::now();
+        let flushed = self.ingest_buffered(&identity, frame, now);
+        if flushed {
             self.flush_dirty_stream(&identity.storage_key, &identity.source_id, received_at);
         }
-        self.enforce_short_term_memory_cap(Instant::now().max(received_at));
+        let cap_now = if flushed { Instant::now() } else { now };
+        self.enforce_short_term_memory_cap(cap_now.max(received_at));
     }
 
     fn pipeline_live_flush_active(&mut self, storage_key: &str, now: Instant) -> bool {
@@ -1700,47 +1701,34 @@ impl WriterWorker {
         &mut self,
         identity: &RecordingStreamIdentity,
         frame: RecordingFrame,
+        now: Instant,
     ) -> bool {
         if !self.ingest_allows_frame(identity) {
             return false;
         }
-        let now = Instant::now().max(frame.received_at);
-        let active = self.pipeline_live_flush_active(&identity.storage_key, now);
+        let now = now.max(frame.received_at);
+        let demand_active = self.demand.is_active(&identity.storage_key);
         let flush_interval = self.config.flush_interval;
         let short_term_duration = self.config.short_term_duration;
+        if let Some(pipeline) = self.pipelines.get_mut(&identity.storage_key) {
+            return push_buffered_frame(
+                pipeline,
+                frame,
+                now,
+                demand_active,
+                flush_interval,
+                short_term_duration,
+            );
+        }
         let pipeline = self.pipeline_for(identity);
-        let _ = pipeline.short_term.push_for_recording(frame);
-        if active {
-            return true;
-        }
-        let expired_cutoff = now.checked_sub(short_term_duration);
-        if pipeline.medium_term.is_none()
-            && let Some(cutoff) = expired_cutoff
-        {
-            // ponytail: Discard pre-keyframe expired frames in-place before waking the writer so
-            // mid-GOP or keyframe-less streams never spin flush_dirty_stream and health.note_attempt.
-            pipeline
-                .short_term
-                .discard_expired_leading_non_keyframes(cutoff);
-        }
-        let interval_elapsed = now.saturating_duration_since(pipeline.last_flush) >= flush_interval;
-        if !interval_elapsed {
-            return false;
-        }
-        let has_expired_gop = expired_cutoff
-            .is_some_and(|cutoff| pipeline.short_term.has_complete_gop_before(cutoff));
-        let keyframe_fallback_due = (pipeline.medium_term.is_some()
-            || pipeline.short_term.front_is_video_keyframe())
-            && pipeline
-                .short_term
-                .oldest_received_at()
-                .is_some_and(|oldest| {
-                    now.saturating_duration_since(oldest)
-                        >= short_term_duration
-                            .saturating_add(flush_interval)
-                            .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE)
-                });
-        has_expired_gop || keyframe_fallback_due
+        push_buffered_frame(
+            pipeline,
+            frame,
+            now,
+            demand_active,
+            flush_interval,
+            short_term_duration,
+        )
     }
 
     fn total_short_term_bytes(&self) -> usize {
@@ -1789,18 +1777,22 @@ impl WriterWorker {
     }
 
     fn flush_pressure_stream(&mut self, storage_key: &str, source_id: &str, clock: Instant) {
-        let frames = {
+        let mut frames = std::mem::take(&mut self.scratch_drain);
+        frames.clear();
+        {
             let Some(pipeline) = self.pipelines.get_mut(storage_key) else {
+                self.scratch_drain = frames;
                 return;
             };
-            let gops = pipeline.short_term.drain_completed_gops_all();
-            if gops.is_empty() {
-                pipeline.short_term.drain_all()
-            } else {
-                gops
+            pipeline
+                .short_term
+                .drain_completed_gops_all_into(&mut frames);
+            if frames.is_empty() {
+                pipeline.short_term.drain_all_into(&mut frames);
             }
-        };
+        }
         if frames.is_empty() {
+            self.scratch_drain = frames;
             return;
         }
         self.health.note_short_term_pressure_flush();
@@ -1811,7 +1803,10 @@ impl WriterWorker {
             cap_bytes = self.config.short_term_max_bytes,
             "flushing short-term buffer early to honor global memory cap"
         );
-        match self.write_drained_frames(storage_key, frames, true, clock) {
+        let result = self.write_drained_frames(storage_key, &mut frames, true, clock);
+        frames.clear();
+        self.scratch_drain = frames;
+        match result {
             Ok(progress) => progress.report(&self.health, storage_key),
             Err(error) => {
                 self.health.note_failure(storage_key, &error.to_string());
@@ -2057,54 +2052,52 @@ impl WriterWorker {
         publish_all: bool,
         clock: Instant,
     ) -> std::io::Result<WriteProgress> {
-        let frames = {
+        let mut frames = std::mem::take(&mut self.scratch_drain);
+        frames.clear();
+        {
             let pipeline = self.pipelines.get_mut(camera_id).unwrap();
             if publish_all {
-                pipeline.short_term.drain_all()
-            } else {
-                clock
-                    .checked_sub(self.config.short_term_duration)
-                    .map_or_else(Vec::new, |cutoff| {
-                        if pipeline.medium_term.is_none() {
-                            pipeline
-                                .short_term
-                                .discard_expired_leading_non_keyframes(cutoff);
-                        }
-                        let gops = pipeline.short_term.drain_completed_gops_before(cutoff);
-                        if !gops.is_empty() {
-                            return gops;
-                        }
-                        if pipeline.medium_term.is_none()
-                            && !pipeline.short_term.front_is_video_keyframe()
-                        {
-                            return Vec::new();
-                        }
-                        let fallback_age = self
-                            .config
-                            .short_term_duration
-                            .saturating_add(self.config.flush_interval)
-                            .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE);
-                        if pipeline
-                            .short_term
-                            .oldest_received_at()
-                            .is_some_and(|oldest| {
-                                clock.saturating_duration_since(oldest) >= fallback_age
-                            })
-                        {
-                            pipeline.short_term.drain_before(cutoff)
-                        } else {
-                            Vec::new()
-                        }
-                    })
+                pipeline.short_term.drain_all_into(&mut frames);
+            } else if let Some(cutoff) = clock.checked_sub(self.config.short_term_duration) {
+                if pipeline.medium_term.is_none() {
+                    pipeline
+                        .short_term
+                        .discard_expired_leading_non_keyframes(cutoff);
+                }
+                pipeline
+                    .short_term
+                    .drain_completed_gops_before_into(cutoff, &mut frames);
+                if frames.is_empty()
+                    && (pipeline.medium_term.is_some()
+                        || pipeline.short_term.front_is_video_keyframe())
+                {
+                    let fallback_age = self
+                        .config
+                        .short_term_duration
+                        .saturating_add(self.config.flush_interval)
+                        .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE);
+                    if pipeline
+                        .short_term
+                        .oldest_received_at()
+                        .is_some_and(|oldest| {
+                            clock.saturating_duration_since(oldest) >= fallback_age
+                        })
+                    {
+                        pipeline.short_term.drain_before_into(cutoff, &mut frames);
+                    }
+                }
             }
-        };
-        self.write_drained_frames(camera_id, frames, publish_all, clock)
+        }
+        let result = self.write_drained_frames(camera_id, &mut frames, publish_all, clock);
+        frames.clear();
+        self.scratch_drain = frames;
+        result
     }
 
     fn write_drained_frames(
         &mut self,
         camera_id: &str,
-        frames: Vec<RecordingFrame>,
+        frames: &mut Vec<RecordingFrame>,
         publish_all: bool,
         clock: Instant,
     ) -> std::io::Result<WriteProgress> {
@@ -2114,7 +2107,7 @@ impl WriterWorker {
         let batch_catalog = frames.len() > 1;
         let mut progress = WriteProgress::default();
         let mut first_error = None;
-        for frame in frames {
+        for frame in frames.drain(..) {
             let written = match self.write_frame_to_pipeline(camera_id, frame, false, batch_catalog)
             {
                 Ok(written) => written,
@@ -2242,6 +2235,9 @@ impl WriterWorker {
             return;
         };
         let failed = finalizer.drain(block_pending);
+        if failed.is_empty() {
+            return;
+        }
         let now = Instant::now();
         for stream in failed {
             self.relocation_scan.fail(&stream, now);
@@ -2289,6 +2285,57 @@ impl WriterWorker {
             .get_mut(&identity.storage_key)
             .expect("inserted pipeline must exist")
     }
+}
+
+fn push_buffered_frame(
+    pipeline: &mut CameraPipeline,
+    frame: RecordingFrame,
+    now: Instant,
+    demand_active: bool,
+    flush_interval: Duration,
+    short_term_duration: Duration,
+) -> bool {
+    let live_flush_active = demand_active
+        || match pipeline.live_flush_until {
+            Some(until) if now < until => true,
+            Some(_) => {
+                pipeline.live_flush_until = None;
+                false
+            }
+            None => false,
+        };
+    let _ = pipeline.short_term.push_for_recording(frame);
+    if live_flush_active {
+        return true;
+    }
+    let expired_cutoff = now.checked_sub(short_term_duration);
+    if pipeline.medium_term.is_none()
+        && let Some(cutoff) = expired_cutoff
+    {
+        // ponytail: Discard pre-keyframe expired frames in-place before waking the writer so
+        // mid-GOP or keyframe-less streams never spin flush_dirty_stream and health.note_attempt.
+        pipeline
+            .short_term
+            .discard_expired_leading_non_keyframes(cutoff);
+    }
+    let interval_elapsed = now.saturating_duration_since(pipeline.last_flush) >= flush_interval;
+    if !interval_elapsed {
+        return false;
+    }
+    let has_expired_gop =
+        expired_cutoff.is_some_and(|cutoff| pipeline.short_term.has_complete_gop_before(cutoff));
+    let keyframe_fallback_due = (pipeline.medium_term.is_some()
+        || pipeline.short_term.front_is_video_keyframe())
+        && pipeline
+            .short_term
+            .oldest_received_at()
+            .is_some_and(|oldest| {
+                now.saturating_duration_since(oldest)
+                    >= short_term_duration
+                        .saturating_add(flush_interval)
+                        .saturating_add(SHORT_TERM_KEYFRAME_FALLBACK_GRACE)
+            });
+    has_expired_gop || keyframe_fallback_due
 }
 
 fn move_to_long_term_with(

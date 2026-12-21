@@ -963,7 +963,7 @@ mod tests {
         for _ in 0..1024 {
             match runtime.next_output(now) {
                 Some(EventOutput::Frame { identity, frame }) => {
-                    frames.push((identity.stream_id, frame.received_at));
+                    frames.push((identity.stream_id.clone(), frame.received_at));
                 }
                 Some(EventOutput::Finish { .. }) => {}
                 None => return frames,

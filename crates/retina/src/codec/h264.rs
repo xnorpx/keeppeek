@@ -121,6 +121,9 @@ pub(crate) struct Depacketizer {
 
     /// Allocator for assembled access-unit frame buffers.
     frame_allocator: fn(usize) -> Vec<u8>,
+
+    /// Reusable scratch buffer for SEI NAL payload inspection.
+    sei_scratch: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -272,6 +275,10 @@ fn process_annex_b<F: FnMut(Bytes) -> Result<(), String>>(
             match memchr::memchr(0, &data[i..]) {
                 Some(pos) => {
                     i += pos + 1;
+                    if i < data.len() && data[i] != 0 {
+                        i += 1;
+                        continue;
+                    }
                     trailing_zeros = 1;
                 }
                 None => {
@@ -352,6 +359,7 @@ impl Depacketizer {
             seen_stray_bytes_after_zeros: false,
             frame_format: Default::default(),
             frame_allocator: Vec::with_capacity,
+            sei_scratch: Vec::new(),
         })
     }
 
@@ -793,6 +801,10 @@ impl Depacketizer {
                 match memchr::memchr(0, &data[cur_pos..]) {
                     Some(pos) => {
                         cur_pos += pos + 1;
+                        if cur_pos < data.len() && data[cur_pos] != 0 {
+                            cur_pos += 1;
+                            continue;
+                        }
                         c.trailing_zeros = 1;
                     }
                     None => {
@@ -961,7 +973,7 @@ impl Depacketizer {
                     new_pps = Some(to_bytes(nal.hdr, nal.len, nal_pieces));
                 }
                 UnitType::SEI if !has_recovery_point => {
-                    has_recovery_point = has_recovery_point_sei(nal_pieces);
+                    has_recovery_point = has_recovery_point_sei(nal_pieces, &mut self.sei_scratch);
                 }
                 UnitType::SliceDataPartitionALayer
                 | UnitType::SliceDataPartitionBLayer
@@ -1107,14 +1119,14 @@ impl Depacketizer {
 ///
 /// H.264 section D.2.8 marks such non-IDR open-GOP pictures as random access
 /// points. Non-zero values indicate gradual decoding refresh and return false.
-fn has_recovery_point_sei(pieces: &[Bytes]) -> bool {
+fn has_recovery_point_sei(pieces: &[Bytes], scratch: &mut Vec<u8>) -> bool {
     use h264_reader::{
         nal::sei::{HeaderType, SeiReader, recovery_point::RecoveryPoint},
         rbsp::ByteReader,
     };
+    scratch.clear();
     let rbsp = ByteReader::without_skip(super::h26x::PiecesReader::new(pieces));
-    let mut scratch = Vec::new();
-    let mut reader = SeiReader::from_rbsp_bytes(rbsp, &mut scratch);
+    let mut reader = SeiReader::from_rbsp_bytes(rbsp, scratch);
     loop {
         match reader.next() {
             Ok(Some(msg)) if msg.payload_type == HeaderType::RecoveryPoint => {

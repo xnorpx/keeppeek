@@ -160,16 +160,13 @@ impl RecordingCatalogHandle {
 pub(in crate::storage::catalog) async fn ensure_admission_ready(
     connection: &turso::Connection,
 ) -> Result<()> {
-    let mut rows = connection
-        .query(
-            "SELECT request_pending,complete FROM recording_retention_runtime WHERE singleton=1",
-            (),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .context("retention runtime state missing")?;
+    let row = super::super::query_optional_row_cached(
+        connection,
+        "SELECT request_pending,complete FROM recording_retention_runtime WHERE singleton=1",
+        (),
+    )
+    .await?
+    .context("retention runtime state missing")?;
     ensure!(
         row.get::<i64>(0)? == 0 && row.get::<i64>(1)? == 1,
         "retention activation fences automatic cleanup"

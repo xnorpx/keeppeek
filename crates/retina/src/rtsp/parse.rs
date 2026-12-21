@@ -312,6 +312,9 @@ impl Parser {
             }
         }
         self.msg_start_pos = start_pos + (initial_len - input.len()) as u64;
+        if input.peek_byte() == Some(b'$') {
+            return self.feed_interleaved_data(input);
+        }
         let checkpoint = *input;
         let before = input.len();
         match first_line_frame(input, self.max_message_size) {
@@ -363,6 +366,38 @@ impl Parser {
             }
             Err(e) => Err(e),
         }
+    }
+
+    fn feed_interleaved_data<'i, I: Input<'i>>(
+        &mut self,
+        input: &mut I,
+    ) -> Result<Step<'i, I>, FeedError> {
+        debug_assert_eq!(
+            input.peek_byte(),
+            Some(b'$'),
+            "interleaved data fast path requires leading '$'"
+        );
+        if input.len() < 4 {
+            if input.is_partial() {
+                return Err(FeedError::Incomplete(None));
+            }
+            input.advance(1);
+            return Err(FeedError::invalid().context("interleaved-data"));
+        }
+        let channel_id = input.byte_at(1);
+        let body_len = u16::from_be_bytes([input.byte_at(2), input.byte_at(3)]);
+        let body_usize = usize::from(body_len);
+        input.advance(4);
+        let data = Data {
+            channel_id,
+            body_len,
+        };
+        if input.len() >= body_usize {
+            let body = input.next_slice(body_usize);
+            return Ok(Step::Output(Some((Message::Data(data), body))));
+        }
+        self.state = ParserState::Body(Message::Data(data), body_usize);
+        Ok(Step::Continue)
     }
 
     fn feed_first_line<'i, I: Input<'i>>(
@@ -708,8 +743,11 @@ fn parse_request_line<'i, I: Input<'i>>(input: &mut I) -> Result<Request, FeedEr
 
 fn parse_request_line_inner<'i, I: Input<'i>>(input: &mut I) -> Result<Request, FeedError> {
     let method_slice = take_token(input).map_err(|e| e.context("method"))?;
-    let method = Method::try_from(method_slice.to_cow().into_owned())
-        .map_err(|e| invalid_err("method", e))?;
+    let method_cow = method_slice.to_cow();
+    let method = match Method::from_known_bytes(&method_cow) {
+        Some(known) => known,
+        None => Method::try_from(method_cow.into_owned()).map_err(|e| invalid_err("method", e))?,
+    };
     eat_byte(input, b' ')?;
     let request_uri = if input.peek_byte() == Some(b'*') {
         input.advance(1);
@@ -804,10 +842,21 @@ fn parse_header_pair_inner<'i, I: Input<'i>>(
         return Err(invalid("field-value"));
     }
 
-    let name = HeaderName::try_from(name_slice.to_cow().into_owned())
-        .map_err(|e| invalid_err("field-name", e))?;
-    let value = HeaderValue::try_from(value_cow[..trimmed_len].to_vec())
-        .map_err(|e| invalid_err("field-value", e))?;
+    let name_cow = name_slice.to_cow();
+    let name = match HeaderName::from_known_bytes(&name_cow) {
+        Some(known) => known,
+        None => {
+            HeaderName::try_from(name_cow.into_owned()).map_err(|e| invalid_err("field-name", e))?
+        }
+    };
+    let value_bytes = match value_cow {
+        std::borrow::Cow::Borrowed(slice) => slice[..trimmed_len].to_vec(),
+        std::borrow::Cow::Owned(mut owned) => {
+            owned.truncate(trimmed_len);
+            owned
+        }
+    };
+    let value = HeaderValue::try_from(value_bytes).map_err(|e| invalid_err("field-value", e))?;
     Ok((name, value))
 }
 

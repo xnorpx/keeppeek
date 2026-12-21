@@ -182,13 +182,9 @@ impl FromStr for Header {
     type Err = ();
 
     fn from_str(input: &str) -> Result<Self, ()> {
-        let mut elems = input.splitn(2, ':');
-
-        let field = elems.next().and_then(|f| f.parse().ok()).ok_or(())?;
-        let value = elems
-            .next()
-            .and_then(|v| AsciiString::from_ascii(v.trim()).ok())
-            .ok_or(())?;
+        let (field_str, value_str) = input.split_once(':').ok_or(())?;
+        let field = field_str.parse()?;
+        let value = AsciiString::from_ascii(value_str.trim()).map_err(|_| ())?;
 
         Ok(Self { field, value })
     }
@@ -218,6 +214,12 @@ impl HeaderField {
         &self.0
     }
 
+    /// Consumes this header field and returns its underlying ASCII string without copying.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0.into()
+    }
+
     pub fn equiv(&self, other: &'static str) -> bool {
         other.eq_ignore_ascii_case(self.as_str().as_str())
     }
@@ -227,7 +229,10 @@ impl FromStr for HeaderField {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, ()> {
-        if s.contains(char::is_whitespace) {
+        if !s.is_ascii()
+            || s.bytes()
+                .any(|byte| byte.is_ascii_whitespace() || byte == 0x0b)
+        {
             Err(())
         } else {
             AsciiString::from_ascii(s).map(HeaderField).map_err(|_| ())

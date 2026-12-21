@@ -16,6 +16,7 @@ use std::io;
 use std::io::Cursor;
 use std::io::Read;
 use std::io::{Seek, SeekFrom};
+use std::sync::Arc;
 
 /// Contains a prototype of a response.
 ///
@@ -261,6 +262,34 @@ impl Response {
         }
     }
 
+    /// Builds a 200 `Response` backed by a static byte slice without copying.
+    #[inline]
+    pub fn from_static<C>(content_type: C, data: &'static [u8]) -> Self
+    where
+        C: Into<Cow<'static, str>>,
+    {
+        Self {
+            status_code: 200,
+            headers: vec![("Content-Type".into(), content_type.into())],
+            data: ResponseBody::from_static(data),
+            upgrade: None,
+        }
+    }
+
+    /// Builds a 200 `Response` backed by a shared byte buffer without copying.
+    #[inline]
+    pub fn from_shared<C>(content_type: C, data: Arc<[u8]>) -> Self
+    where
+        C: Into<Cow<'static, str>>,
+    {
+        Self {
+            status_code: 200,
+            headers: vec![("Content-Type".into(), content_type.into())],
+            data: ResponseBody::from_shared(data),
+            upgrade: None,
+        }
+    }
+
     /// Builds a 200 `Response` with the content of a file.
     ///
     /// # Example
@@ -344,8 +373,9 @@ impl Response {
                 let len = response_body_size(file_len)?;
                 let data = if request.method() == "HEAD" {
                     ResponseBody {
-                        data: Box::new(io::empty()),
-                        data_length: Some(len),
+                        inner: ResponseBodyInner::Empty {
+                            data_length: Some(len),
+                        },
                     }
                 } else {
                     ResponseBody::from_reader_and_size(file.take(file_len), len)
@@ -426,6 +456,12 @@ impl Response {
         }
     }
 
+    /// Builds a 200 plain-text `Response` from a static string without copying its body.
+    #[inline]
+    pub fn text_static(text: &'static str) -> Self {
+        Self::from_static("text/plain; charset=utf-8", text.as_bytes())
+    }
+
     /// Builds a `Response` that outputs JSON.
     ///
     /// # Example
@@ -452,7 +488,7 @@ impl Response {
     where
         T: serde::Serialize,
     {
-        let data = serde_json::to_string(content).unwrap();
+        let data = serde_json::to_vec(content).unwrap();
 
         Self {
             status_code: 200,
@@ -497,10 +533,10 @@ impl Response {
     /// let response = Response::empty_204();
     /// ```
     #[inline]
-    pub fn empty_204() -> Self {
+    pub const fn empty_204() -> Self {
         Self {
             status_code: 204,
-            headers: vec![],
+            headers: Vec::new(),
             data: ResponseBody::empty(),
             upgrade: None,
         }
@@ -515,10 +551,10 @@ impl Response {
     /// let response = Response::empty_400();
     /// ```
     #[inline]
-    pub fn empty_400() -> Self {
+    pub const fn empty_400() -> Self {
         Self {
             status_code: 400,
-            headers: vec![],
+            headers: Vec::new(),
             data: ResponseBody::empty(),
             upgrade: None,
         }
@@ -533,10 +569,10 @@ impl Response {
     /// let response = Response::empty_404();
     /// ```
     #[inline]
-    pub fn empty_404() -> Self {
+    pub const fn empty_404() -> Self {
         Self {
             status_code: 404,
-            headers: vec![],
+            headers: Vec::new(),
             data: ResponseBody::empty(),
             upgrade: None,
         }
@@ -551,10 +587,10 @@ impl Response {
     /// let response = Response::empty_406();
     /// ```
     #[inline]
-    pub fn empty_406() -> Self {
+    pub const fn empty_406() -> Self {
         Self {
             status_code: 406,
-            headers: vec![],
+            headers: Vec::new(),
             data: ResponseBody::empty(),
             upgrade: None,
         }
@@ -854,6 +890,19 @@ fn response_body_size(len: u64) -> io::Result<usize> {
     })
 }
 
+enum ResponseBodyInner {
+    Empty {
+        data_length: Option<usize>,
+    },
+    Bytes(Vec<u8>),
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Reader {
+        reader: Box<dyn Read + Send>,
+        data_length: Option<usize>,
+    },
+}
+
 /// An opaque type that represents the body of a response.
 ///
 /// You can't access the inside of this struct, but you can build one by using one of the provided
@@ -866,8 +915,7 @@ fn response_body_size(len: u64) -> io::Result<usize> {
 /// let body = ResponseBody::from_string("hello world");
 /// ```
 pub struct ResponseBody {
-    data: Box<dyn Read + Send>,
-    data_length: Option<usize>,
+    inner: ResponseBodyInner,
 }
 
 impl ResponseBody {
@@ -880,10 +928,11 @@ impl ResponseBody {
     /// let body = ResponseBody::empty();
     /// ```
     #[inline]
-    pub fn empty() -> Self {
+    pub const fn empty() -> Self {
         Self {
-            data: Box::new(io::empty()),
-            data_length: Some(0),
+            inner: ResponseBodyInner::Empty {
+                data_length: Some(0),
+            },
         }
     }
 
@@ -907,8 +956,10 @@ impl ResponseBody {
         R: Read + Send + 'static,
     {
         Self {
-            data: Box::new(data),
-            data_length: None,
+            inner: ResponseBodyInner::Reader {
+                reader: Box::new(data),
+                data_length: None,
+            },
         }
     }
 
@@ -933,8 +984,10 @@ impl ResponseBody {
         R: Read + Send + 'static,
     {
         Self {
-            data: Box::new(data),
-            data_length: Some(size),
+            inner: ResponseBodyInner::Reader {
+                reader: Box::new(data),
+                data_length: Some(size),
+            },
         }
     }
 
@@ -951,12 +1004,24 @@ impl ResponseBody {
     where
         D: Into<Vec<u8>>,
     {
-        let data = data.into();
-        let len = data.len();
-
         Self {
-            data: Box::new(Cursor::new(data)),
-            data_length: Some(len),
+            inner: ResponseBodyInner::Bytes(data.into()),
+        }
+    }
+
+    /// Builds a new `ResponseBody` backed by a static byte slice without copying.
+    #[inline]
+    pub const fn from_static(data: &'static [u8]) -> Self {
+        Self {
+            inner: ResponseBodyInner::Static(data),
+        }
+    }
+
+    /// Builds a new `ResponseBody` backed by a shared byte buffer without copying.
+    #[inline]
+    pub const fn from_shared(data: Arc<[u8]>) -> Self {
+        Self {
+            inner: ResponseBodyInner::Shared(data),
         }
     }
 
@@ -976,8 +1041,10 @@ impl ResponseBody {
         let len = file.metadata().map(|metadata| metadata.len() as usize).ok();
 
         Self {
-            data: Box::new(file),
-            data_length: len,
+            inner: ResponseBodyInner::Reader {
+                reader: Box::new(file),
+                data_length: len,
+            },
         }
     }
 
@@ -997,13 +1064,42 @@ impl ResponseBody {
         Self::from_data(data.into().into_bytes())
     }
 
+    /// Returns the in-memory payload slice when the body and declared length match it directly.
+    #[inline]
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match &self.inner {
+            ResponseBodyInner::Empty {
+                data_length: Some(0),
+            } => Some(&[]),
+            ResponseBodyInner::Bytes(data) => Some(data.as_slice()),
+            ResponseBodyInner::Static(data) => Some(data),
+            ResponseBodyInner::Shared(data) => Some(data.as_ref()),
+            ResponseBodyInner::Empty { .. } | ResponseBodyInner::Reader { .. } => None,
+        }
+    }
+
     /// Extracts the content of the response.
     ///
     /// Returns the size of the body and the body itself. If the size is `None`, then it is
     /// unknown.
     #[inline]
     pub fn into_reader_and_size(self) -> (Box<dyn Read + Send>, Option<usize>) {
-        (self.data, self.data_length)
+        match self.inner {
+            ResponseBodyInner::Empty { data_length } => (Box::new(io::empty()), data_length),
+            ResponseBodyInner::Bytes(data) => {
+                let len = data.len();
+                (Box::new(Cursor::new(data)), Some(len))
+            }
+            ResponseBodyInner::Static(data) => (Box::new(Cursor::new(data)), Some(data.len())),
+            ResponseBodyInner::Shared(data) => {
+                let len = data.len();
+                (Box::new(Cursor::new(data)), Some(len))
+            }
+            ResponseBodyInner::Reader {
+                reader,
+                data_length,
+            } => (reader, data_length),
+        }
     }
 }
 
@@ -1237,5 +1333,62 @@ mod tests {
         assert!(headers.contains("content-range: bytes 2-5/10\r\n"));
         assert!(headers.contains("content-length: 4\r\n"));
         assert_eq!(body, b"2345");
+    }
+
+    #[test]
+    fn static_shared_and_data_responses_roundtrip_over_keep_alive() {
+        let shared: std::sync::Arc<[u8]> = vec![0x5Au8; 64 * 1024].into();
+        let server_shared = std::sync::Arc::clone(&shared);
+        let server = crate::Server::new("127.0.0.1:0", move |request| match request.raw_url() {
+            "/static" => Response::text_static("ok-static"),
+            "/shared" => Response::from_shared(
+                "application/octet-stream",
+                std::sync::Arc::clone(&server_shared),
+            ),
+            "/data" => Response::from_data("application/octet-stream", vec![0x33u8; 16 * 1024]),
+            _ => Response::empty_404(),
+        })
+        .unwrap();
+        let address = server.server_addr();
+        let (server_thread, stop_server) = server.stoppable();
+
+        let mut stream = TcpStream::connect(address).unwrap();
+        for (path, expected_len, expected_byte) in [
+            ("/static", 9usize, b'o'),
+            ("/shared", 64 * 1024, 0x5Au8),
+            ("/data", 16 * 1024, 0x33u8),
+        ] {
+            let req =
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n");
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            let header_end = loop {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                raw.extend_from_slice(&buf[..n]);
+            };
+            let header_text = std::str::from_utf8(&raw[..header_end + 2]).unwrap();
+            assert!(
+                header_text.contains(&format!("Content-Length: {expected_len}\r\n")),
+                "headers for {path}: {header_text}"
+            );
+            let target_len = header_end + 4 + expected_len;
+            while raw.len() < target_len {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let body = &raw[header_end + 4..target_len];
+            assert_eq!(body.len(), expected_len);
+            assert_eq!(body[0], expected_byte);
+        }
+
+        drop(stream);
+        stop_server.send(()).unwrap();
+        server_thread.join().unwrap();
     }
 }

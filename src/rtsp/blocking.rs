@@ -44,6 +44,8 @@ const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const TCP_HANDSHAKE_READ_BUFFER_SIZE: usize = 16 * 1024;
 const TCP_PLAY_READ_BUFFER_SIZE: usize = 64 * 1024;
+const MAX_TCP_RECV_BATCH: usize = 8;
+const MAX_UDP_RECV_BATCH: usize = 64;
 const UDP_READ_BUFFER_SIZE: usize = 65_536;
 const UDP_RECEIVE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
 const TCP_POLL_KEY: usize = 0;
@@ -632,11 +634,17 @@ impl BlockingRtsp {
     }
 
     fn pump_socket(&mut self) -> anyhow::Result<()> {
+        let now_monotonic = Instant::now();
         if self
             .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .is_some_and(|deadline| now_monotonic >= deadline)
         {
-            self.apply(Input::Timeout { time: now() })?;
+            self.apply(Input::Timeout {
+                time: Time {
+                    monotonic: now_monotonic,
+                    wall: SystemTime::now(),
+                },
+            })?;
             return Ok(());
         }
         let effective_deadline = match (self.deadline, self.op_deadline) {
@@ -644,7 +652,7 @@ impl BlockingRtsp {
             (a, b) => a.or(b),
         };
         let timeout = effective_deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .map(|deadline| deadline.saturating_duration_since(now_monotonic))
             .map(|timeout| timeout.min(SOCKET_POLL_INTERVAL))
             .unwrap_or(SOCKET_POLL_INTERVAL);
         self.poll_events.clear();
@@ -711,38 +719,53 @@ impl BlockingRtsp {
 
     fn pump_tcp(&mut self) -> anyhow::Result<()> {
         let mut buffer = std::mem::take(&mut self.read_buffer);
+        let batch_time = now();
         let result = (|| -> anyhow::Result<()> {
-            let read = {
-                let (_, stream) = self
-                    .connection
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("RTSP core has no active TCP connection"))?;
-                stream.read(&mut buffer)
-            };
-            match read {
-                Ok(0) => {
-                    let connection = self.active_connection()?;
-                    self.apply(Input::TcpClosed {
-                        time: now(),
-                        connection,
-                    })?;
+            for _ in 0..MAX_TCP_RECV_BATCH {
+                let read = {
+                    let (_, stream) = self
+                        .connection
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("RTSP core has no active TCP connection"))?;
+                    stream.read(&mut buffer)
+                };
+                match read {
+                    Ok(0) => {
+                        let connection = self.active_connection()?;
+                        self.apply(Input::TcpClosed {
+                            time: batch_time,
+                            connection,
+                        })?;
+                        break;
+                    }
+                    Ok(len) => {
+                        let connection = self.active_connection()?;
+                        self.apply(Input::TcpData {
+                            time: batch_time,
+                            connection,
+                            data: &buffer[..len],
+                        })?;
+                        // Continue draining full chunks during playback so multi-chunk 4K frames
+                        // finish in one poll cycle without changing handshake pacing.
+                        if len < buffer.len()
+                            || self.client.state() != ClientState::Playing
+                            || !self.items.is_empty()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Ok(len) => {
-                    let connection = self.active_connection()?;
-                    self.apply(Input::TcpData {
-                        time: now(),
-                        connection,
-                        data: &buffer[..len],
-                    })?;
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::TimedOut
-                            | std::io::ErrorKind::WouldBlock
-                            | std::io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(error.into()),
             }
             Ok(())
         })();
@@ -752,25 +775,27 @@ impl BlockingRtsp {
 
     fn pump_udp_socket(&mut self, stream: usize, kind: UdpPacketKind) -> anyhow::Result<()> {
         let mut buffer = std::mem::take(&mut self.udp_buffer);
+        let batch_time = now();
+        let mut received = 0usize;
         let result = (|| -> anyhow::Result<()> {
-            loop {
-                let recv = {
-                    let Some(sockets) = self.udp_streams.get(&stream) else {
-                        break;
-                    };
-                    let socket = match kind {
-                        UdpPacketKind::Rtcp => &sockets.rtcp,
-                        UdpPacketKind::Rtp => &sockets.rtp,
-                    };
-                    socket.recv(&mut buffer)
-                };
-                match recv {
-                    Ok(len) => self.apply(Input::UdpData {
-                        time: now(),
-                        stream,
-                        kind,
-                        data: &buffer[..len],
-                    })?,
+            let Some(sockets) = self.udp_streams.get(&stream) else {
+                return Ok(());
+            };
+            let socket = match kind {
+                UdpPacketKind::Rtcp => &sockets.rtcp,
+                UdpPacketKind::Rtp => &sockets.rtp,
+            };
+            while received < MAX_UDP_RECV_BATCH {
+                match socket.recv(&mut buffer) {
+                    Ok(len) => {
+                        received += 1;
+                        self.client.handle_input(Input::UdpData {
+                            time: batch_time,
+                            stream,
+                            kind,
+                            data: &buffer[..len],
+                        })?;
+                    }
                     Err(error)
                         if matches!(
                             error.kind(),
@@ -788,7 +813,11 @@ impl BlockingRtsp {
             Ok(())
         })();
         self.udp_buffer = buffer;
-        result
+        result?;
+        if received > 0 {
+            self.drain_outputs()?;
+        }
+        Ok(())
     }
 
     fn pump_all_udp(&mut self) -> anyhow::Result<()> {
@@ -1240,6 +1269,11 @@ impl RtspLoop {
         let mut video_watchdog = VideoProgressWatchdog::new(Instant::now());
         let mut reported_unsupported_recording_audio = false;
         let mut talkback = VendorTalkbackState::default();
+        let recording_identity = RecordingStreamIdentity::new(
+            self.camera_ip.to_string(),
+            self.stream.to_string(),
+            &self.storage_label(),
+        );
 
         let result = loop {
             if self.shutdown.is_cancelled() {
@@ -1252,6 +1286,7 @@ impl RtspLoop {
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             };
+            let item_now = Instant::now();
             'item: {
                 match item {
                     CodecItem::VideoFrame(frame) => {
@@ -1274,7 +1309,7 @@ impl RtspLoop {
                             );
                             break 'item;
                         }
-                        let received_at = Instant::now();
+                        let received_at = item_now;
                         video_watchdog.note_accepted_frame(received_at, is_keyframe);
                         let packet_timestamp = frame.timestamp();
                         let timestamp = packet_timestamp.elapsed_duration();
@@ -1321,11 +1356,7 @@ impl RtspLoop {
                             });
                             if let Some(storage) = &self.storage {
                                 storage.ingest_stream(
-                                    RecordingStreamIdentity::new(
-                                        self.camera_ip.to_string(),
-                                        self.stream.to_string(),
-                                        &self.storage_label(),
-                                    ),
+                                    recording_identity.clone(),
                                     RecordingFrame {
                                         source_rtp: Some(original_rtp_time(
                                             epoch,
@@ -1371,7 +1402,7 @@ impl RtspLoop {
                                 "rtsp audio frame",
                             );
                         }
-                        let received_at = Instant::now();
+                        let received_at = item_now;
                         if let Some(live) = &self.live {
                             live.publish_audio_with_config(
                                 Source {
@@ -1405,11 +1436,7 @@ impl RtspLoop {
                             let timestamp =
                                 timestamp.map(|timestamp| audio_timestamps.normalize(timestamp));
                             storage.ingest_stream(
-                                RecordingStreamIdentity::new(
-                                    self.camera_ip.to_string(),
-                                    self.stream.to_string(),
-                                    &self.storage_label(),
-                                ),
+                                recording_identity.clone(),
                                 RecordingFrame {
                                     source_rtp: Some(original_rtp_time(epoch, packet_timestamp)),
                                     received_at,
@@ -1437,7 +1464,7 @@ impl RtspLoop {
                                 parameters.compression_type(),
                                 frame.loss(),
                                 frame.data(),
-                                Instant::now(),
+                                item_now,
                             );
                         }
                     }
@@ -1452,8 +1479,9 @@ impl RtspLoop {
                 driver.streams(),
                 audio_track,
                 session,
+                item_now,
             );
-            if let Some(reason) = video_watchdog.expired_reason(Instant::now()) {
+            if let Some(reason) = video_watchdog.expired_reason(item_now) {
                 break Err(anyhow::anyhow!(
                     "RTSP video stream made no media progress before its deadline ({reason})"
                 ));
@@ -2252,6 +2280,7 @@ impl RtspLoop {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn report_if_due(
         &self,
         stats: &mut IngressStats,
@@ -2260,8 +2289,8 @@ impl RtspLoop {
         tracks: &[retina::client::Stream],
         audio_track: Option<usize>,
         session: uuid::Uuid,
+        now: Instant,
     ) {
-        let now = Instant::now();
         if report_schedule.note_keyframe_if_first(
             now,
             stats.video_keyframes,

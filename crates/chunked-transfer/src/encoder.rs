@@ -1,3 +1,4 @@
+use std::convert::TryInto;
 use std::io::Result as IoResult;
 use std::io::Write;
 
@@ -12,7 +13,27 @@ where
 }
 
 const MAX_CHUNK_SIZE: usize = u32::MAX as usize;
-const MAX_HEADER_SIZE: usize = 6;
+const MAX_HEADER_SIZE: usize = 10;
+
+fn write_chunk_header(mut len: usize, header_slot: &mut [u8; MAX_HEADER_SIZE]) -> usize {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    assert!(len > 0, "chunk header requires non-empty payload");
+    assert!(
+        len <= MAX_CHUNK_SIZE,
+        "chunk length {} exceeds maximum {}",
+        len,
+        MAX_CHUNK_SIZE
+    );
+    header_slot[MAX_HEADER_SIZE - 2] = b'\r';
+    header_slot[MAX_HEADER_SIZE - 1] = b'\n';
+    let mut offset = MAX_HEADER_SIZE - 2;
+    while len > 0 {
+        offset -= 1;
+        header_slot[offset] = HEX[len & 0xf];
+        len >>= 4;
+    }
+    offset
+}
 
 impl<W> Encoder<W>
 where
@@ -70,18 +91,15 @@ where
             return Ok(());
         }
 
-        let prelude = format!("{:x}\r\n", self.buffer_len());
-        let prelude = prelude.as_bytes();
-        assert!(
-            prelude.len() <= MAX_HEADER_SIZE,
-            "invariant failed: prelude longer than MAX_HEADER_SIZE"
-        );
-        let offset = MAX_HEADER_SIZE - prelude.len();
-        self.buffer[offset..MAX_HEADER_SIZE].clone_from_slice(prelude);
-        self.buffer.write_all(b"\r\n")?;
-        self.output.write_all(&self.buffer[offset..])?;
+        let len = self.buffer_len();
+        let header_slot: &mut [u8; MAX_HEADER_SIZE] = (&mut self.buffer[..MAX_HEADER_SIZE])
+            .try_into()
+            .expect("encoder buffer reserves MAX_HEADER_SIZE prefix bytes");
+        let offset = write_chunk_header(len, header_slot);
+        self.buffer.extend_from_slice(b"\r\n");
+        let result = self.output.write_all(&self.buffer[offset..]);
         self.reset_buffer();
-        Ok(())
+        result
     }
 }
 
@@ -90,19 +108,18 @@ where
     W: Write,
 {
     fn write(&mut self, data: &[u8]) -> IoResult<usize> {
-        let remaining_buffer_space = self.chunks_size - self.buffer_len();
-        let bytes_to_buffer = remaining_buffer_space.min(data.len());
-        self.buffer.extend_from_slice(&data[..bytes_to_buffer]);
-        let more_to_write = bytes_to_buffer < data.len();
-        if self.flush_after_write || more_to_write {
-            self.send()?;
-            if self.flush_after_write {
-                self.output.flush()?;
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            let remaining_buffer_space = self.chunks_size - self.buffer_len();
+            let bytes_to_buffer = remaining_buffer_space.min(remaining.len());
+            self.buffer.extend_from_slice(&remaining[..bytes_to_buffer]);
+            remaining = &remaining[bytes_to_buffer..];
+            if self.flush_after_write || !remaining.is_empty() {
+                self.send()?;
+                if self.flush_after_write && remaining.is_empty() {
+                    self.output.flush()?;
+                }
             }
-        }
-
-        if more_to_write {
-            self.write_all(&data[bytes_to_buffer..])?;
         }
         Ok(data.len())
     }
@@ -118,8 +135,53 @@ where
     W: Write,
 {
     fn drop(&mut self) {
-        self.flush().ok();
-        write!(self.output, "0\r\n\r\n").ok();
+        self.send().ok();
+        self.output.write_all(b"0\r\n\r\n").ok();
         self.output.flush().ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Encoder;
+    use std::io::{self, Write};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct TrackingWriter(Arc<Mutex<(Vec<u8>, usize)>>);
+
+    impl Write for TrackingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.lock().unwrap().1 += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn encodes_multi_chunk_and_flushes_once_on_drop() {
+        let sink = TrackingWriter::default();
+        {
+            let mut encoder = Encoder::with_chunks_size(sink.clone(), 4);
+            encoder.write_all(b"abcdef").unwrap();
+        }
+        let (written, flushes) = sink.0.lock().unwrap().clone();
+        assert_eq!(written, b"4\r\nabcd\r\n2\r\nef\r\n0\r\n\r\n");
+        assert_eq!(flushes, 1);
+    }
+
+    #[test]
+    fn encodes_chunks_larger_than_64kib_header_width() {
+        let mut sink = Vec::new();
+        {
+            let mut encoder = Encoder::with_chunks_size(&mut sink, 65536);
+            encoder.write_all(&vec![b'x'; 65536]).unwrap();
+        }
+        assert!(sink.starts_with(b"10000\r\n"));
+        assert!(sink.ends_with(b"\r\n0\r\n\r\n"));
     }
 }

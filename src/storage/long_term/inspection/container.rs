@@ -216,7 +216,7 @@ fn indexed_fragments<Reader: Read + Seek>(
 ) -> anyhow::Result<Vec<Fragment>> {
     let mut sample_ids = std::collections::HashMap::with_capacity(parsed.tracks().len());
     let mut fragments = Vec::with_capacity(ranges.len());
-    for ((range, sample), moof) in ranges.into_iter().zip(samples).zip(&parsed.moofs) {
+    for ((range, sample), moof) in ranges.into_iter().zip(samples).zip(parsed.moofs.iter()) {
         super::check_deadline(deadline)?;
         validate_extents(parsed, moof, &range, &mut sample_ids, deadline)?;
         let traf = moof

@@ -316,16 +316,19 @@ impl SourceTiming {
     }
 
     /// The event belongs to the immediately preceding moof and names its track and sequence.
-    pub(crate) fn attach(moof: &mut MoofBox, event: &EmsgBox) -> Result<()> {
-        if event.id != moof.mfhd.sequence_number {
+    pub(crate) fn attach_to_trafs(
+        sequence_number: u32,
+        trafs: &mut [crate::mp4box::traf::TrafBox],
+        event: &EmsgBox,
+    ) -> Result<()> {
+        if event.id != sequence_number {
             return Err(Error::InvalidData("source RTP event sequence mismatch"));
         }
         let track = event
             .value
             .parse::<u32>()
             .map_err(|_| Error::InvalidData("invalid source RTP event track"))?;
-        let traf = moof
-            .trafs
+        let traf = trafs
             .iter_mut()
             .find(|t| t.tfhd.track_id == track)
             .ok_or(Error::TrakNotFound(track))?;

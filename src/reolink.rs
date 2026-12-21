@@ -167,8 +167,7 @@ impl TcpBaichuanTransport {
 impl BaichuanTransport for TcpBaichuanTransport {
     fn receive(&mut self, deadline: Instant, buf: &mut [u8]) -> anyhow::Result<Option<usize>> {
         anyhow::ensure!(!self.closed, "TCP transport closed");
-        let end = Instant::now() + Duration::from_millis(250);
-        let target = deadline.min(end);
+        let mut target: Option<Instant> = None;
         loop {
             match self.socket.read(buf) {
                 Ok(0) => anyhow::bail!("TCP connection closed by camera"),
@@ -180,7 +179,10 @@ impl BaichuanTransport for TcpBaichuanTransport {
                         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
                     ) =>
                 {
-                    let remaining = target.saturating_duration_since(Instant::now());
+                    let now = Instant::now();
+                    let target = *target
+                        .get_or_insert_with(|| deadline.min(now + Duration::from_millis(250)));
+                    let remaining = target.saturating_duration_since(now);
                     if remaining.is_zero() {
                         return Ok(None);
                     }
@@ -429,7 +431,8 @@ impl UdpBaichuanTransport {
         socket.connect(camera_addr)?;
         socket.set_nonblocking(true)?;
         let now = Instant::now();
-        let transport = connection.transport(now, BcUdpConfig::default())?;
+        let mut transport = connection.transport(now, BcUdpConfig::default())?;
+        transport.set_payload_allocator(|cap| crate::buffer_pool::take(cap).into_raw_vec());
         let (command_tx, command_rx) = mpsc::sync_channel(UDP_COMMAND_QUEUE_CAPACITY);
         let (payload_tx, payload_rx) = mpsc::sync_channel(UDP_PAYLOAD_QUEUE_CAPACITY);
         let poller = Arc::new(Poller::new()?);
@@ -481,6 +484,7 @@ impl BaichuanTransport for UdpBaichuanTransport {
             .max(Duration::from_millis(1));
         match self.payloads.recv_timeout(timeout) {
             Ok(Ok(payload)) => {
+                let payload = crate::buffer_pool::adopt(payload);
                 if payload.len() > buf.len() {
                     anyhow::bail!(
                         "BCUDP payload of {} bytes exceeds receive buffer of {} bytes",
@@ -488,8 +492,9 @@ impl BaichuanTransport for UdpBaichuanTransport {
                         buf.len()
                     );
                 }
-                buf[..payload.len()].copy_from_slice(&payload);
-                Ok(Some(payload.len()))
+                let len = payload.len();
+                buf[..len].copy_from_slice(&payload);
+                Ok(Some(len))
             }
             Ok(Err(error)) => anyhow::bail!(error),
             Err(RecvTimeoutError::Timeout) => Ok(None),
@@ -688,7 +693,7 @@ fn run_udp_pump_loop(
 
         let timeout = transport_deadline
             .min(next_heartbeat)
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(now)
             .min(UDP_HEARTBEAT_INTERVAL);
         if mode == PollMode::Oneshot {
             poller.modify_with_mode(socket, PollEvent::readable(BAICHUAN_POLL_KEY), mode)?;
@@ -800,6 +805,7 @@ fn publish_live_reolink_audio(
     audio_stream: StreamKind,
     codec: BcAudioCodec,
     duration: Duration,
+    received_at: Instant,
     bytes: &bytes::Bytes,
 ) -> bool {
     let Some(live) = live else {
@@ -822,7 +828,7 @@ fn publish_live_reolink_audio(
             channel_count: 1,
             duration: Some(duration),
             timestamp: None,
-            received_at: Instant::now(),
+            received_at,
             data: bytes.clone(),
         },
     );
@@ -1279,6 +1285,16 @@ impl ReolinkLoop {
         let main_demand_label = format!("{storage_label}/main");
         let sub_demand_label = format!("{storage_label}/sub");
         let ip_demand_label = self.camera_ip.to_string();
+        let main_recording_identity = RecordingStreamIdentity::new(
+            camera_id.clone(),
+            StreamKind::Main.to_string(),
+            &storage_label,
+        );
+        let sub_recording_identity = RecordingStreamIdentity::new(
+            camera_id.clone(),
+            StreamKind::Sub.to_string(),
+            &storage_label,
+        );
 
         loop {
             if self.shutdown.is_cancelled() {
@@ -1326,8 +1342,9 @@ impl ReolinkLoop {
             } else {
                 base_deadline
             };
-            if let Some(read) = wire.receive(receive_deadline, &mut tcp_buf)? {
-                let now = Instant::now();
+            let received = wire.receive(receive_deadline, &mut tcp_buf)?;
+            let now = Instant::now();
+            if let Some(read) = received {
                 match session.handle_input(Input::TcpData(now, &tcp_buf[..read])) {
                     Ok(()) => {}
                     Err(reo_proto::BcError::XmlParse(msg)) => {
@@ -1337,7 +1354,6 @@ impl ReolinkLoop {
                 }
             }
 
-            let now = Instant::now();
             session.handle_input(Input::Timeout(now))?;
             if self.poll_event_policy(&mut event_gate, active_motion, &mut session) {
                 events::invalidate_snapshots(&mut pending_snapshots, snapshot_in_flight);
@@ -1431,13 +1447,8 @@ impl ReolinkLoop {
                             {
                                 storage.reset_event_recording(&camera_id);
                             }
-                            let entry = bind_stream_entry(
-                                streams,
-                                stream_id,
-                                kind,
-                                expected_meta,
-                                Instant::now(),
-                            );
+                            let entry =
+                                bind_stream_entry(streams, stream_id, kind, expected_meta, now);
                             pre_subscribe.mark_subscribed(kind);
                             if let Some(info) = pending_metadata.remove(&stream_id) {
                                 update_stream_info(entry, info.width, info.height, info.fps as f64);
@@ -1577,7 +1588,7 @@ impl ReolinkLoop {
                                 continue;
                             };
 
-                            let received_at = Instant::now();
+                            let received_at = now;
                             note_video_progress(entry, received_at, is_keyframe);
                             let timestamp = entry.timestamps.normalize(timestamp);
                             let data_len = data.len();
@@ -1626,12 +1637,12 @@ impl ReolinkLoop {
                                 data: avcc,
                             });
                             if let Some(ref storage) = self.storage {
+                                let identity = match entry.kind {
+                                    StreamKind::Main => main_recording_identity.clone(),
+                                    StreamKind::Sub => sub_recording_identity.clone(),
+                                };
                                 storage.ingest_stream(
-                                    RecordingStreamIdentity::new(
-                                        camera_id.clone(),
-                                        entry.kind.to_string(),
-                                        &storage_label,
-                                    ),
+                                    identity,
                                     RecordingFrame {
                                         source_rtp: None,
                                         received_at,
@@ -1718,6 +1729,7 @@ impl ReolinkLoop {
                                     audio_stream,
                                     codec,
                                     duration,
+                                    now,
                                     &audio_bytes,
                                 );
                                 if let (Some(storage), Some(fc)) = (&self.storage, storage_codec) {
@@ -1728,15 +1740,15 @@ impl ReolinkLoop {
                                         duration,
                                         data: audio_bytes,
                                     });
+                                    let identity = match audio_stream {
+                                        StreamKind::Main => main_recording_identity.clone(),
+                                        StreamKind::Sub => sub_recording_identity.clone(),
+                                    };
                                     storage.ingest_stream(
-                                        RecordingStreamIdentity::new(
-                                            camera_id.clone(),
-                                            audio_stream.to_string(),
-                                            &storage_label,
-                                        ),
+                                        identity,
                                         RecordingFrame {
                                             source_rtp: None,
-                                            received_at: Instant::now(),
+                                            received_at: now,
                                             timestamp: None,
                                             frame,
                                         },
@@ -1915,7 +1927,7 @@ impl ReolinkLoop {
             }
 
             if let Some(live) = &self.live {
-                if let Some(next) = speaker.drive(&mut session, live, &camera_id, Instant::now())? {
+                if let Some(next) = speaker.drive(&mut session, live, &camera_id, now)? {
                     deadline = deadline.min(next);
                 }
                 speaker.flush(&mut session, &mut out_buf, wire.as_mut(), live, &camera_id)?;
@@ -1938,7 +1950,7 @@ impl ReolinkLoop {
                 ));
             }
 
-            let check_at = Instant::now();
+            let check_at = now;
             if let Some(kind) = pre_subscribe.expired_stream(check_at) {
                 anyhow::bail!("baichuan {kind} video stream did not subscribe before its deadline");
             }
@@ -1955,7 +1967,7 @@ impl ReolinkLoop {
                 && streams.len() >= expected_stream_count
                 && streams.iter().all(|entry| entry.stats.video_keyframes > 0)
             {
-                first_media_at = Some(Instant::now());
+                first_media_at = Some(check_at);
                 for entry in streams.iter_mut() {
                     entry.prev = entry.stats.snapshot();
                 }
@@ -1963,13 +1975,15 @@ impl ReolinkLoop {
 
             let initial_wake_report_due = self.sleep_when_idle
                 && !initial_report_sent
-                && first_media_at
-                    .is_some_and(|started| started.elapsed() >= INITIAL_WAKE_REPORT_WINDOW);
-            if (last_report.elapsed() >= REPORT_INTERVAL || initial_wake_report_due)
+                && first_media_at.is_some_and(|started| {
+                    check_at.saturating_duration_since(started) >= INITIAL_WAKE_REPORT_WINDOW
+                });
+            if (check_at.saturating_duration_since(last_report) >= REPORT_INTERVAL
+                || initial_wake_report_due)
                 && !streams.is_empty()
             {
                 initial_report_sent = true;
-                last_report = Instant::now();
+                last_report = check_at;
                 tracing::debug!(ip = %self.camera_ip, stats = ?session.stats(), "baichuan session stats");
                 let mut stream_reports = Vec::new();
                 let mut local_sub_audio = None;
@@ -2489,6 +2503,7 @@ mod tests {
             StreamKind::Main,
             BcAudioCodec::Aac,
             duration,
+            Instant::now(),
             &payload,
         ));
         assert_eq!(
@@ -2507,6 +2522,7 @@ mod tests {
             StreamKind::Sub,
             BcAudioCodec::Aac,
             duration,
+            Instant::now(),
             &payload,
         ));
 

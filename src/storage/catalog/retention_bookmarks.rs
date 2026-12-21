@@ -283,6 +283,73 @@ fn validate_bounded_id(value: &str, max_bytes: usize, field: &'static str) -> an
     Ok(())
 }
 
+macro_rules! recording_overlap_clause {
+    ($rec:literal, $pin:literal) => {
+        concat!(
+            "(", $rec, ".source_id = ", $pin, ".source_id
+            OR (", $rec, ".source_id IS NULL AND (
+                ", $rec, ".stream_id = ", $pin, ".source_id
+                OR substr(", $rec, ".stream_id, 1, length(", $pin, ".source_id) + 1) = ", $pin, ".source_id || '/'
+            )))
+         AND (", $pin, ".stream_id IS NULL
+            OR ", $rec, ".logical_stream_id = ", $pin, ".stream_id
+            OR (", $rec, ".logical_stream_id IS NULL AND (
+                ", $rec, ".stream_id = ", $pin, ".stream_id
+                OR (length(", $rec, ".stream_id) > length(", $pin, ".stream_id)
+                    AND substr(", $rec, ".stream_id, length(", $rec, ".stream_id) - length(", $pin, ".stream_id)) = '/' || ", $pin, ".stream_id)
+            )))
+         AND (
+            (", $pin, ".start_ms < ", $pin, ".end_ms
+                AND ", $rec, ".started_at_ms < ", $pin, ".end_ms
+                AND COALESCE(
+                    ", $rec, ".ended_at_ms,
+                    (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = ", $rec, ".id),
+                    ", $rec, ".started_at_ms
+                ) > ", $pin, ".start_ms)
+            OR (", $pin, ".start_ms = ", $pin, ".end_ms
+                AND ", $rec, ".started_at_ms <= ", $pin, ".start_ms
+                AND (
+                    COALESCE(
+                        ", $rec, ".ended_at_ms,
+                        (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = ", $rec, ".id),
+                        ", $rec, ".started_at_ms
+                    ) > ", $pin, ".start_ms
+                    OR (
+                        COALESCE(
+                            ", $rec, ".ended_at_ms,
+                            (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments AS f WHERE f.recording_id = ", $rec, ".id),
+                            ", $rec, ".started_at_ms
+                        ) = ", $rec, ".started_at_ms
+                        AND ", $rec, ".started_at_ms = ", $pin, ".start_ms
+                    )
+                ))
+         )"
+        )
+    };
+}
+
+const HAS_RETENTION_BOOKMARKS_SQL: &str = "SELECT 1 FROM retention_bookmarks LIMIT 1";
+
+const PROTECT_MATCHING_RECORDING_SQL: &str = concat!(
+    "UPDATE recording_files
+     SET protected = 1
+     WHERE id = ?1
+       AND finalized = 1
+       AND protected = 0
+       AND cleanup_pending = 0
+       AND EXISTS (SELECT 1 FROM retention_bookmarks AS b WHERE ",
+    recording_overlap_clause!("recording_files", "b"),
+    ")"
+);
+
+const HAS_OVERLAPPING_PIN_SQL: &str = concat!(
+    "SELECT 1 FROM recording_files AS r
+     JOIN retention_bookmarks AS b ON ",
+    recording_overlap_clause!("r", "b"),
+    "
+     WHERE r.id = ?1 AND r.finalized = 1 LIMIT 1"
+);
+
 fn recording_overlap_sql(alias_rec: &str, alias_pin: &str) -> String {
     format!(
         "({alias_rec}.source_id = {alias_pin}.source_id
@@ -398,21 +465,18 @@ pub(in crate::storage::catalog) async fn protect_matching_recording(
     connection: &turso::Connection,
     recording_id: &str,
 ) -> anyhow::Result<()> {
-    let overlap = recording_overlap_sql("recording_files", "b");
-    connection
-        .execute(
-            &format!(
-                "UPDATE recording_files
-                 SET protected = 1
-                 WHERE id = ?1
-                   AND finalized = 1
-                   AND protected = 0
-                   AND cleanup_pending = 0
-                   AND EXISTS (SELECT 1 FROM retention_bookmarks AS b WHERE {overlap})"
-            ),
-            turso::params![recording_id],
-        )
-        .await?;
+    if super::query_optional_row_cached(connection, HAS_RETENTION_BOOKMARKS_SQL, ())
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    super::execute_cached(
+        connection,
+        PROTECT_MATCHING_RECORDING_SQL,
+        turso::params![recording_id],
+    )
+    .await?;
     Ok(())
 }
 
@@ -420,18 +484,19 @@ pub(in crate::storage::catalog) async fn has_overlapping_pin(
     connection: &turso::Connection,
     recording_id: &str,
 ) -> anyhow::Result<bool> {
-    let overlap = recording_overlap_sql("r", "b");
-    let mut rows = connection
-        .query(
-            &format!(
-                "SELECT 1 FROM recording_files AS r
-                 JOIN retention_bookmarks AS b ON {overlap}
-                 WHERE r.id = ?1 AND r.finalized = 1 LIMIT 1"
-            ),
-            turso::params![recording_id],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
+    if super::query_optional_row_cached(connection, HAS_RETENTION_BOOKMARKS_SQL, ())
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    Ok(super::query_optional_row_cached(
+        connection,
+        HAS_OVERLAPPING_PIN_SQL,
+        turso::params![recording_id],
+    )
+    .await?
+    .is_some())
 }
 
 pub(super) async fn execute(

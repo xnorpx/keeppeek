@@ -1,5 +1,5 @@
 use std::io::Result as IoResult;
-use std::io::{Read, Write};
+use std::io::{IoSlice, Read, Write};
 use std::net::{Shutdown, SocketAddr};
 
 use crate::connection::Connection;
@@ -62,6 +62,13 @@ impl Write for Stream {
         match self {
             Self::Http(tcp_stream) => tcp_stream.write(buf),
             Self::Https(ssl_stream) => ssl_stream.write(buf),
+        }
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> IoResult<usize> {
+        match self {
+            Self::Http(tcp_stream) => tcp_stream.write_vectored(bufs),
+            Self::Https(ssl_stream) => ssl_stream.write_vectored(bufs),
         }
     }
 
@@ -151,6 +158,10 @@ impl Read for RefinedTcpStream {
 impl Write for RefinedTcpStream {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         self.stream.write(buf)
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> IoResult<usize> {
+        self.stream.write_vectored(bufs)
     }
 
     fn flush(&mut self) -> IoResult<()> {

@@ -61,10 +61,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for StssBox {
             ));
         }
         let mut entries = Vec::with_capacity(entry_count as usize);
-        for _i in 0..entry_count {
-            let sample_number = reader.read_u32::<BigEndian>()?;
-            entries.push(sample_number);
-        }
+        read_table_records(reader, entry_count, entry_size, |record| {
+            entries.push(record_u32(record, 0));
+            Ok(())
+        })?;
 
         skip_bytes_to(reader, end)?;
 

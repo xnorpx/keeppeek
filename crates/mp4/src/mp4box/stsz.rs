@@ -74,11 +74,11 @@ impl<R: Read + Seek> ReadBox<&mut R> for StszBox {
                     "stsz sample_count indicates more values than could fit in the box",
                 ));
             }
-            sample_sizes.reserve(sample_count as usize);
-            for _ in 0..sample_count {
-                let sample_number = reader.read_u32::<BigEndian>()?;
-                sample_sizes.push(sample_number);
-            }
+            sample_sizes.reserve_exact(sample_count as usize);
+            read_table_records(reader, sample_count, stsz_item_size, |record| {
+                sample_sizes.push(record_u32(record, 0));
+                Ok(())
+            })?;
         }
 
         skip_bytes_to(reader, end)?;

@@ -1,15 +1,16 @@
 use crate::common::{HTTPVersion, Header, StatusCode};
 use httpdate::HttpDate;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::sync::mpsc::Receiver;
 
 use std::io::Result as IoResult;
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor, IoSlice, Read, Write};
 
 use std::fs::File;
 
 use std::str::FromStr;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Object representing an HTTP response whose purpose is to be given to a `Request`.
 ///
@@ -50,8 +51,8 @@ pub type ResponseBox = Response<Box<dyn Read + Send>>;
 
 /// Transfer encoding to use when sending the message.
 /// Note that only *supported* encoding are listed here.
-#[derive(Copy, Clone)]
-enum TransferEncoding {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TransferEncoding {
     Identity,
     Chunked,
 }
@@ -72,6 +73,151 @@ impl FromStr for TransferEncoding {
 
 const SMALL_COPY_BUF_BYTES: usize = 4 * 1024;
 const LARGE_COPY_BUF_BYTES: usize = 64 * 1024;
+const HEADER_STACK_CAPACITY_BYTES: usize = 1024;
+const HTTP_DATE_BYTES: usize = 29;
+
+thread_local! {
+    // ponytail: per-thread 1-second Date cache avoids global lock contention across worker threads.
+    static CACHED_HTTP_DATE: Cell<(u64, [u8; HTTP_DATE_BYTES])> =
+        const { Cell::new((u64::MAX, [0u8; HTTP_DATE_BYTES])) };
+}
+
+struct HeaderBuf {
+    stack: [u8; HEADER_STACK_CAPACITY_BYTES],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl HeaderBuf {
+    const fn new() -> Self {
+        Self {
+            stack: [0u8; HEADER_STACK_CAPACITY_BYTES],
+            len: 0,
+            heap: None,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self.heap.as_deref().unwrap_or(&self.stack[..self.len])
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if let Some(vec) = &mut self.heap {
+            vec.extend_from_slice(bytes);
+            return;
+        }
+        if let Some(new_len) = self.len.checked_add(bytes.len())
+            && new_len <= HEADER_STACK_CAPACITY_BYTES
+        {
+            self.stack[self.len..new_len].copy_from_slice(bytes);
+            self.len = new_len;
+            return;
+        }
+        let mut vec = Vec::with_capacity((self.len + bytes.len()).next_power_of_two());
+        vec.extend_from_slice(&self.stack[..self.len]);
+        vec.extend_from_slice(bytes);
+        self.heap = Some(vec);
+    }
+
+    fn push_usize(&mut self, mut value: usize) {
+        let mut digits = [0u8; 20];
+        let mut idx = digits.len();
+        loop {
+            idx -= 1;
+            digits[idx] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        self.extend_from_slice(&digits[idx..]);
+    }
+}
+
+impl Write for HeaderBuf {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+fn format_http_date_into(time: SystemTime, out: &mut [u8; HTTP_DATE_BYTES]) -> bool {
+    let mut cursor = Cursor::new(&mut out[..]);
+    if write!(cursor, "{}", HttpDate::from(time)).is_err() {
+        return false;
+    }
+    usize::try_from(cursor.position()).is_ok_and(|written| written == HTTP_DATE_BYTES)
+}
+
+fn push_current_http_date(buf: &mut HeaderBuf) {
+    let now = SystemTime::now();
+    if let Ok(since_epoch) = now.duration_since(UNIX_EPOCH) {
+        let secs = since_epoch.as_secs();
+        let cached = CACHED_HTTP_DATE.with(|cell| {
+            let (cached_secs, cached_bytes) = cell.get();
+            if cached_secs == secs {
+                return Some(cached_bytes);
+            }
+            let mut formatted = [0u8; HTTP_DATE_BYTES];
+            if !format_http_date_into(now, &mut formatted) {
+                return None;
+            }
+            cell.set((secs, formatted));
+            Some(formatted)
+        });
+        if let Some(bytes) = cached {
+            buf.extend_from_slice(&bytes);
+            return;
+        }
+    }
+    let _ = write!(buf, "{}", HttpDate::from(now));
+}
+
+fn push_status_line(buf: &mut HeaderBuf, http_version: &HTTPVersion, status_code: StatusCode) {
+    if *http_version == (1, 1) {
+        buf.extend_from_slice(b"HTTP/1.1 ");
+    } else {
+        buf.extend_from_slice(b"HTTP/");
+        buf.push_usize(usize::from(http_version.0));
+        buf.extend_from_slice(b".");
+        buf.push_usize(usize::from(http_version.1));
+        buf.extend_from_slice(b" ");
+    }
+    buf.push_usize(usize::from(status_code.0));
+    buf.extend_from_slice(b" ");
+    buf.extend_from_slice(status_code.default_reason_phrase().as_bytes());
+    buf.extend_from_slice(b"\r\n");
+}
+
+fn push_header_trailer(buf: &mut HeaderBuf, extras: &HeaderExtras<'_>) {
+    match extras.transfer_encoding {
+        Some(TransferEncoding::Chunked) => {
+            buf.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+        }
+        Some(TransferEncoding::Identity) => {
+            let data_length = extras
+                .data_length
+                .expect("identity transfer requires known data length");
+            buf.extend_from_slice(b"Content-Length: ");
+            buf.push_usize(data_length);
+            buf.extend_from_slice(b"\r\n");
+        }
+        None => {}
+    }
+    buf.extend_from_slice(b"\r\n");
+}
+
+fn is_forbidden_response_header(field: &str) -> bool {
+    field.eq_ignore_ascii_case("Connection")
+        || field.eq_ignore_ascii_case("Trailer")
+        || field.eq_ignore_ascii_case("Transfer-Encoding")
+        || field.eq_ignore_ascii_case("Upgrade")
+        || field.eq_ignore_ascii_case("Content-Length")
+}
 
 struct HeaderExtras<'a> {
     include_server: bool,
@@ -81,25 +227,14 @@ struct HeaderExtras<'a> {
     data_length: Option<usize>,
 }
 
-fn write_message_header<W>(
-    mut writer: W,
+fn format_message_header(
     http_version: &HTTPVersion,
     status_code: &StatusCode,
     headers: &[Header],
     extras: &HeaderExtras<'_>,
-) -> IoResult<()>
-where
-    W: Write,
-{
-    let mut buf = Vec::with_capacity(192 + headers.len() * 48);
-    let _ = write!(
-        buf,
-        "HTTP/{}.{} {} {}\r\n",
-        http_version.0,
-        http_version.1,
-        status_code.0,
-        status_code.default_reason_phrase()
-    );
+) -> IoResult<HeaderBuf> {
+    let mut buf = HeaderBuf::new();
+    push_status_line(&mut buf, http_version, *status_code);
     if let Some(upgrade) = extras.upgrade {
         let upgrade_header = Header::from_bytes(&b"Upgrade"[..], upgrade.as_bytes())
             .map_err(|()| io::Error::new(io::ErrorKind::InvalidInput, "invalid Upgrade header"))?;
@@ -111,7 +246,9 @@ where
         buf.extend_from_slice(b"Server: tiny-http (Rust)\r\n");
     }
     if extras.include_date {
-        let _ = write!(buf, "Date: {}\r\n", HttpDate::from(SystemTime::now()));
+        buf.extend_from_slice(b"Date: ");
+        push_current_http_date(&mut buf);
+        buf.extend_from_slice(b"\r\n");
     }
     for header in headers {
         buf.extend_from_slice(header.field.as_str().as_bytes());
@@ -119,20 +256,164 @@ where
         buf.extend_from_slice(header.value.as_str().as_bytes());
         buf.extend_from_slice(b"\r\n");
     }
-    match extras.transfer_encoding {
-        Some(TransferEncoding::Chunked) => {
-            buf.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+    push_header_trailer(&mut buf, extras);
+    Ok(buf)
+}
+
+fn format_raw_headers<K, V>(
+    http_version: &HTTPVersion,
+    status_code: StatusCode,
+    headers: &[(K, V)],
+    transfer_encoding: Option<TransferEncoding>,
+    data_length: Option<usize>,
+) -> HeaderBuf
+where
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let mut has_server = false;
+    let mut has_date = false;
+    let mut last_content_type = None;
+    for (idx, (key, value)) in headers.iter().enumerate() {
+        let key_str = key.as_ref();
+        let val_str = value.as_ref();
+        if !key_str.is_ascii() || !val_str.is_ascii() || is_forbidden_response_header(key_str) {
+            continue;
         }
-        Some(TransferEncoding::Identity) => {
-            let data_length = extras
-                .data_length
-                .expect("identity transfer requires known data length");
-            let _ = write!(buf, "Content-Length: {data_length}\r\n");
+        if key_str.eq_ignore_ascii_case("Content-Type") {
+            last_content_type = Some(idx);
+        } else if key_str.eq_ignore_ascii_case("Server") {
+            has_server = true;
+        } else if key_str.eq_ignore_ascii_case("Date") {
+            has_date = true;
         }
-        None => {}
     }
-    buf.extend_from_slice(b"\r\n");
-    writer.write_all(&buf)
+
+    let mut buf = HeaderBuf::new();
+    push_status_line(&mut buf, http_version, status_code);
+    if !has_server {
+        buf.extend_from_slice(b"Server: tiny-http (Rust)\r\n");
+    }
+    if !has_date {
+        buf.extend_from_slice(b"Date: ");
+        push_current_http_date(&mut buf);
+        buf.extend_from_slice(b"\r\n");
+    }
+    for (idx, (key, value)) in headers.iter().enumerate() {
+        let key_str = key.as_ref();
+        let val_str = value.as_ref();
+        if !key_str.is_ascii() || !val_str.is_ascii() || is_forbidden_response_header(key_str) {
+            continue;
+        }
+        if key_str.eq_ignore_ascii_case("Content-Type") && Some(idx) != last_content_type {
+            continue;
+        }
+        buf.extend_from_slice(key_str.as_bytes());
+        buf.extend_from_slice(b": ");
+        buf.extend_from_slice(val_str.as_bytes());
+        buf.extend_from_slice(b"\r\n");
+    }
+    push_header_trailer(
+        &mut buf,
+        &HeaderExtras {
+            include_server: !has_server,
+            include_date: !has_date,
+            upgrade: None,
+            transfer_encoding,
+            data_length,
+        },
+    );
+    buf
+}
+
+fn write_all_two_slices<W: Write>(
+    writer: &mut W,
+    mut first: &[u8],
+    mut second: &[u8],
+) -> IoResult<()> {
+    while !first.is_empty() {
+        if second.is_empty() {
+            return writer.write_all(first);
+        }
+        let slices = [IoSlice::new(first), IoSlice::new(second)];
+        match writer.write_vectored(&slices) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write vectored response slices",
+                ));
+            }
+            Ok(written) => {
+                let total = first.len() + second.len();
+                assert!(
+                    written <= total,
+                    "write_vectored reported {written} bytes exceeding {total} input bytes"
+                );
+                if written < first.len() {
+                    first = &first[written..];
+                } else {
+                    let body_written = written - first.len();
+                    first = &[];
+                    second = &second[body_written..];
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    if !second.is_empty() {
+        writer.write_all(second)?;
+    }
+    Ok(())
+}
+
+pub fn raw_print_bytes<W, K, V>(
+    mut writer: W,
+    http_version: &HTTPVersion,
+    requested_te: Option<TransferEncoding>,
+    status_code: StatusCode,
+    headers: &[(K, V)],
+    body: &[u8],
+    do_not_send_body: bool,
+) -> IoResult<()>
+where
+    W: Write,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let transfer_encoding = Some(choose_transfer_encoding_with_te(
+        status_code,
+        requested_te,
+        http_version,
+        &Some(body.len()),
+        false,
+        usize::MAX,
+    ));
+    let do_not_send_body = do_not_send_body || matches!(status_code.0, 100..=199 | 204 | 304);
+    let header_buf = format_raw_headers(
+        http_version,
+        status_code,
+        headers,
+        transfer_encoding,
+        Some(body.len()),
+    );
+
+    if do_not_send_body || body.is_empty() {
+        return writer.write_all(header_buf.as_slice());
+    }
+
+    match transfer_encoding {
+        Some(TransferEncoding::Identity) => {
+            write_all_two_slices(&mut writer, header_buf.as_slice(), body)
+        }
+        Some(TransferEncoding::Chunked) => {
+            use chunked_transfer::Encoder;
+            writer.write_all(header_buf.as_slice())?;
+            let mut encoder = Encoder::new(writer);
+            encoder.write_all(body)
+        }
+        None => writer.write_all(header_buf.as_slice()),
+    }
 }
 
 fn copy_with_buf<R: Read, W: Write>(
@@ -164,16 +445,35 @@ fn copy_body<R: Read, W: Write>(
     }
 }
 
-fn choose_transfer_encoding(
+pub fn parse_requested_transfer_encoding(request_headers: &[Header]) -> Option<TransferEncoding> {
+    use crate::util;
+
+    request_headers
+        .iter()
+        .find(|h| h.field.equiv("TE"))
+        .and_then(|header| {
+            let mut parse = util::parse_header_value(header.value.as_str());
+            parse.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            for &(encoding, weight) in &parse {
+                if weight <= 0.0 {
+                    continue;
+                }
+                if let Ok(te) = TransferEncoding::from_str(encoding) {
+                    return Some(te);
+                }
+            }
+            None
+        })
+}
+
+fn choose_transfer_encoding_with_te(
     status_code: StatusCode,
-    request_headers: &[Header],
+    user_request: Option<TransferEncoding>,
     http_version: &HTTPVersion,
     entity_length: &Option<usize>,
     has_additional_headers: bool,
     chunked_threshold: usize,
 ) -> TransferEncoding {
-    use crate::util;
-
     // HTTP 1.0 doesn't support other encoding
     if *http_version <= (1, 0) {
         return TransferEncoding::Identity;
@@ -186,47 +486,14 @@ fn choose_transfer_encoding(
         return TransferEncoding::Identity;
     }
 
-    // parsing the request's TE header
-    let user_request = request_headers
-        .iter()
-        // finding TE
-        .find(|h| h.field.equiv("TE"))
-        // getting its value
-        .map(|h| h.value.clone())
-        // getting the corresponding TransferEncoding
-        .and_then(|value| {
-            // getting list of requested elements
-            let mut parse = util::parse_header_value(value.as_str()); // TODO: remove conversion
-
-            // sorting elements by most priority
-            parse.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-
-            // trying to parse each requested encoding
-            for value in parse.iter() {
-                // q=0 are ignored
-                if value.1 <= 0.0 {
-                    continue;
-                }
-
-                if let Ok(te) = TransferEncoding::from_str(value.0) {
-                    return Some(te);
-                }
-            }
-
-            // encoding not found
-            None
-        });
-
     if let Some(user_request) = user_request {
         return user_request;
     }
 
-    // if we have additional headers, using chunked
     if has_additional_headers {
         return TransferEncoding::Chunked;
     }
 
-    // if we don't have a Content-Length, or if the Content-Length is too big, using chunks writer
     if entity_length
         .as_ref()
         .is_none_or(|value| *value >= chunked_threshold)
@@ -234,7 +501,6 @@ fn choose_transfer_encoding(
         return TransferEncoding::Chunked;
     }
 
-    // Identity by default
     TransferEncoding::Identity
 }
 
@@ -258,7 +524,7 @@ where
         let mut response = Self {
             reader: data,
             status_code,
-            headers: Vec::with_capacity(16),
+            headers: Vec::with_capacity(headers.len()),
             data_length,
             chunked_threshold: None,
         };
@@ -387,19 +653,37 @@ where
     ///
     /// Note: does not flush the writer.
     pub fn raw_print<W: Write>(
-        mut self,
-        mut writer: W,
+        self,
+        writer: W,
         http_version: HTTPVersion,
         request_headers: &[Header],
         do_not_send_body: bool,
         upgrade: Option<&str>,
     ) -> IoResult<()> {
-        let mut transfer_encoding = Some(choose_transfer_encoding(
+        let requested_te = parse_requested_transfer_encoding(request_headers);
+        self.raw_print_with_te(
+            writer,
+            http_version,
+            requested_te,
+            do_not_send_body,
+            upgrade,
+        )
+    }
+
+    pub(crate) fn raw_print_with_te<W: Write>(
+        mut self,
+        mut writer: W,
+        http_version: HTTPVersion,
+        requested_te: Option<TransferEncoding>,
+        do_not_send_body: bool,
+        upgrade: Option<&str>,
+    ) -> IoResult<()> {
+        let mut transfer_encoding = Some(choose_transfer_encoding_with_te(
             self.status_code,
-            request_headers,
+            requested_te,
             &http_version,
             &self.data_length,
-            false, /* TODO */
+            false,
             self.chunked_threshold(),
         ));
 
@@ -421,17 +705,10 @@ where
             _ => (None, None),
         };
 
-        // checking whether to ignore the body of the response
-        let do_not_send_body = do_not_send_body
-            || match self.status_code.0 {
-                // status code 1xx, 204 and 304 MUST not include a body
-                100..=199 | 204 | 304 => true,
-                _ => false,
-            };
+        let do_not_send_body =
+            do_not_send_body || matches!(self.status_code.0, 100..=199 | 204 | 304);
 
-        // sending headers in a single write
-        write_message_header(
-            writer.by_ref(),
+        let header_buf = format_message_header(
             &http_version,
             &self.status_code,
             &self.headers,
@@ -444,34 +721,37 @@ where
             },
         )?;
 
-        // sending the body
-        if !do_not_send_body {
-            match transfer_encoding {
-                Some(TransferEncoding::Chunked) => {
-                    use chunked_transfer::Encoder;
+        if do_not_send_body {
+            return writer.write_all(header_buf.as_slice());
+        }
 
-                    let mut encoder = Encoder::new(writer);
-                    if let Some(buf) = buffered_body {
-                        encoder.write_all(&buf)?;
-                    } else {
-                        copy_body(&mut self.reader, &mut encoder, data_length)?;
-                    }
+        match transfer_encoding {
+            Some(TransferEncoding::Chunked) => {
+                use chunked_transfer::Encoder;
+
+                writer.write_all(header_buf.as_slice())?;
+                let mut encoder = Encoder::new(writer);
+                if let Some(buf) = buffered_body {
+                    encoder.write_all(&buf)?;
+                } else {
+                    copy_body(&mut self.reader, &mut encoder, data_length)?;
                 }
-
-                Some(TransferEncoding::Identity) => {
-                    let data_length =
-                        data_length.expect("identity transfer requires known data length");
-                    if data_length >= 1 {
-                        if let Some(buf) = buffered_body {
-                            writer.write_all(&buf)?;
-                        } else {
-                            copy_body(&mut self.reader, &mut writer, Some(data_length))?;
-                        }
-                    }
-                }
-
-                _ => (),
             }
+
+            Some(TransferEncoding::Identity) => {
+                let data_length =
+                    data_length.expect("identity transfer requires known data length");
+                if data_length == 0 {
+                    writer.write_all(header_buf.as_slice())?;
+                } else if let Some(buf) = buffered_body {
+                    write_all_two_slices(&mut writer, header_buf.as_slice(), &buf)?;
+                } else {
+                    writer.write_all(header_buf.as_slice())?;
+                    copy_body(&mut self.reader, &mut writer, Some(data_length))?;
+                }
+            }
+
+            None => writer.write_all(header_buf.as_slice())?,
         }
 
         Ok(())
@@ -594,5 +874,158 @@ impl Clone for Response<io::Empty> {
             data_length: self.data_length,
             chunked_threshold: self.chunked_threshold,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        HEADER_STACK_CAPACITY_BYTES, HeaderBuf, TransferEncoding, raw_print_bytes,
+        write_all_two_slices,
+    };
+    use crate::{HTTPVersion, StatusCode};
+    use std::io::{self, IoSlice, Write};
+
+    struct PartialVectoredWriter {
+        out: Vec<u8>,
+        max_per_call: usize,
+        interrupt_next: bool,
+        vectored_calls: usize,
+    }
+
+    impl Write for PartialVectoredWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.interrupt_next {
+                self.interrupt_next = false;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let take = buf.len().min(self.max_per_call);
+            self.out.extend_from_slice(&buf[..take]);
+            Ok(take)
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            self.vectored_calls += 1;
+            if self.interrupt_next {
+                self.interrupt_next = false;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            let mut budget = self.max_per_call;
+            let mut total = 0;
+            for slice in bufs {
+                let take = slice.len().min(budget);
+                self.out.extend_from_slice(&slice[..take]);
+                total += take;
+                budget -= take;
+                if budget == 0 {
+                    break;
+                }
+            }
+            Ok(total)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn header_buf_uses_stack_then_spills_to_heap_cleanly() {
+        let mut buf = HeaderBuf::new();
+        buf.extend_from_slice(&vec![b'a'; HEADER_STACK_CAPACITY_BYTES]);
+        assert!(buf.heap.is_none());
+        assert_eq!(buf.as_slice().len(), HEADER_STACK_CAPACITY_BYTES);
+
+        buf.extend_from_slice(b"overflow");
+        assert!(buf.heap.is_some());
+        assert_eq!(buf.as_slice().len(), HEADER_STACK_CAPACITY_BYTES + 8);
+        assert!(buf.as_slice().ends_with(b"overflow"));
+    }
+
+    #[test]
+    fn write_all_two_slices_handles_partial_and_interrupted_writes() {
+        for max_per_call in [1, 3, 5, 7, 16, 64] {
+            let mut writer = PartialVectoredWriter {
+                out: Vec::new(),
+                max_per_call,
+                interrupt_next: true,
+                vectored_calls: 0,
+            };
+            write_all_two_slices(&mut writer, b"HEAD:", b"BODY-PAYLOAD").unwrap();
+            assert_eq!(writer.out, b"HEAD:BODY-PAYLOAD");
+            assert!(writer.vectored_calls >= 1);
+        }
+    }
+
+    #[test]
+    fn raw_print_bytes_filters_headers_overwrites_content_type_and_uses_vectored_write() {
+        let mut writer = PartialVectoredWriter {
+            out: Vec::new(),
+            max_per_call: 4096,
+            interrupt_next: false,
+            vectored_calls: 0,
+        };
+        let headers = [
+            ("Content-Type", "text/plain"),
+            ("Content-Type", "application/json"),
+            ("Connection", "close"),
+            ("Content-Length", "999"),
+            ("X-Bad-\u{00e9}", "ignored"),
+            ("X-Custom", "ok"),
+        ];
+        raw_print_bytes(
+            &mut writer,
+            &HTTPVersion(1, 1),
+            None,
+            StatusCode(200),
+            &headers,
+            b"{\"ok\":true}",
+            false,
+        )
+        .unwrap();
+
+        let rendered = String::from_utf8(writer.out).unwrap();
+        assert_eq!(writer.vectored_calls, 1);
+        assert!(rendered.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(rendered.contains("Content-Type: application/json\r\n"));
+        assert!(!rendered.contains("text/plain"));
+        assert!(!rendered.contains("Connection:"));
+        assert!(!rendered.contains("Content-Length: 999"));
+        assert!(rendered.contains("Content-Length: 11\r\n"));
+        assert!(rendered.contains("X-Custom: ok\r\n"));
+        assert!(rendered.ends_with("\r\n\r\n{\"ok\":true}"));
+    }
+
+    #[test]
+    fn raw_print_bytes_honors_te_chunked_and_head_omits_body() {
+        let mut chunked_out = Vec::new();
+        raw_print_bytes(
+            &mut chunked_out,
+            &HTTPVersion(1, 1),
+            Some(TransferEncoding::Chunked),
+            StatusCode(200),
+            &[("Content-Type", "text/plain")],
+            b"hello",
+            false,
+        )
+        .unwrap();
+        let chunked_str = String::from_utf8(chunked_out).unwrap();
+        assert!(chunked_str.contains("Transfer-Encoding: chunked\r\n"));
+        assert!(chunked_str.ends_with("\r\n\r\n5\r\nhello\r\n0\r\n\r\n"));
+
+        let mut head_out = Vec::new();
+        raw_print_bytes(
+            &mut head_out,
+            &HTTPVersion(1, 1),
+            None,
+            StatusCode(200),
+            &[("Content-Type", "text/plain")],
+            b"hello",
+            true,
+        )
+        .unwrap();
+        let head_str = String::from_utf8(head_out).unwrap();
+        assert!(head_str.contains("Content-Length: 5\r\n"));
+        assert!(head_str.ends_with("\r\n\r\n"));
     }
 }

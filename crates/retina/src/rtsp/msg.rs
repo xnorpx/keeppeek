@@ -138,6 +138,19 @@ impl Method {
         SET_PARAMETER => "SET_PARAMETER",
         TEARDOWN => "TEARDOWN",
     }
+
+    pub(crate) const fn from_known_bytes(v: &[u8]) -> Option<Self> {
+        match v {
+            b"DESCRIBE" => Some(Self::DESCRIBE),
+            b"GET_PARAMETER" => Some(Self::GET_PARAMETER),
+            b"OPTIONS" => Some(Self::OPTIONS),
+            b"PLAY" => Some(Self::PLAY),
+            b"SETUP" => Some(Self::SETUP),
+            b"SET_PARAMETER" => Some(Self::SET_PARAMETER),
+            b"TEARDOWN" => Some(Self::TEARDOWN),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Method {
@@ -168,6 +181,9 @@ impl Deref for Method {
 impl TryFrom<&'_ [u8]> for Method {
     type Error = InvalidMethodError;
     fn try_from(v: &'_ [u8]) -> Result<Self, InvalidMethodError> {
+        if let Some(known) = Self::from_known_bytes(v) {
+            return Ok(known);
+        }
         Self::try_from(v.to_owned())
     }
 }
@@ -186,7 +202,7 @@ impl TryFrom<Vec<u8>> for Method {
 impl TryFrom<&'_ str> for Method {
     type Error = InvalidMethodError;
     fn try_from(v: &'_ str) -> Result<Self, InvalidMethodError> {
-        Self::try_from(v.as_bytes().to_owned())
+        Self::try_from(v.as_bytes())
     }
 }
 
@@ -393,6 +409,29 @@ impl HeaderName {
         USER_AGENT => "User-Agent",
         WWW_AUTHENTICATE => "WWW-Authenticate",
     }
+
+    pub(crate) const fn from_known_bytes(v: &[u8]) -> Option<Self> {
+        match v {
+            b"Accept" => Some(Self::ACCEPT),
+            b"Authorization" => Some(Self::AUTHORIZATION),
+            b"Cache-Control" => Some(Self(Cow::Borrowed("Cache-Control"))),
+            b"Content-Base" => Some(Self(Cow::Borrowed("Content-Base"))),
+            b"Content-Length" => Some(Self(Cow::Borrowed("Content-Length"))),
+            b"Content-Type" => Some(Self::CONTENT_TYPE),
+            b"CSeq" => Some(Self::CSEQ),
+            b"Date" => Some(Self(Cow::Borrowed("Date"))),
+            b"Expires" => Some(Self(Cow::Borrowed("Expires"))),
+            b"Public" => Some(Self::PUBLIC),
+            b"Range" => Some(Self::RANGE),
+            b"RTP-Info" => Some(Self::RTP_INFO),
+            b"Server" => Some(Self(Cow::Borrowed("Server"))),
+            b"Session" => Some(Self::SESSION),
+            b"Transport" => Some(Self::TRANSPORT),
+            b"User-Agent" => Some(Self::USER_AGENT),
+            b"WWW-Authenticate" => Some(Self::WWW_AUTHENTICATE),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for HeaderName {
@@ -442,6 +481,9 @@ impl Ord for HeaderName {
 impl TryFrom<&'_ [u8]> for HeaderName {
     type Error = InvalidHeaderNameError;
     fn try_from(v: &'_ [u8]) -> Result<Self, InvalidHeaderNameError> {
+        if let Some(known) = Self::from_known_bytes(v) {
+            return Ok(known);
+        }
         Self::try_from(v.to_owned())
     }
 }
@@ -460,7 +502,7 @@ impl TryFrom<Vec<u8>> for HeaderName {
 impl TryFrom<&'_ str> for HeaderName {
     type Error = InvalidHeaderNameError;
     fn try_from(v: &'_ str) -> Result<Self, InvalidHeaderNameError> {
-        Self::try_from(v.as_bytes().to_owned())
+        Self::try_from(v.as_bytes())
     }
 }
 
@@ -703,5 +745,22 @@ mod tests {
         assert!(s.contains("CSeq: 1\r\n"));
         assert!(s.contains("Session: abc\r\n"));
         assert!(s.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn known_methods_and_headers_borrow_static_strings() {
+        let method = Method::try_from("DESCRIBE").unwrap();
+        assert!(matches!(method.0, Cow::Borrowed("DESCRIBE")));
+        let custom_method = Method::try_from("CUSTOM").unwrap();
+        assert!(matches!(custom_method.0, Cow::Owned(_)));
+
+        let cseq = HeaderName::try_from("CSeq").unwrap();
+        assert!(matches!(cseq.0, Cow::Borrowed("CSeq")));
+        let content_len = HeaderName::try_from("Content-Length").unwrap();
+        assert!(matches!(content_len.0, Cow::Borrowed("Content-Length")));
+        // Non-canonical wire casing keeps its original spelling.
+        let lower_cseq = HeaderName::try_from("cseq").unwrap();
+        assert_eq!(&*lower_cseq, "cseq");
+        assert!(matches!(lower_cseq.0, Cow::Owned(_)));
     }
 }

@@ -3,12 +3,12 @@
 use super::{ExportArtifact, ExportSources};
 use std::io::{self, Seek, SeekFrom, Write};
 
-pub(super) fn read_payload<R: io::Read + Seek>(
-    reader: &mut mp4::Mp4Reader<R>,
+fn ensure_sample_fits<R: io::Read + Seek>(
+    reader: &mp4::Mp4Reader<R>,
     track_id: u32,
     sample_id: u32,
     remaining: Option<u64>,
-) -> anyhow::Result<bytes::Bytes> {
+) -> anyhow::Result<()> {
     use anyhow::Context;
     if let Some(remaining) = remaining {
         let location = reader
@@ -19,6 +19,34 @@ pub(super) fn read_payload<R: io::Read + Seek>(
             "export exceeds the guest preparation byte limit"
         );
     }
+    Ok(())
+}
+
+pub(super) fn read_payload_buffered<R: io::BufRead + Seek>(
+    reader: &mut mp4::Mp4Reader<R>,
+    arena: &mut bytes::BytesMut,
+    track_id: u32,
+    sample_id: u32,
+    remaining: Option<u64>,
+) -> anyhow::Result<bytes::Bytes> {
+    use anyhow::Context;
+    ensure_sample_fits(reader, track_id, sample_id, remaining)?;
+    Ok(reader
+        .read_sample_into(track_id, sample_id, arena)?
+        .context("selected export sample is missing")?
+        .bytes)
+}
+
+#[cfg(test)]
+pub(super) fn read_payload<R: io::Read + Seek>(
+    reader: &mut mp4::Mp4Reader<R>,
+    _arena: &mut bytes::BytesMut,
+    track_id: u32,
+    sample_id: u32,
+    remaining: Option<u64>,
+) -> anyhow::Result<bytes::Bytes> {
+    use anyhow::Context;
+    ensure_sample_fits(reader, track_id, sample_id, remaining)?;
     Ok(reader
         .read_sample(track_id, sample_id)?
         .context("selected export sample is missing")?

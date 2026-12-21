@@ -90,6 +90,9 @@ const API_CONTROL_NOTIFICATION_MAX_BYTES: usize = 2 * 1_024 * 1_024;
 const API_CONTROL_NOTIFICATION_MAX_MESSAGES: usize = 512;
 const UDP_EVENT_KEY: usize = 1;
 const UDP_PACKET_CAPACITY: usize = 2_048;
+const MAX_UDP_DATAGRAMS_PER_WAKE: usize = 256;
+// ICE peers send from a few candidate addresses. Each cache miss costs a probe socket.
+const MAX_PEER_DESTINATIONS: usize = 16;
 const DEFAULT_FRAME_TICKS: u64 = 3_000;
 const INITIAL_EGRESS_BITRATE: Bitrate = Bitrate::mbps(12);
 const DEFAULT_MAIN_BITRATE: Bitrate = Bitrate::mbps(8);
@@ -1591,24 +1594,32 @@ impl ApiMediaRuntime {
         Ok(())
     }
 
-    fn flush_outbound(&mut self, rtc: &mut Rtc, channels: SessionChannels) -> anyhow::Result<()> {
-        self.flush_data_queue(Instant::now, |target, payload| {
-            let channel_id = match target {
-                DataChannelTarget::Reliable => channels.reliable_data,
-                DataChannelTarget::Unreliable => channels.unreliable_data,
-                DataChannelTarget::StoredMedia => channels.stored_media,
-                DataChannelTarget::StoredMediaScrub => channels.stored_media_scrub,
-            };
-            let Some(mut channel) = rtc.channel(channel_id) else {
-                anyhow::bail!("WebRTC data channel disappeared before queued delivery");
-            };
-            if target.is_stored_media_paced()
-                && channel.buffered_amount() >= STORED_MEDIA_SCTP_BUFFER_CAP_BYTES
-            {
-                return Ok(false);
-            }
-            Ok(channel.write(true, payload)?)
-        })
+    fn flush_outbound(
+        &mut self,
+        rtc: &mut Rtc,
+        channels: SessionChannels,
+        now: Instant,
+    ) -> anyhow::Result<()> {
+        self.flush_data_queue(
+            || now,
+            |target, payload| {
+                let channel_id = match target {
+                    DataChannelTarget::Reliable => channels.reliable_data,
+                    DataChannelTarget::Unreliable => channels.unreliable_data,
+                    DataChannelTarget::StoredMedia => channels.stored_media,
+                    DataChannelTarget::StoredMediaScrub => channels.stored_media_scrub,
+                };
+                let Some(mut channel) = rtc.channel(channel_id) else {
+                    anyhow::bail!("WebRTC data channel disappeared before queued delivery");
+                };
+                if target.is_stored_media_paced()
+                    && channel.buffered_amount() >= STORED_MEDIA_SCTP_BUFFER_CAP_BYTES
+                {
+                    return Ok(false);
+                }
+                Ok(channel.write(true, payload)?)
+            },
+        )
     }
 
     fn flush_data_queue(
@@ -2130,11 +2141,88 @@ impl SourceBitrateAtomic {
 const MAX_CACHED_GOP_FRAMES: usize = 180;
 const MAX_CACHED_GOP_BYTES: usize = 1_536 * 1024;
 const MAX_CACHED_GOP_AGE: Duration = Duration::from_secs(8);
+const MAX_SPARE_GOP_CAPACITY: usize = MAX_CACHED_GOP_FRAMES * 2;
 
 #[derive(Clone)]
 struct CachedGopFrame {
     sequence: u64,
     frame: MediaFrame,
+}
+
+thread_local! {
+    static SPARE_GOP_VEC: std::cell::RefCell<Vec<CachedGopFrame>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_spare_gop_vec() -> Vec<CachedGopFrame> {
+    SPARE_GOP_VEC
+        .try_with(|spare| std::mem::take(&mut *spare.borrow_mut()))
+        .unwrap_or_default()
+}
+
+fn return_spare_gop_vec(spare: Vec<CachedGopFrame>) {
+    assert!(spare.is_empty());
+    if spare.capacity() == 0 || spare.capacity() > MAX_SPARE_GOP_CAPACITY {
+        return;
+    }
+    let _ = SPARE_GOP_VEC.try_with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if spare.capacity() > slot.capacity() {
+            *slot = spare;
+        }
+    });
+}
+
+/// Holds evicted frames until the caller releases `Inner::sources`.
+///
+/// Clears `gop_frames` on drop and returns its empty buffer to the calling thread's
+/// TLS slot so steady-state GOP resets avoid allocation.
+#[derive(Default)]
+struct DeferredFrameDrops {
+    keyframe: Option<MediaFrame>,
+    gop_frames: Vec<CachedGopFrame>,
+    extra_frames: Vec<MediaFrame>,
+    extra_gops: Vec<Vec<CachedGopFrame>>,
+}
+
+impl DeferredFrameDrops {
+    fn defer_frame(&mut self, frame: MediaFrame) {
+        if self.keyframe.is_none() {
+            self.keyframe = Some(frame);
+        } else {
+            self.extra_frames.push(frame);
+        }
+    }
+
+    fn defer_frame_opt(&mut self, frame: Option<MediaFrame>) {
+        if let Some(frame) = frame {
+            self.defer_frame(frame);
+        }
+    }
+
+    fn defer_gop_frames(&mut self, frames: Vec<CachedGopFrame>) {
+        if frames.is_empty() {
+            return;
+        }
+        if self.gop_frames.is_empty() {
+            self.gop_frames = frames;
+        } else {
+            self.extra_gops.push(frames);
+        }
+    }
+}
+
+impl Drop for DeferredFrameDrops {
+    fn drop(&mut self) {
+        self.keyframe = None;
+        self.extra_frames.clear();
+        self.extra_gops.clear();
+        if self.gop_frames.capacity() > 0 {
+            self.gop_frames.clear();
+            let spare = std::mem::take(&mut self.gop_frames);
+            return_spare_gop_vec(spare);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -2145,14 +2233,22 @@ struct CachedGop {
 }
 
 impl CachedGop {
-    fn clear(&mut self) {
-        self.frames.clear();
+    fn take_frames_for_drop(&mut self, deferred: &mut DeferredFrameDrops) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let evicted = std::mem::replace(&mut self.frames, take_spare_gop_vec());
+        deferred.defer_gop_frames(evicted);
+    }
+
+    fn clear(&mut self, deferred: &mut DeferredFrameDrops) {
+        self.take_frames_for_drop(deferred);
         self.total_bytes = 0;
         self.overflowed = false;
     }
 
-    fn mark_overflowed(&mut self) {
-        self.frames.clear();
+    fn mark_overflowed(&mut self, deferred: &mut DeferredFrameDrops) {
+        self.take_frames_for_drop(deferred);
         self.total_bytes = 0;
         self.overflowed = true;
     }
@@ -2164,29 +2260,33 @@ impl CachedGop {
             && self.total_bytes.saturating_add(frame_bytes) <= MAX_CACHED_GOP_BYTES
     }
 
-    fn push(&mut self, sequence: u64, frame: MediaFrame) {
+    fn push(&mut self, sequence: u64, frame: MediaFrame, deferred: &mut DeferredFrameDrops) {
         let frame_bytes = frame.data.avcc.len();
         if frame.is_keyframe {
-            self.clear();
+            self.clear(deferred);
             if frame_bytes <= MAX_CACHED_GOP_BYTES {
                 self.total_bytes = frame_bytes;
                 self.frames.push(CachedGopFrame { sequence, frame });
             } else {
                 self.overflowed = true;
+                deferred.defer_frame(frame);
             }
             return;
         }
         if self.overflowed {
+            deferred.defer_frame(frame);
             return;
         }
         let Some(last) = self.frames.last() else {
+            deferred.defer_frame(frame);
             return;
         };
         if sequence != last.sequence.wrapping_add(1)
             || self.frames.len() >= MAX_CACHED_GOP_FRAMES
             || self.total_bytes.saturating_add(frame_bytes) > MAX_CACHED_GOP_BYTES
         {
-            self.mark_overflowed();
+            self.mark_overflowed(deferred);
+            deferred.defer_frame(frame);
             return;
         }
         self.total_bytes = self.total_bytes.saturating_add(frame_bytes);
@@ -2349,6 +2449,7 @@ struct Inner {
     camera_generations: Mutex<HashMap<IpAddr, u64>>,
     live_timing: Mutex<HashMap<IpAddr, Arc<live_timing::CameraTiming>>>,
     camera_preview_keyframes: Mutex<HashMap<IpAddr, CameraPreviewKeyframe>>,
+    privacy_enabled: AtomicBool,
     privacy: RwLock<Option<Arc<PrivacyRegistry>>>,
     privacy_epochs: Mutex<HashMap<IpAddr, u64>>,
     camera_ids: RwLock<HashMap<IpAddr, Arc<str>>>,
@@ -3034,6 +3135,16 @@ impl Drop for SourceSubscription {
 }
 
 impl Inner {
+    fn privacy_registry(&self) -> Option<Arc<PrivacyRegistry>> {
+        if !self.privacy_enabled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.privacy
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn source_bitrate_atomic(&self, source: Source) -> Arc<SourceBitrateAtomic> {
         let mut sources = self
             .sources
@@ -3408,6 +3519,7 @@ impl Publisher {
             .privacy
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(privacy);
+        self.inner.privacy_enabled.store(true, Ordering::Release);
     }
 
     pub(crate) fn arm_talkback(&self, session_id: SessionId, source_ids: &[String]) -> bool {
@@ -3578,12 +3690,7 @@ impl Publisher {
         if frame.sample_rate_hz == 0 || frame.channel_count == 0 || frame.data.is_empty() {
             return;
         }
-        let registry = self
-            .inner
-            .privacy
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let registry = self.inner.privacy_registry();
         if let Some(registry) = registry.as_ref() {
             let (active, _epoch) = registry
                 .decision_for_ip(source.camera_ip, chrono::Utc::now())
@@ -3753,13 +3860,7 @@ impl Publisher {
     }
 
     fn is_camera_privacy_allowed(&self, camera_ip: IpAddr) -> bool {
-        let registry = self
-            .inner
-            .privacy
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(registry) = registry else {
+        let Some(registry) = self.inner.privacy_registry() else {
             return true;
         };
         if !matches!(
@@ -3876,6 +3977,7 @@ impl Publisher {
     }
 
     fn invalidate_source_streams(&self, matches: impl Fn(&Source) -> bool, reset_bitrate: bool) {
+        let mut deferred = DeferredFrameDrops::default();
         let mut sources = self
             .inner
             .sources
@@ -3883,20 +3985,24 @@ impl Publisher {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (source, state) in sources.iter_mut() {
             if matches(source) {
-                state.keyframe = None;
-                state.current_gop.clear();
+                deferred.defer_frame_opt(state.keyframe.take());
+                state.current_gop.clear(&mut deferred);
                 if reset_bitrate {
                     state.bitrate.reset();
                 }
                 state.next_sequence = state.next_sequence.wrapping_add(1);
                 for subscriber in &state.subscribers {
-                    *subscriber
+                    let evicted = subscriber
                         .latest_keyframe
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    deferred.defer_frame_opt(evicted);
                 }
             }
         }
+        drop(sources);
+        drop(deferred);
     }
 
     pub(crate) fn reset_stream_timing(&self, source: Source) {
@@ -3941,11 +4047,13 @@ impl Publisher {
         let generation = generations.entry(camera_ip).or_default();
         *generation = generation.saturating_add(1);
         drop(generations);
-        self.inner
+        let evicted_preview = self
+            .inner
             .camera_preview_keyframes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&camera_ip);
+        drop(evicted_preview);
         self.invalidate_source_streams(|candidate| candidate.camera_ip == camera_ip, true);
         {
             let mut sources = self
@@ -3995,12 +4103,7 @@ impl Publisher {
         timestamp: Option<Duration>,
         avcc: Bytes,
     ) {
-        let privacy = self
-            .inner
-            .privacy
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let privacy = self.inner.privacy_registry();
         if let Some(privacy) = privacy.as_ref() {
             let (active, epoch) = privacy
                 .decision_for_ip(source.camera_ip, chrono::Utc::now())
@@ -4026,6 +4129,7 @@ impl Publisher {
             .fetch_add(frame_bytes as u64, Ordering::Relaxed);
         let needs_raw_epoch;
         {
+            let mut deferred = DeferredFrameDrops::default();
             let mut sources = self
                 .inner
                 .sources
@@ -4042,7 +4146,7 @@ impl Publisher {
                 && !state.current_gop.can_accept_delta(frame_bytes)
             {
                 if !state.current_gop.frames.is_empty() {
-                    state.current_gop.mark_overflowed();
+                    state.current_gop.mark_overflowed(&mut deferred);
                 }
                 return;
             }
@@ -4062,11 +4166,13 @@ impl Publisher {
                 };
                 let preview_frame =
                     (is_keyframe && source.stream == StreamKind::Sub).then(|| frame.clone());
-                let wakes = self.deliver_video_frame(source, state, frame, epoch);
+                let wakes = self.deliver_video_frame(source, state, frame, epoch, &mut deferred);
                 drop(sources);
                 wakes.notify_all();
+                drop(deferred);
                 if let Some(preview_frame) = preview_frame {
-                    self.inner
+                    let evicted_preview = self
+                        .inner
                         .camera_preview_keyframes
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4076,6 +4182,7 @@ impl Publisher {
                                 frame: preview_frame,
                             },
                         );
+                    drop(evicted_preview);
                 }
                 return;
             }
@@ -4083,13 +4190,14 @@ impl Publisher {
         let permit = if let Some(privacy) = privacy {
             let camera_id = self.inner.camera_id(source.camera_ip);
             let Some(permit) = privacy.media_permit(camera_id) else {
+                let mut deferred = DeferredFrameDrops::default();
                 let mut sources = self
                     .inner
                     .sources
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(state) = sources.get_mut(&source) {
-                    state.current_gop.mark_overflowed();
+                    state.current_gop.mark_overflowed(&mut deferred);
                 }
                 return;
             };
@@ -4108,7 +4216,8 @@ impl Publisher {
             }),
         };
         if is_keyframe && source.stream == StreamKind::Sub {
-            self.inner
+            let evicted_preview = self
+                .inner
                 .camera_preview_keyframes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4118,12 +4227,14 @@ impl Publisher {
                         frame: frame.clone(),
                     },
                 );
+            drop(evicted_preview);
         }
         let epoch = if needs_raw_epoch {
             self.camera_epoch(source.camera_ip)
         } else {
             0
         };
+        let mut deferred = DeferredFrameDrops::default();
         let wakes = {
             let mut sources = self
                 .inner
@@ -4136,9 +4247,10 @@ impl Publisher {
             } else {
                 epoch
             };
-            self.deliver_video_frame(source, state, frame, epoch)
+            self.deliver_video_frame(source, state, frame, epoch, &mut deferred)
         };
         wakes.notify_all();
+        drop(deferred);
     }
 
     fn deliver_video_frame(
@@ -4147,13 +4259,13 @@ impl Publisher {
         state: &mut SourceState,
         frame: MediaFrame,
         epoch: u64,
+        deferred: &mut DeferredFrameDrops,
     ) -> WakeBatch {
-        if frame.is_keyframe {
-            state.keyframe = Some(frame.clone());
-        }
         let sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.wrapping_add(1);
-        state.current_gop.push(sequence, frame.clone());
+        if frame.is_keyframe {
+            deferred.defer_frame_opt(state.keyframe.replace(frame.clone()));
+        }
 
         if !state.raw_subscribers.is_empty() {
             let live_frame = LiveVideoFrame::from_media_frame(&frame, epoch);
@@ -4166,21 +4278,24 @@ impl Publisher {
         }
 
         let mut wakes = WakeBatch::default();
-        state.subscribers.retain(|subscriber| {
-            match subscriber.try_send_without_notify(sequence, source, frame.clone()) {
-                Ok(()) => {
-                    self.inner.delivered_frames.fetch_add(1, Ordering::Relaxed);
-                    wakes.push(Arc::clone(&subscriber.poller));
-                    true
+        if !state.subscribers.is_empty() {
+            state.subscribers.retain(|subscriber| {
+                match subscriber.try_send_without_notify(sequence, source, frame.clone()) {
+                    Ok(()) => {
+                        self.inner.delivered_frames.fetch_add(1, Ordering::Relaxed);
+                        wakes.push(Arc::clone(&subscriber.poller));
+                        true
+                    }
+                    Err(TrySendError::Full(_)) => {
+                        self.inner.queue_drops.fetch_add(1, Ordering::Relaxed);
+                        wakes.push(Arc::clone(&subscriber.poller));
+                        true
+                    }
+                    Err(TrySendError::Disconnected(_)) => false,
                 }
-                Err(TrySendError::Full(_)) => {
-                    self.inner.queue_drops.fetch_add(1, Ordering::Relaxed);
-                    wakes.push(Arc::clone(&subscriber.poller));
-                    true
-                }
-                Err(TrySendError::Disconnected(_)) => false,
-            }
-        });
+            });
+        }
+        state.current_gop.push(sequence, frame, deferred);
         wakes
     }
 }
@@ -5437,14 +5552,18 @@ fn drive_api_session(
     if deps.shutdown.load(Ordering::Acquire) {
         return Ok(());
     }
+    let drain_target = ApiDrainTarget {
+        socket,
+        channels: deps.channels,
+        control: deps.control,
+    };
     let mut next_timeout = drain_api_outputs(
         rtc,
-        socket,
-        deps.channels,
-        deps.control,
+        drain_target,
         media,
         &mut transport,
         control_runtime,
+        camera_batch_at,
     )?;
 
     loop {
@@ -5452,23 +5571,23 @@ fn drive_api_session(
             send_rtc_close_notify(rtc, socket, &media.permits);
             break;
         }
+        let mut now = Instant::now();
         map_api_transport_end(
-            transport.disconnect_grace.check_expired(Instant::now()),
+            transport.disconnect_grace.check_expired(now),
             &media.permits,
         )?;
         drain_api_session_commands(deps.data_rx, media);
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
                 rtc,
-                socket,
-                deps.channels,
-                deps.control,
+                drain_target,
                 media,
                 &mut transport,
                 control_runtime,
+                now,
             )?;
+            now = Instant::now();
         }
-        let now = Instant::now();
         let mut wrote_media = false;
         let mut applied_streams = Vec::new();
         let mut media_data_messages = Vec::new();
@@ -5523,12 +5642,11 @@ fn drive_api_session(
         if wrote_media {
             next_timeout = drain_api_outputs(
                 rtc,
-                socket,
-                deps.channels,
-                deps.control,
+                drain_target,
                 media,
                 &mut transport,
                 control_runtime,
+                Instant::now(),
             )?;
         }
         events.clear();
@@ -5549,64 +5667,44 @@ fn drive_api_session(
             } else {
                 wake
             };
+        let poll_now = Instant::now();
         let wake_at = map_api_transport_end(
-            transport
-                .disconnect_grace
-                .apply_deadline(wake_at, Instant::now()),
+            transport.disconnect_grace.apply_deadline(wake_at, poll_now),
             &media.permits,
         )?;
         poller.wait(
             &mut events,
-            Some(wake_at.saturating_duration_since(Instant::now())),
+            Some(wake_at.saturating_duration_since(poll_now)),
         )?;
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
                 rtc,
-                socket,
-                deps.channels,
-                deps.control,
+                drain_target,
                 media,
                 &mut transport,
                 control_runtime,
+                Instant::now(),
             )?;
         }
         if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
-            loop {
-                match socket.recv_from(&mut udp_buffer) {
-                    Ok((length, source)) => {
-                        let destination =
-                            if let Some(destination) = peer_destinations.get(&source.ip()) {
-                                *destination
-                            } else {
-                                let destination =
-                                    route_local_address(source, socket.local_addr()?.port())?;
-                                peer_destinations.insert(source.ip(), destination);
-                                destination
-                            };
-                        let receive = Receive {
-                            proto: Protocol::Udp,
-                            source,
-                            destination,
-                            contents: (&udp_buffer[..length]).try_into()?,
-                        };
-                        rtc.handle_input(Input::Receive(Instant::now(), receive))?;
-                        next_timeout = drain_api_outputs(
-                            rtc,
-                            socket,
-                            deps.channels,
-                            deps.control,
-                            media,
-                            &mut transport,
-                            control_runtime,
-                        )?;
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if !poller.supports_level() {
-                poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
-            }
+            receive_udp_datagrams(
+                rtc,
+                socket,
+                poller,
+                &mut udp_buffer,
+                &mut peer_destinations,
+                |rtc, batch_now| {
+                    next_timeout = drain_api_outputs(
+                        rtc,
+                        drain_target,
+                        media,
+                        &mut transport,
+                        control_runtime,
+                        batch_now,
+                    )?;
+                    Ok(())
+                },
+            )?;
         }
 
         let now = Instant::now();
@@ -5614,12 +5712,11 @@ fn drive_api_session(
             rtc.handle_input(Input::Timeout(now))?;
             next_timeout = drain_api_outputs(
                 rtc,
-                socket,
-                deps.channels,
-                deps.control,
+                drain_target,
                 media,
                 &mut transport,
                 control_runtime,
+                now,
             )?;
         }
     }
@@ -6382,17 +6479,27 @@ fn send_rtc_close_notify(rtc: &mut Rtc, socket: &UdpSocket, permits: &TransportP
     }
 }
 
+#[derive(Clone, Copy)]
+struct ApiDrainTarget<'a> {
+    socket: &'a UdpSocket,
+    channels: SessionChannels,
+    control: &'a ApiSessionControl,
+}
+
 fn drain_api_outputs(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
-    channels: SessionChannels,
-    control: &ApiSessionControl,
+    target: ApiDrainTarget<'_>,
     media: &mut ApiMediaRuntime,
     transport: &mut TransportState,
     control_runtime: &mut ApiControlRuntime,
+    mut now: Instant,
 ) -> anyhow::Result<Instant> {
+    let ApiDrainTarget {
+        socket,
+        channels,
+        control,
+    } = target;
     let mut flushed_pending = false;
-    let mut now = Instant::now();
     loop {
         match bandwidth::poll_api_output(rtc, media, now)? {
             Output::Timeout(deadline) => {
@@ -6404,7 +6511,7 @@ fn drain_api_outputs(
                         control_runtime.outbound.len() + media.control_notifications.len();
                     let data_before = media.outbound.len();
                     flush_api_control_outputs(rtc, channels, control_runtime, media)?;
-                    media.flush_outbound(rtc, channels)?;
+                    media.flush_outbound(rtc, channels, now)?;
                     let control_after =
                         control_runtime.outbound.len() + media.control_notifications.len();
                     let data_after = media.outbound.len();
@@ -6432,7 +6539,7 @@ fn drain_api_outputs(
             }
             Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
                 map_api_transport_end(
-                    transport.disconnect_grace.on_event(&event, Instant::now()),
+                    transport.disconnect_grace.on_event(&event, now),
                     &media.permits,
                 )?;
             }
@@ -6936,6 +7043,7 @@ fn drive_session(
         &mut transport,
         subscription,
         &permits,
+        next_desired_bitrate_refresh,
     )?;
 
     'session: loop {
@@ -6961,7 +7069,7 @@ fn drive_session(
             next_desired_bitrate_refresh = now + DESIRED_BITRATE_REFRESH;
         }
         if keyframe_gate.has_live_gop() {
-            subscription.select_source(rtc, video_mid, Instant::now());
+            subscription.select_source(rtc, video_mid, now);
         }
         let use_cached = timing.offsets(subscription.active_source.stream).1 >= 0;
         if !transport.connected {
@@ -7019,6 +7127,7 @@ fn drive_session(
                             &mut transport,
                             subscription,
                             &permits,
+                            now,
                         )?;
                     }
                 } else {
@@ -7062,6 +7171,7 @@ fn drive_session(
                         &mut transport,
                         subscription,
                         &permits,
+                        now,
                     )?;
                 }
             }
@@ -7129,6 +7239,7 @@ fn drive_session(
                             &mut transport,
                             subscription,
                             &permits,
+                            now,
                         )?;
                     } else if transport.connected && recovering_queue_gap && !frame_allowed {
                         subscription.record_discarded_frames(1);
@@ -7154,49 +7265,29 @@ fn drive_session(
         let wake = timing
             .deadline()
             .map_or(next_timeout, |due| due.min(next_timeout));
-        let wake = transport
-            .disconnect_grace
-            .apply_deadline(wake, Instant::now())?;
-        poller.wait(
-            &mut events,
-            Some(wake.saturating_duration_since(Instant::now())),
-        )?;
+        let poll_now = Instant::now();
+        let wake = transport.disconnect_grace.apply_deadline(wake, poll_now)?;
+        poller.wait(&mut events, Some(wake.saturating_duration_since(poll_now)))?;
         if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
-            loop {
-                match socket.recv_from(&mut udp_buffer) {
-                    Ok((length, source)) => {
-                        let destination =
-                            if let Some(destination) = peer_destinations.get(&source.ip()) {
-                                *destination
-                            } else {
-                                let destination =
-                                    route_local_address(source, socket.local_addr()?.port())?;
-                                peer_destinations.insert(source.ip(), destination);
-                                destination
-                            };
-                        let receive = Receive {
-                            proto: Protocol::Udp,
-                            source,
-                            destination,
-                            contents: (&udp_buffer[..length]).try_into()?,
-                        };
-                        rtc.handle_input(Input::Receive(Instant::now(), receive))?;
-                        next_timeout = drain_outputs(
-                            rtc,
-                            socket,
-                            &mut video_mid,
-                            &mut transport,
-                            subscription,
-                            &permits,
-                        )?;
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if !poller.supports_level() {
-                poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
-            }
+            receive_udp_datagrams(
+                rtc,
+                socket,
+                poller,
+                &mut udp_buffer,
+                &mut peer_destinations,
+                |rtc, batch_now| {
+                    next_timeout = drain_outputs(
+                        rtc,
+                        socket,
+                        &mut video_mid,
+                        &mut transport,
+                        subscription,
+                        &permits,
+                        batch_now,
+                    )?;
+                    Ok(())
+                },
+            )?;
         }
 
         let now = Instant::now();
@@ -7209,10 +7300,62 @@ fn drive_session(
                 &mut transport,
                 subscription,
                 &permits,
+                now,
             )?;
         }
     }
 
+    Ok(())
+}
+
+/// Reads at most `MAX_UDP_DATAGRAMS_PER_WAKE` queued datagrams into `rtc` and calls `drain`
+/// after each one, as `str0m` requires. The bound keeps media writes and timers running while a
+/// peer floods the socket. Datagrams that stay queued wake the next poll.
+fn receive_udp_datagrams(
+    rtc: &mut Rtc,
+    socket: &UdpSocket,
+    poller: &Poller,
+    udp_buffer: &mut [u8],
+    peer_destinations: &mut HashMap<IpAddr, SocketAddr>,
+    mut drain: impl FnMut(&mut Rtc, Instant) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    assert_eq!(udp_buffer.len(), UDP_PACKET_CAPACITY);
+    let mut batch_now = None;
+    for received in 0..MAX_UDP_DATAGRAMS_PER_WAKE {
+        let (length, source) = match socket.recv_from(udp_buffer) {
+            Ok(received) => received,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error) => return Err(error.into()),
+        };
+        // Refresh the clock every 16 datagrams to amortize Instant::now() across bursts.
+        let now = if received & 15 == 0 {
+            *batch_now.insert(Instant::now())
+        } else {
+            batch_now.expect("batch timestamp is initialized on the first datagram")
+        };
+        let destination = if let Some(destination) = peer_destinations.get(&source.ip()) {
+            *destination
+        } else {
+            let destination = route_local_address(source, socket.local_addr()?.port())?;
+            if peer_destinations.len() >= MAX_PEER_DESTINATIONS {
+                peer_destinations.clear();
+            }
+            peer_destinations.insert(source.ip(), destination);
+            destination
+        };
+        let receive = Receive {
+            proto: Protocol::Udp,
+            source,
+            destination,
+            contents: (&udp_buffer[..length]).try_into()?,
+        };
+        rtc.handle_input(Input::Receive(now, receive))?;
+        drain(rtc, now)?;
+    }
+    assert!(peer_destinations.len() <= MAX_PEER_DESTINATIONS);
+    if !poller.supports_level() {
+        poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+    }
     Ok(())
 }
 
@@ -7302,6 +7445,7 @@ fn drain_outputs(
     transport: &mut TransportState,
     subscription: &SourceSubscription,
     permits: &TransportPermits,
+    now: Instant,
 ) -> anyhow::Result<Instant> {
     loop {
         match rtc.poll_output()? {
@@ -7312,9 +7456,7 @@ fn drain_outputs(
                 sent?;
             }
             Output::Event(event @ (Event::Closed | Event::IceConnectionStateChange(_))) => {
-                transport
-                    .disconnect_grace
-                    .on_event(&event, Instant::now())?;
+                transport.disconnect_grace.on_event(&event, now)?;
             }
             Output::Event(Event::Connected) => {
                 transport.on_connected();
@@ -12010,7 +12152,9 @@ mod tests {
             assert!(stale.data_messages.is_empty());
             // An unopened SCTP channel cannot accept a write. Flush must discard the stale chunk
             // before checking the channel and release its full queue reservation.
-            media.flush_outbound(&mut rtc, channels).unwrap();
+            media
+                .flush_outbound(&mut rtc, channels, Instant::now())
+                .unwrap();
             assert!(media.outbound.is_empty());
             assert_eq!(media.outbound_bytes, 0);
             publish_at(Instant::now());
@@ -12411,6 +12555,7 @@ mod tests {
                 &mut fixed_transport,
                 &subscription,
                 &permits,
+                now,
             )
             .expect("transient ICE Disconnected must survive drain_outputs within grace");
             if fixed_transport.disconnect_grace.deadline().is_some() {
@@ -12460,12 +12605,15 @@ mod tests {
             api.server.handle_input(Input::Timeout(api_now)).unwrap();
             drain_api_outputs(
                 &mut api.server,
-                &api.server_socket,
-                api.channels,
-                &control,
+                ApiDrainTarget {
+                    socket: &api.server_socket,
+                    channels: api.channels,
+                    control: &control,
+                },
                 &mut media,
                 &mut api_transport,
                 &mut control_runtime,
+                api_now,
             )
             .expect("transient ICE Disconnected must survive drain_api_outputs within grace");
             if api_transport.disconnect_grace.deadline().is_some() {
@@ -13011,12 +13159,15 @@ mod tests {
             }
             let result = drain_api_outputs(
                 &mut peers.server,
-                &peers.server_socket,
-                peers.channels,
-                &control,
+                ApiDrainTarget {
+                    socket: &peers.server_socket,
+                    channels: peers.channels,
+                    control: &control,
+                },
                 &mut media,
                 &mut transport,
                 &mut control_runtime,
+                Instant::now(),
             );
             assert!(result.is_err());
 
@@ -14148,6 +14299,65 @@ mod tests {
         let state = &sources[&source];
         assert!(state.current_gop.frames.is_empty());
         assert!(state.keyframe.is_none());
+    }
+
+    #[test]
+    fn cached_gop_defers_frame_drops_and_reuses_spare_vec_allocation() {
+        struct DropCounter {
+            bytes: [u8; 4],
+            drops: Arc<AtomicUsize>,
+        }
+        impl AsRef<[u8]> for DropCounter {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        // Run on a dedicated thread so SPARE_GOP_VEC starts empty and isolated.
+        std::thread::spawn(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let make_frame = |is_keyframe: bool| MediaFrame {
+                codec: VideoCodec::H264,
+                is_keyframe,
+                received_at: Instant::now(),
+                timestamp: None,
+                data: test_media_frame_data(MediaFrameData::new(Bytes::from_owner(DropCounter {
+                    bytes: [0, 0, 0, 0],
+                    drops: Arc::clone(&drops),
+                }))),
+            };
+
+            let mut gop = CachedGop::default();
+            let mut deferred = DeferredFrameDrops::default();
+            gop.push(0, make_frame(true), &mut deferred);
+            for seq in 1..=8 {
+                gop.push(seq, make_frame(false), &mut deferred);
+            }
+            let first_backing_ptr = gop.frames.as_ptr() as usize;
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+            // Replacing the GOP must defer all 9 frame drops until `deferred` drops.
+            gop.push(9, make_frame(true), &mut deferred);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(deferred.gop_frames.len(), 9);
+            drop(deferred);
+            assert_eq!(drops.load(Ordering::SeqCst), 9);
+
+            // The freed backing Vec returned to TLS must be reused by the next GOP reset.
+            let mut deferred2 = DeferredFrameDrops::default();
+            gop.push(10, make_frame(true), &mut deferred2);
+            assert_eq!(gop.frames.as_ptr() as usize, first_backing_ptr);
+            assert_eq!(drops.load(Ordering::SeqCst), 9);
+            drop(deferred2);
+            assert_eq!(drops.load(Ordering::SeqCst), 10);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

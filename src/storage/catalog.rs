@@ -2554,13 +2554,13 @@ fn run_catalog(
                 let _ = reply.send(pollster::block_on(async {
                     // Both lookups use the UNIQUE recording_files.path index. Two rows mean
                     // that the destination belongs to another object and must be left alone.
-                    let mut rows = connection
-                        .query(
-                            "SELECT id, stream_id, finalized, cleanup_pending
+                    let mut rows = query_cached(
+                        &connection,
+                        "SELECT id, stream_id, finalized, cleanup_pending
                         FROM recording_files WHERE path IN (?1, ?2)",
-                            [source, destination],
-                        )
-                        .await?;
+                        [source, destination],
+                    )
+                    .await?;
                     let Some(row) = rows.next().await? else {
                         return Ok(None);
                     };
@@ -3396,19 +3396,19 @@ async fn backfill_recording_file_sizes(
                 continue;
             }
             let identity = recording_file_identity(&recording.path, &metadata);
-            connection
-                .execute(
-                    "UPDATE recording_files
-                     SET file_bytes = ?1, file_identity = ?2
-                     WHERE id = ?3
-                       AND (file_bytes != ?1 OR file_identity IS NOT ?2)",
-                    turso::params![
-                        to_i64(metadata.len(), "recording file bytes")?,
-                        identity,
-                        recording.id.clone()
-                    ],
-                )
-                .await?;
+            execute_cached(
+                connection,
+                "UPDATE recording_files
+                 SET file_bytes = ?1, file_identity = ?2
+                 WHERE id = ?3
+                   AND (file_bytes != ?1 OR file_identity IS NOT ?2)",
+                turso::params![
+                    to_i64(metadata.len(), "recording file bytes")?,
+                    identity,
+                    recording.id.clone()
+                ],
+            )
+            .await?;
         }
         anyhow::Ok(())
     }
@@ -3466,19 +3466,19 @@ async fn insert_backfilled_keyframes(
             if keyframe.recording_id != recording_id {
                 anyhow::bail!("backfilled keyframe belongs to a different recording");
             }
-            inserted |= connection
-                .execute(
-                    "INSERT OR IGNORE INTO recording_keyframes (
-                         recording_id, fragment_sequence, byte_offset, byte_len
-                     ) VALUES (?1, ?2, ?3, ?4)",
-                    turso::params![
-                        recording_id,
-                        to_i64(keyframe.fragment_sequence, "keyframe fragment sequence")?,
-                        to_i64(keyframe.byte_offset, "keyframe byte offset")?,
-                        to_i64(keyframe.byte_len, "keyframe byte length")?,
-                    ],
-                )
-                .await?
+            inserted |= execute_cached(
+                connection,
+                "INSERT OR IGNORE INTO recording_keyframes (
+                     recording_id, fragment_sequence, byte_offset, byte_len
+                 ) VALUES (?1, ?2, ?3, ?4)",
+                turso::params![
+                    recording_id,
+                    to_i64(keyframe.fragment_sequence, "keyframe fragment sequence")?,
+                    to_i64(keyframe.byte_offset, "keyframe byte offset")?,
+                    to_i64(keyframe.byte_len, "keyframe byte length")?,
+                ],
+            )
+            .await?
                 > 0;
             reconcile_events_for_fragment(connection, recording_id, keyframe.fragment_sequence)
                 .await?;
@@ -3487,20 +3487,20 @@ async fn insert_backfilled_keyframes(
             rebuild_recording_coverage(connection, recording_id).await?;
             bump_catalog_revision(connection).await?;
         }
-        connection
-            .execute(
-                "DELETE FROM recording_keyframe_backfill_pending
-                 WHERE recording_id = ?1
-                   AND NOT EXISTS (
-                       SELECT 1 FROM recording_fragments AS f
-                       LEFT JOIN recording_keyframes AS k
-                         ON k.recording_id = f.recording_id
-                        AND k.fragment_sequence = f.sequence
-                       WHERE f.recording_id = ?1 AND k.recording_id IS NULL
-                   )",
-                turso::params![recording_id],
-            )
-            .await?;
+        execute_cached(
+            connection,
+            "DELETE FROM recording_keyframe_backfill_pending
+             WHERE recording_id = ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM recording_fragments AS f
+                   LEFT JOIN recording_keyframes AS k
+                     ON k.recording_id = f.recording_id
+                    AND k.fragment_sequence = f.sequence
+                   WHERE f.recording_id = ?1 AND k.recording_id IS NULL
+               )",
+            turso::params![recording_id],
+        )
+        .await?;
         anyhow::Ok(())
     }
     .await;
@@ -3531,36 +3531,36 @@ async fn backfill_recording_identity(
 ) -> anyhow::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        let changed = connection
-            .execute(
-                "UPDATE recording_files
-                 SET source_id = COALESCE(source_id, ?2),
-                     logical_stream_id = COALESCE(logical_stream_id, ?3)
-                 WHERE stream_id = ?1
-                                     AND (source_id IS NULL OR source_id = ?2)
-                                     AND (logical_stream_id IS NULL OR logical_stream_id = ?3)
-                   AND (source_id IS NULL OR logical_stream_id IS NULL)",
-                turso::params![recording_stream_id, source_id, logical_stream_id],
-            )
-            .await?;
+        let changed = execute_cached(
+            connection,
+            "UPDATE recording_files
+             SET source_id = COALESCE(source_id, ?2),
+                 logical_stream_id = COALESCE(logical_stream_id, ?3)
+             WHERE stream_id = ?1
+                                 AND (source_id IS NULL OR source_id = ?2)
+                                 AND (logical_stream_id IS NULL OR logical_stream_id = ?3)
+               AND (source_id IS NULL OR logical_stream_id IS NULL)",
+            turso::params![recording_stream_id, source_id, logical_stream_id],
+        )
+        .await?;
         if changed == 0 {
             return anyhow::Ok(());
         }
-        let mut rows = connection
-            .query(
-                "SELECT r.id, k.fragment_sequence
-                 FROM recording_files AS r
-                 JOIN recording_keyframes AS k ON k.recording_id = r.id
-                 JOIN recording_fragments AS f
-                   ON f.recording_id = k.recording_id
-                  AND f.sequence = k.fragment_sequence
-                 WHERE r.stream_id = ?1
-                   AND r.source_id = ?2
-                   AND r.logical_stream_id = ?3
-                 ORDER BY f.start_ms, r.started_at_ms, r.id, f.sequence",
-                turso::params![recording_stream_id, source_id, logical_stream_id],
-            )
-            .await?;
+        let mut rows = query_cached(
+            connection,
+            "SELECT r.id, k.fragment_sequence
+             FROM recording_files AS r
+             JOIN recording_keyframes AS k ON k.recording_id = r.id
+             JOIN recording_fragments AS f
+               ON f.recording_id = k.recording_id
+              AND f.sequence = k.fragment_sequence
+             WHERE r.stream_id = ?1
+               AND r.source_id = ?2
+               AND r.logical_stream_id = ?3
+             ORDER BY f.start_ms, r.started_at_ms, r.id, f.sequence",
+            turso::params![recording_stream_id, source_id, logical_stream_id],
+        )
+        .await?;
         let mut fragments = Vec::new();
         while let Some(row) = rows.next().await? {
             fragments.push((
@@ -3590,19 +3590,15 @@ async fn delete_recording(
 ) -> anyhow::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        let mut rows = connection
-            .query(
-                "SELECT protected FROM recording_files WHERE id=?1",
-                [recording_id],
-            )
-            .await?;
-        let protected = rows
-            .next()
-            .await?
-            .map(|row| row.get::<i64>(0))
-            .transpose()?
-            .unwrap_or(0);
-        drop(rows);
+        let protected = query_optional_row_cached(
+            connection,
+            "SELECT protected FROM recording_files WHERE id=?1",
+            [recording_id],
+        )
+        .await?
+        .map(|row| row.get::<i64>(0))
+        .transpose()?
+        .unwrap_or(0);
         anyhow::ensure!(
             protected == 0,
             "protected recording prevents startup reconciliation"
@@ -3616,12 +3612,12 @@ async fn delete_recording(
             CatalogDeletionReason::Reconciliation,
         )
         .await?;
-        connection
-            .execute(
-                "DELETE FROM recording_files WHERE id = ?1",
-                turso::params![recording_id],
-            )
-            .await?;
+        execute_cached(
+            connection,
+            "DELETE FROM recording_files WHERE id = ?1",
+            turso::params![recording_id],
+        )
+        .await?;
         anyhow::Ok(())
     }
     .await;
@@ -3702,8 +3698,15 @@ async fn select_cleanup_candidate(
             &candidate.path.to_string_lossy(),
         )
         .await?;
-        connection.execute("UPDATE recording_files SET cleanup_pending=1,cleanup_retention_expiry=?2 WHERE id=?1",
-            turso::params![candidate.recording_id.as_str(),i64::from(candidate.retention_expiry)]).await?;
+        execute_cached(
+            connection,
+            "UPDATE recording_files SET cleanup_pending=1,cleanup_retention_expiry=?2 WHERE id=?1",
+            turso::params![
+                candidate.recording_id.as_str(),
+                i64::from(candidate.retention_expiry)
+            ],
+        )
+        .await?;
     }
     Ok(candidate)
 }
@@ -3722,6 +3725,91 @@ async fn find_cleanup_candidate(
         return Ok(None);
     }
     query_cleanup_candidate(connection, filter, now_ms, true).await
+}
+
+macro_rules! cleanup_candidate_sql_literal {
+    ($from:literal, $state:literal, $id:literal, $stale:literal, $col:literal, $coll:literal) => {
+        concat!(
+            "SELECT id, path, file_bytes, cleanup_pending, stream_id ",
+            $from,
+            " WHERE ",
+            $state,
+            " AND NOT EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=recording_files.id)",
+            " AND (?2 IS NULL OR substr(", $col, ",1,length(?2))=?2 COLLATE ", $coll, ")",
+            " AND (?4 IS NULL OR substr(", $col, ",1,length(?4))!=?4 COLLATE ", $coll,
+            " OR (substr(", $col, ",1,length(?2 || stream_id || '/'))=(?2 || stream_id || '/') COLLATE ", $coll,
+            " AND substr(", $col, ",length(?2 || stream_id || '/')+1) GLOB ?5))",
+            " AND (?3 IS NULL OR (EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=recording_files.source_id OR p.camera_id='')",
+            " AND retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)",
+            " AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=recording_files.id)))",
+            " AND NOT EXISTS (SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=recording_files.source_id)",
+            " AND NOT EXISTS (SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=recording_files.id AND d.deadline_ms>?1)",
+            " AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')",
+            " AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))",
+            " AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = recording_files.id AND active = 1)",
+            " AND NOT EXISTS (SELECT 1 FROM archive_replicas a WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0)) ",
+            $id,
+            " ",
+            $stale,
+            " ORDER BY cleanup_pending DESC, started_at_ms, id LIMIT 1"
+        )
+    };
+}
+
+#[cfg(windows)]
+macro_rules! platform_cleanup_candidate_sql {
+    ($from:literal, $state:literal, $id:literal, $stale:literal) => {
+        cleanup_candidate_sql_literal!(
+            $from,
+            $state,
+            $id,
+            $stale,
+            "replace(path,char(92),'/')",
+            "NOCASE"
+        )
+    };
+}
+
+#[cfg(not(windows))]
+macro_rules! platform_cleanup_candidate_sql {
+    ($from:literal, $state:literal, $id:literal, $stale:literal) => {
+        cleanup_candidate_sql_literal!($from, $state, $id, $stale, "path", "BINARY")
+    };
+}
+
+const fn cleanup_candidate_sql(stale_unfinalized: bool, has_recording_id: bool) -> &'static str {
+    // ponytail: Split object_id vs destination_path probes so Turso seeks indexes without scanning allocations.
+    const FINALIZED_ANY_SQL: &str = platform_cleanup_candidate_sql!(
+        "FROM recording_files",
+        "finalized = 1 AND protected = 0 AND retention_pending = 0",
+        "AND ?3 IS NULL",
+        ""
+    );
+    const FINALIZED_BY_ID_SQL: &str = platform_cleanup_candidate_sql!(
+        "FROM recording_files",
+        "finalized = 1 AND protected = 0 AND retention_pending = 0",
+        "AND id=?3",
+        ""
+    );
+    const STALE_ANY_SQL: &str = platform_cleanup_candidate_sql!(
+        "FROM recording_files INDEXED BY recording_files_unfinalized_active",
+        "finalized = 0 AND cleanup_pending = 0 AND protected = 0 AND retention_pending = 0",
+        "AND ?3 IS NULL",
+        "AND COALESCE(ended_at_ms, (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments f WHERE f.recording_id = recording_files.id), started_at_ms) <= ?6"
+    );
+    const STALE_BY_ID_SQL: &str = platform_cleanup_candidate_sql!(
+        "FROM recording_files INDEXED BY recording_files_unfinalized_active",
+        "finalized = 0 AND cleanup_pending = 0 AND protected = 0 AND retention_pending = 0",
+        "AND id=?3",
+        "AND COALESCE(ended_at_ms, (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments f WHERE f.recording_id = recording_files.id), started_at_ms) <= ?6"
+    );
+
+    match (stale_unfinalized, has_recording_id) {
+        (false, false) => FINALIZED_ANY_SQL,
+        (false, true) => FINALIZED_BY_ID_SQL,
+        (true, false) => STALE_ANY_SQL,
+        (true, true) => STALE_BY_ID_SQL,
+    }
 }
 
 async fn query_cleanup_candidate(
@@ -3744,137 +3832,82 @@ async fn query_cleanup_candidate(
         .as_ref()
         .and_then(|store| store.pending_source())
         .map(prefix);
-    let (column, collation) = if cfg!(windows) {
-        ("replace(path,char(92),'/')", "NOCASE")
-    } else {
-        ("path", "BINARY")
-    };
     // Keep this exceptional nested-root match identical to long_term::legacy_stream.
     let legacy_tail = concat!(
         "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/",
         "[0-9][0-9]/[0-9][0-9][0-9][0-9][0-9][0-9][0-9].mp4"
     );
-    let (from_clause, state_filter, stale_clause) = if stale_unfinalized {
-        (
-            "FROM recording_files INDEXED BY recording_files_unfinalized_active",
-            "finalized = 0 AND cleanup_pending = 0 AND protected = 0 AND retention_pending = 0",
-            "AND COALESCE(ended_at_ms, (SELECT MAX(f.start_ms + f.duration_ms) FROM recording_fragments f WHERE f.recording_id = recording_files.id), started_at_ms) <= ?6",
-        )
-    } else {
-        (
-            "FROM recording_files",
-            "finalized = 1 AND protected = 0 AND retention_pending = 0",
-            "",
-        )
-    };
-    let id_clause = if filter.recording_id.is_some() {
-        "AND id=?3"
-    } else {
-        "AND ?3 IS NULL"
-    };
-    let sql = format!(
-        "SELECT id, path, file_bytes, cleanup_pending, stream_id
-         {from_clause}
-         WHERE {state_filter}
-           AND NOT EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=recording_files.id)
-           AND (?2 IS NULL OR substr({column},1,length(?2))=?2 COLLATE {collation})
-           AND (?4 IS NULL OR substr({column},1,length(?4))!=?4 COLLATE {collation}
-               OR (substr({column},1,length(?2 || stream_id || '/'))=(?2 || stream_id || '/') COLLATE {collation}
-                   AND substr({column},length(?2 || stream_id || '/')+1) GLOB ?5))
-           AND (?3 IS NULL OR (EXISTS(SELECT 1 FROM recording_retention_policies p WHERE p.camera_id=recording_files.source_id OR p.camera_id='')
-               AND retention_generation=(SELECT generation FROM recording_retention_runtime WHERE singleton=1)
-               AND EXISTS(SELECT 1 FROM recording_retention_decisions d WHERE d.recording_id=recording_files.id)))
-           AND NOT EXISTS (SELECT 1 FROM recording_retention_camera_work w WHERE w.camera_id=recording_files.source_id)
-           AND NOT EXISTS (SELECT 1 FROM recording_retention_decisions d
-                           WHERE d.recording_id=recording_files.id AND d.deadline_ms>?1)
-           -- ponytail: Split id vs path checks so Turso seeks object_id and destination_path indexes instead of scanning every active allocation.
-           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
-           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
-           AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims
-                           WHERE recording_id = recording_files.id AND active = 1)
-           AND NOT EXISTS (SELECT 1 FROM archive_replicas a
-                           WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
-         {id_clause} {stale_clause}
-         ORDER BY cleanup_pending DESC, started_at_ms, id
-         LIMIT 1"
-    );
-    let mut rows = if stale_unfinalized {
+    let sql = cleanup_candidate_sql(stale_unfinalized, filter.recording_id.is_some());
+    let row = if stale_unfinalized {
         let cutoff_ms = now_ms.saturating_sub(STALE_UNFINALIZED_CLEANUP_AGE_MS);
-        connection
-            .query(
-                sql,
-                turso::params![
-                    now_ms,
-                    root.as_deref(),
-                    filter.recording_id.as_deref(),
-                    source.as_deref(),
-                    legacy_tail,
-                    cutoff_ms
-                ],
-            )
-            .await?
-    } else {
-        connection
-            .query(
-                sql,
-                turso::params![
-                    now_ms,
-                    root.as_deref(),
-                    filter.recording_id.as_deref(),
-                    source.as_deref(),
-                    legacy_tail
-                ],
-            )
-            .await?
-    };
-    let candidate = rows
-        .next()
+        query_optional_row_cached(
+            connection,
+            sql,
+            turso::params![
+                now_ms,
+                root.as_deref(),
+                filter.recording_id.as_deref(),
+                source.as_deref(),
+                legacy_tail,
+                cutoff_ms
+            ],
+        )
         .await?
-        .map(|row| {
-            anyhow::Ok(CatalogCleanupCandidate {
-                recording_id: row.get(0)?,
-                stream_id: row.get(4)?,
-                path: PathBuf::from(row.get::<String>(1)?),
-                file_bytes: to_u64(row.get(2)?, "cleanup candidate file bytes")?,
-                pending: row.get::<i64>(3)? != 0,
-                retention_expiry: filter.recording_id.is_some(),
-            })
+    } else {
+        query_optional_row_cached(
+            connection,
+            sql,
+            turso::params![
+                now_ms,
+                root.as_deref(),
+                filter.recording_id.as_deref(),
+                source.as_deref(),
+                legacy_tail
+            ],
+        )
+        .await?
+    };
+    row.map(|row| {
+        anyhow::Ok(CatalogCleanupCandidate {
+            recording_id: row.get(0)?,
+            stream_id: row.get(4)?,
+            path: PathBuf::from(row.get::<String>(1)?),
+            file_bytes: to_u64(row.get(2)?, "cleanup candidate file bytes")?,
+            pending: row.get::<i64>(3)? != 0,
+            retention_expiry: filter.recording_id.is_some(),
         })
-        .transpose()?;
-    drop(rows);
-    anyhow::Ok(candidate)
+    })
+    .transpose()
 }
 
 async fn pending_cleanup_candidate(
     connection: &turso::Connection,
 ) -> anyhow::Result<Option<CatalogCleanupCandidate>> {
-    let mut rows = connection
-        .query(
-            "SELECT id, path, file_bytes, cleanup_retention_expiry, stream_id
-             FROM recording_files
-             WHERE protected = 0 AND cleanup_pending = 1
-               AND NOT EXISTS (SELECT 1 FROM archive_replicas a
-                               WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
-               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
-               AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
-             ORDER BY started_at_ms, id
-             LIMIT 1",
-            (),
-        )
-        .await?;
-    rows.next()
-        .await?
-        .map(|row| {
-            anyhow::Ok(CatalogCleanupCandidate {
-                recording_id: row.get(0)?,
-                stream_id: row.get(4)?,
-                path: PathBuf::from(row.get::<String>(1)?),
-                file_bytes: to_u64(row.get(2)?, "pending cleanup file bytes")?,
-                pending: true,
-                retention_expiry: row.get::<i64>(3)? != 0,
-            })
+    let row = query_optional_row_cached(
+        connection,
+        "SELECT id, path, file_bytes, cleanup_retention_expiry, stream_id
+         FROM recording_files
+         WHERE protected = 0 AND cleanup_pending = 1
+           AND NOT EXISTS (SELECT 1 FROM archive_replicas a
+                           WHERE a.kind='recording' AND a.recording_id=recording_files.id AND (a.state IN('ready','deleting') OR a.local_evicted!=0))
+           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind='recording' AND a.object_id=recording_files.id AND a.state!='cancelled')
+           AND NOT EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path=replace(recording_files.path,char(92),'/') COLLATE NOCASE AND a.kind='recording' AND a.state NOT IN ('cancelled'))
+         ORDER BY started_at_ms, id
+         LIMIT 1",
+        (),
+    )
+    .await?;
+    row.map(|row| {
+        anyhow::Ok(CatalogCleanupCandidate {
+            recording_id: row.get(0)?,
+            stream_id: row.get(4)?,
+            path: PathBuf::from(row.get::<String>(1)?),
+            file_bytes: to_u64(row.get(2)?, "pending cleanup file bytes")?,
+            pending: true,
+            retention_expiry: row.get::<i64>(3)? != 0,
         })
-        .transpose()
+    })
+    .transpose()
 }
 
 async fn complete_cleanup(
@@ -3884,24 +3917,28 @@ async fn complete_cleanup(
 ) -> anyhow::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE").await?;
     let result = async {
-        let mut rows = connection
-            .query(
-                "SELECT cleanup_retention_expiry FROM recording_files WHERE id = ?1 AND cleanup_pending = 1",
+        let pending = query_optional_row_cached(
+            connection,
+            "SELECT cleanup_retention_expiry FROM recording_files WHERE id = ?1 AND cleanup_pending = 1",
+            turso::params![recording_id],
+        )
+        .await?
+        .map(|row| row.get::<i64>(0))
+        .transpose()?;
+        if let Some(expiry) = pending {
+            archive_playback::ensure_index_deletable(connection, recording_id).await?;
+            let reason = if expiry != 0 {
+                CatalogDeletionReason::RetentionExpiry
+            } else {
+                reason
+            };
+            record_deletion(connection, recording_id, reason).await?;
+            execute_cached(
+                connection,
+                "DELETE FROM recording_files WHERE id = ?1 AND cleanup_pending = 1",
                 turso::params![recording_id],
             )
             .await?;
-        let pending = rows.next().await?.map(|row|row.get::<i64>(0)).transpose()?;
-        drop(rows);
-        if let Some(expiry)=pending {
-            archive_playback::ensure_index_deletable(connection, recording_id).await?;
-            let reason=if expiry!=0 {CatalogDeletionReason::RetentionExpiry} else {reason};
-            record_deletion(connection, recording_id, reason).await?;
-            connection
-                .execute(
-                    "DELETE FROM recording_files WHERE id = ?1 AND cleanup_pending = 1",
-                    turso::params![recording_id],
-                )
-                .await?;
         }
         anyhow::Ok(())
     }
@@ -3920,42 +3957,42 @@ async fn record_deletion(
     recording_id: &str,
     reason: CatalogDeletionReason,
 ) -> anyhow::Result<()> {
-    connection
-        .execute(
-            "INSERT INTO recording_deletions (
-                 stream_id, source_id, logical_stream_id, start_ms, end_ms,
-                 deleted_at_ms, reason
-             )
-                         SELECT s.stream_id, s.source_id, s.logical_stream_id,
-                                        c.start_ms, c.end_ms,
-                    CAST(unixepoch('subsec') * 1000 AS INTEGER), ?2
-                         FROM recording_coverage_files AS s
-                         JOIN recording_coverage_ranges AS c ON c.recording_id = s.recording_id
-                         WHERE s.recording_id = ?1",
-            turso::params![recording_id, reason.as_str()],
-        )
-        .await?;
-    connection
-        .execute(
-            "DELETE FROM recording_deletions
-             WHERE id NOT IN (
-                 SELECT id FROM recording_deletions
-                 ORDER BY deleted_at_ms DESC, id DESC
-                 LIMIT ?1
-             )",
-            turso::params![MAX_DELETION_LEDGER_ROWS],
-        )
-        .await?;
+    execute_cached(
+        connection,
+        "INSERT INTO recording_deletions (
+             stream_id, source_id, logical_stream_id, start_ms, end_ms,
+             deleted_at_ms, reason
+         )
+                     SELECT s.stream_id, s.source_id, s.logical_stream_id,
+                                    c.start_ms, c.end_ms,
+                CAST(unixepoch('subsec') * 1000 AS INTEGER), ?2
+                     FROM recording_coverage_files AS s
+                     JOIN recording_coverage_ranges AS c ON c.recording_id = s.recording_id
+                     WHERE s.recording_id = ?1",
+        turso::params![recording_id, reason.as_str()],
+    )
+    .await?;
+    execute_cached(
+        connection,
+        "DELETE FROM recording_deletions
+         WHERE id NOT IN (
+             SELECT id FROM recording_deletions
+             ORDER BY deleted_at_ms DESC, id DESC
+             LIMIT ?1
+         )",
+        turso::params![MAX_DELETION_LEDGER_ROWS],
+    )
+    .await?;
     Ok(())
 }
 
 async fn cancel_cleanup(connection: &turso::Connection, recording_id: &str) -> anyhow::Result<()> {
-    connection
-        .execute(
-            "UPDATE recording_files SET cleanup_pending = 0,cleanup_retention_expiry=0 WHERE id = ?1",
-            turso::params![recording_id],
-        )
-        .await?;
+    execute_cached(
+        connection,
+        "UPDATE recording_files SET cleanup_pending = 0,cleanup_retention_expiry=0 WHERE id = ?1",
+        turso::params![recording_id],
+    )
+    .await?;
     Ok(())
 }
 
@@ -3969,20 +4006,20 @@ async fn set_recording_protected(
     } else {
         retention_bookmarks::has_overlapping_pin(connection, recording_id).await?
     };
-    connection
-        .execute(
-            "UPDATE recording_files
-             SET manual_protected = ?1,
-                 protected = ?2,
-                 cleanup_pending = CASE WHEN ?2 = 1 THEN 0 ELSE cleanup_pending END
-             WHERE id = ?3",
-            (
-                i64::from(protected),
-                i64::from(keep_protected),
-                recording_id,
-            ),
-        )
-        .await?;
+    execute_cached(
+        connection,
+        "UPDATE recording_files
+         SET manual_protected = ?1,
+             protected = ?2,
+             cleanup_pending = CASE WHEN ?2 = 1 THEN 0 ELSE cleanup_pending END
+         WHERE id = ?3",
+        (
+            i64::from(protected),
+            i64::from(keep_protected),
+            recording_id,
+        ),
+    )
+    .await?;
     Ok(())
 }
 
@@ -3996,15 +4033,12 @@ const COUNT_RETENTION_HELD_SQL: &str = "SELECT COUNT(*)
 
 async fn count_retention_held_recordings(connection: &turso::Connection) -> anyhow::Result<u64> {
     let now_ms = retention::now_ms()?;
-    let mut rows = connection
-        .query(COUNT_RETENTION_HELD_SQL, turso::params![now_ms])
-        .await?;
-    let count = rows
-        .next()
-        .await?
-        .map(|row| row.get::<i64>(0))
-        .transpose()?
-        .unwrap_or(0);
+    let count =
+        query_optional_row_cached(connection, COUNT_RETENTION_HELD_SQL, turso::params![now_ms])
+            .await?
+            .map(|row| row.get::<i64>(0))
+            .transpose()?
+            .unwrap_or(0);
     to_u64(count, "retention held recordings")
 }
 
@@ -5283,22 +5317,31 @@ async fn insert_batch_items(
     let (stream_id, event_identity, finalized) =
         load_batch_recording_meta(connection, recording_id).await?;
     let mut windows = Vec::with_capacity(items.len());
+    let mut insert_fragment = connection.prepare_cached(INSERT_FRAGMENT_SQL).await?;
+    let mut insert_keyframe = connection.prepare_cached(INSERT_KEYFRAME_SQL).await?;
     for (fragment, keyframe) in items {
         let sequence = fragment.sequence;
         let start_ms = fragment.start_ms;
         let duration_ms = to_i64(fragment.duration_ms, "fragment duration")?;
-        insert_fragment_row(connection, fragment).await?;
-        execute_cached(
-            connection,
-            INSERT_KEYFRAME_SQL,
-            turso::params![
+        insert_fragment
+            .execute(turso::params![
+                fragment.recording_id,
+                to_i64(sequence, "fragment sequence")?,
+                start_ms,
+                duration_ms,
+                to_i64(fragment.byte_offset, "fragment byte offset")?,
+                to_i64(fragment.byte_len, "fragment byte length")?,
+                i64::from(fragment.random_access),
+            ])
+            .await?;
+        insert_keyframe
+            .execute(turso::params![
                 keyframe.recording_id,
                 to_i64(keyframe.fragment_sequence, "keyframe fragment sequence")?,
                 to_i64(keyframe.byte_offset, "keyframe byte offset")?,
                 to_i64(keyframe.byte_len, "keyframe byte length")?,
-            ],
-        )
-        .await?;
+            ])
+            .await?;
         if event_identity.is_some() && duration_ms > 0 {
             let end_ms = start_ms
                 .checked_add(duration_ms)
@@ -5306,6 +5349,8 @@ async fn insert_batch_items(
             windows.push((sequence, start_ms, end_ms));
         }
     }
+    drop(insert_fragment);
+    drop(insert_keyframe);
     if let Some((source_id, stream_id)) = &event_identity
         && !windows.is_empty()
     {
@@ -5667,30 +5712,25 @@ impl std::error::Error for FragmentWindowLimit {}
 
 const MAX_FRAME_STEP_OVERLAPPING_FRAGMENTS: usize = 32;
 
-const MEDIA_FRAGMENTS_RANGE_SQL: &str = "SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
-                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+const MEDIA_FRAGMENTS_RANGE_RECORDINGS_SQL: &str = "SELECT r.id, r.started_at_ms, r.path, r.init_offset, r.init_len
              FROM recording_files AS r
-             JOIN recording_fragments AS f ON f.recording_id = r.id
              WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms > ?2 AND r.started_at_ms < ?3
                AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
              UNION ALL
-             SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
-                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+             SELECT r.id, r.started_at_ms, r.path, r.init_offset, r.init_len
              FROM recording_files AS r
-             JOIN recording_fragments AS f ON f.recording_id = r.id
              WHERE r.stream_id = ?1 AND r.finalized = 1 AND r.ended_at_ms IS NULL AND r.started_at_ms < ?3
                AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
              UNION ALL
-             SELECT f.recording_id, r.started_at_ms, r.path, r.init_offset, r.init_len,
-                    f.sequence, f.start_ms, f.duration_ms, f.byte_offset, f.byte_len
+             SELECT r.id, r.started_at_ms, r.path, r.init_offset, r.init_len
              FROM recording_files AS r
-             JOIN recording_fragments AS f ON f.recording_id = r.id
              WHERE r.stream_id = ?1 AND r.finalized = 0 AND r.started_at_ms < ?3 AND COALESCE(r.ended_at_ms, ?3) > ?2
-               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
-               AND f.start_ms < ?3 AND f.start_ms + f.duration_ms > ?2
-             ORDER BY 7, 6 LIMIT ?4";
+               AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)";
+
+const MEDIA_FRAGMENTS_RANGE_FRAGMENTS_SQL: &str =
+    "SELECT sequence, start_ms, duration_ms, byte_offset, byte_len
+             FROM recording_fragments
+             WHERE recording_id = ?1 AND start_ms < ?3 AND start_ms + duration_ms > ?2";
 
 fn catalog_media_fragment_from_row(row: &turso::Row) -> anyhow::Result<CatalogMediaFragment> {
     Ok(CatalogMediaFragment {
@@ -5894,6 +5934,44 @@ pub(super) async fn frame_step_fragments_in_window(
     Ok(fragments)
 }
 
+struct MediaRangeRecording {
+    id: String,
+    started_at_ms: i64,
+    path: String,
+    init_offset: u64,
+    init_len: u64,
+}
+
+async fn load_media_range_recordings(
+    connection: &turso::Connection,
+    stream_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> anyhow::Result<Vec<MediaRangeRecording>> {
+    let mut rows = query_cached(
+        connection,
+        MEDIA_FRAGMENTS_RANGE_RECORDINGS_SQL,
+        (stream_id, start_ms, end_ms),
+    )
+    .await?;
+    let mut recordings = Vec::new();
+    while let Some(row) = rows.next().await? {
+        recordings.push(MediaRangeRecording {
+            id: row.get(0)?,
+            started_at_ms: row.get(1)?,
+            path: row.get(2)?,
+            init_offset: to_u64(row.get(3)?, "initialization offset")?,
+            init_len: to_u64(row.get(4)?, "initialization length")?,
+        });
+    }
+    recordings.sort_unstable_by(|left, right| {
+        left.started_at_ms
+            .cmp(&right.started_at_ms)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(recordings)
+}
+
 pub(super) async fn media_fragments_in_range_with_limit(
     connection: &turso::Connection,
     stream_id: &str,
@@ -5905,21 +5983,62 @@ pub(super) async fn media_fragments_in_range_with_limit(
         maximum.is_none_or(|maximum| (1..=32).contains(&maximum)),
         "invalid bounded fragment limit"
     );
-    let row_limit = maximum.map_or(-1, |maximum| i64::from(maximum) + 1);
-    let mut rows = query_cached(
-        connection,
-        MEDIA_FRAGMENTS_RANGE_SQL,
-        (stream_id, start_ms, end_ms, row_limit),
-    )
-    .await?;
-    let mut fragments = Vec::with_capacity(maximum.map_or(256, |maximum| maximum as usize + 1));
-    while let Some(row) = rows.next().await? {
-        fragments.push(catalog_media_fragment_from_row(&row)?);
-        if maximum.is_some_and(|maximum| fragments.len() > maximum as usize) {
-            return Err(FragmentWindowLimit.into());
+    // ponytail: Split recording lookup from per-recording integer fragment scan so Turso
+    // uses existing indexes directly without a wide UNION ALL VDBE Sorter.
+    let recordings = load_media_range_recordings(connection, stream_id, start_ms, end_ms).await?;
+    if recordings.is_empty() {
+        return Ok(Vec::new());
+    }
+    const DEFAULT_FRAGMENTS_PER_RECORDING_ESTIMATE: usize = 128;
+    const MAX_INITIAL_FRAGMENT_CAPACITY: usize = 65_536;
+    let capacity = maximum.map_or_else(
+        || {
+            recordings
+                .len()
+                .saturating_mul(DEFAULT_FRAGMENTS_PER_RECORDING_ESTIMATE)
+                .clamp(256, MAX_INITIAL_FRAGMENT_CAPACITY)
+        },
+        |limit| limit as usize + 1,
+    );
+    let mut fragments = Vec::with_capacity(capacity);
+    let mut prev_order: Option<(i64, u64)> = None;
+    let mut sorted = true;
+    for recording in &recordings {
+        let mut rows = query_cached(
+            connection,
+            MEDIA_FRAGMENTS_RANGE_FRAGMENTS_SQL,
+            (recording.id.as_str(), start_ms, end_ms),
+        )
+        .await?;
+        while let Some(row) = rows.next().await? {
+            let sequence = to_u64(row.get(0)?, "fragment sequence")?;
+            let frag_start_ms = row.get::<i64>(1)?;
+            let order = (frag_start_ms, sequence);
+            if prev_order.is_some_and(|prev| order < prev) {
+                sorted = false;
+            }
+            prev_order = Some(order);
+            fragments.push(CatalogMediaFragment {
+                recording_id: recording.id.clone(),
+                recording_started_at_ms: recording.started_at_ms,
+                path: recording.path.clone(),
+                init_offset: recording.init_offset,
+                init_len: recording.init_len,
+                sequence,
+                start_ms: frag_start_ms,
+                duration_ms: to_u64(row.get(2)?, "fragment duration")?,
+                byte_offset: to_u64(row.get(3)?, "fragment byte offset")?,
+                byte_len: to_u64(row.get(4)?, "fragment byte length")?,
+                archive: None,
+            });
+            if maximum.is_some_and(|limit| fragments.len() > limit as usize) {
+                return Err(FragmentWindowLimit.into());
+            }
         }
     }
-    drop(rows);
+    if !sorted {
+        fragments.sort_unstable_by_key(|fragment| (fragment.start_ms, fragment.sequence));
+    }
     populate_fragment_archives(connection, &mut fragments).await?;
     Ok(fragments)
 }
@@ -5941,22 +6060,22 @@ async fn load_timelapse_recordings(
     start_ms: i64,
     search_end_ms: i64,
 ) -> anyhow::Result<Vec<TimelapseRecordingRow>> {
-    let mut rows = connection
-        .query(
-            "SELECT r.id, r.started_at_ms, r.ended_at_ms, r.path, r.init_offset, r.init_len,
-                    r.finalized
-             FROM recording_files AS r
-             WHERE r.stream_id = ?1
-               AND r.started_at_ms <= ?3
-               AND COALESCE(r.ended_at_ms, ?3) >= ?2
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY r.started_at_ms, r.id",
-            (stream_id, start_ms, search_end_ms),
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT r.id, r.started_at_ms, r.ended_at_ms, r.path, r.init_offset, r.init_len,
+                r.finalized
+         FROM recording_files AS r
+         WHERE r.stream_id = ?1
+           AND r.started_at_ms <= ?3
+           AND COALESCE(r.ended_at_ms, ?3) >= ?2
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY r.started_at_ms, r.id",
+        (stream_id, start_ms, search_end_ms),
+    )
+    .await?;
     let mut recordings = Vec::new();
     while let Some(row) = rows.next().await? {
         recordings.push(TimelapseRecordingRow {
@@ -5978,16 +6097,16 @@ async fn load_timelapse_retained_ranges(
     start_ms: i64,
     end_ms: i64,
 ) -> anyhow::Result<Vec<(i64, i64)>> {
-    let mut rows = connection
-        .query(
-            "SELECT start_ms, end_ms
-             FROM recording_deletions
-             WHERE stream_id = ?1 AND start_ms < ?3 AND end_ms > ?2
-             ORDER BY start_ms
-             LIMIT 4096",
-            (stream_id, start_ms, end_ms),
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT start_ms, end_ms
+         FROM recording_deletions
+         WHERE stream_id = ?1 AND start_ms < ?3 AND end_ms > ?2
+         ORDER BY start_ms
+         LIMIT 4096",
+        (stream_id, start_ms, end_ms),
+    )
+    .await?;
     let mut ranges = Vec::new();
     while let Some(row) = rows.next().await? {
         let start: i64 = row.get(0)?;
@@ -6072,11 +6191,10 @@ struct SeekFragmentRow {
 
 async fn seek_fragment_row(
     connection: &turso::Connection,
-    sql: &str,
+    sql: &'static str,
     params: impl turso::IntoParams,
 ) -> anyhow::Result<Option<SeekFragmentRow>> {
-    let mut rows = connection.query(sql, params).await?;
-    let Some(row) = rows.next().await? else {
+    let Some(row) = query_optional_row_cached(connection, sql, params).await? else {
         return Ok(None);
     };
     Ok(Some(SeekFragmentRow {
@@ -6257,17 +6375,16 @@ async fn timelapse_lookup_candidates(
     targets_ms: &[i64],
     tolerance_ms: i64,
 ) -> anyhow::Result<CatalogTimelapseLookup> {
-    let mut rev_rows = connection
-        .query(
-            "SELECT revision FROM recording_catalog_state WHERE id = 1",
-            (),
-        )
-        .await?;
-    let catalog_revision = match rev_rows.next().await? {
+    let catalog_revision = match query_optional_row_cached(
+        connection,
+        "SELECT revision FROM recording_catalog_state WHERE id = 1",
+        (),
+    )
+    .await?
+    {
         Some(row) => to_u64(row.get(0)?, "catalog revision")?,
         None => 0,
     };
-    drop(rev_rows);
     let search_end_ms = end_ms.saturating_add(tolerance_ms);
     let recordings =
         load_timelapse_recordings(connection, stream_id, start_ms, search_end_ms).await?;
@@ -6362,9 +6479,7 @@ async fn availability_ranges_in_range(
          GROUP BY bucket_start
          ORDER BY bucket_start"
     };
-    let mut rows = connection
-        .query(sql, (stream_id, start_ms, end_ms, bucket_ms))
-        .await?;
+    let mut rows = query_cached(connection, sql, (stream_id, start_ms, end_ms, bucket_ms)).await?;
     let mut ranges = Vec::new();
     while let Some(row) = rows.next().await? {
         ranges.push((row.get(0)?, row.get(1)?));
@@ -6481,20 +6596,20 @@ async fn load_all_coverage_ranges(
     streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
     oversized: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
-        .query(
-            "SELECT r.stream_id, c.start_ms, c.end_ms
-             FROM recording_coverage_ranges AS c
-             JOIN recording_files AS r ON r.id = c.recording_id
-             WHERE r.finalized = 1
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY r.stream_id, c.start_ms, c.end_ms",
-            (),
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT r.stream_id, c.start_ms, c.end_ms
+         FROM recording_coverage_ranges AS c
+         JOIN recording_files AS r ON r.id = c.recording_id
+         WHERE r.finalized = 1
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY r.stream_id, c.start_ms, c.end_ms",
+        (),
+    )
+    .await?;
     while let Some(row) = rows.next().await? {
         let stream_id: String = row.get(0)?;
         if !read_cache::record_warm_range(streams, oversized, stream_id, row.get(1)?, row.get(2)?) {
@@ -6509,29 +6624,29 @@ async fn load_all_pending_fragments(
     streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
     oversized: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<bool> {
-    let mut pending_rows = connection
-        .query(
-            "SELECT r.id, r.stream_id
-             FROM recording_files AS r
-             WHERE r.finalized = 0
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             UNION ALL
-             SELECT r.id, r.stream_id
-             FROM recording_files AS r
-             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
-             WHERE r.finalized = 1
-               AND (cf.recording_id IS NULL OR cf.fragment_count = 0)
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY 2, 1",
-            (),
-        )
-        .await?;
+    let mut pending_rows = query_cached(
+        connection,
+        "SELECT r.id, r.stream_id
+         FROM recording_files AS r
+         WHERE r.finalized = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         UNION ALL
+         SELECT r.id, r.stream_id
+         FROM recording_files AS r
+         LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+         WHERE r.finalized = 1
+           AND (cf.recording_id IS NULL OR cf.fragment_count = 0)
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY 2, 1",
+        (),
+    )
+    .await?;
     let mut pending_files = Vec::new();
     while let Some(row) = pending_rows.next().await? {
         pending_files.push((row.get::<String>(0)?, row.get::<String>(1)?));
@@ -6568,17 +6683,17 @@ async fn load_all_file_spans(
     streams: &mut std::collections::HashMap<String, read_cache::CachedStreamTimeline>,
     oversized: &mut std::collections::HashSet<String>,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
-        .query(
-            "SELECT r.stream_id, r.id, r.finalized, r.started_at_ms, r.ended_at_ms
-             FROM recording_files AS r
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM recording_maintenance_claims
-                 WHERE recording_id = r.id AND active = 1
-             )",
-            (),
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT r.stream_id, r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+         FROM recording_files AS r
+         WHERE NOT EXISTS (
+             SELECT 1 FROM recording_maintenance_claims
+             WHERE recording_id = r.id AND active = 1
+         )",
+        (),
+    )
+    .await?;
     while let Some(row) = rows.next().await? {
         let stream_id: String = row.get(0)?;
         if oversized.contains(&stream_id) {
@@ -6643,21 +6758,21 @@ async fn load_stream_coverage_ranges(
     stream_id: &str,
     ranges: &mut Vec<(i64, i64)>,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
-        .query(
-            "SELECT c.start_ms, c.end_ms
-             FROM recording_coverage_ranges AS c
-             JOIN recording_files AS r ON r.id = c.recording_id
-             WHERE r.stream_id = ?1
-               AND r.finalized = 1
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY c.start_ms, c.end_ms",
-            [stream_id],
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT c.start_ms, c.end_ms
+         FROM recording_coverage_ranges AS c
+         JOIN recording_files AS r ON r.id = c.recording_id
+         WHERE r.stream_id = ?1
+           AND r.finalized = 1
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY c.start_ms, c.end_ms",
+        [stream_id],
+    )
+    .await?;
     while let Some(row) = rows.next().await? {
         read_cache::insert_coalesced_range(ranges, row.get(0)?, row.get(1)?);
         if ranges.len() > read_cache::READ_CACHE_MAX_RANGES_PER_STREAM {
@@ -6727,18 +6842,18 @@ async fn load_stream_file_spans(
     stream_id: &str,
     entry: &mut read_cache::CachedStreamTimeline,
 ) -> anyhow::Result<bool> {
-    let mut rows = connection
-        .query(
-            "SELECT r.id, r.finalized, r.started_at_ms, r.ended_at_ms
-             FROM recording_files AS r
-             WHERE r.stream_id = ?1
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )",
-            [stream_id],
-        )
-        .await?;
+    let mut rows = query_cached(
+        connection,
+        "SELECT r.id, r.finalized, r.started_at_ms, r.ended_at_ms
+         FROM recording_files AS r
+         WHERE r.stream_id = ?1
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )",
+        [stream_id],
+    )
+    .await?;
     while let Some(row) = rows.next().await? {
         read_cache::record_file_span(
             entry,
@@ -6761,23 +6876,23 @@ async fn query_ranged_timeline_fallback(
     end_ms: i64,
 ) -> anyhow::Result<Vec<(i64, i64)>> {
     let mut ranges = Vec::new();
-    let mut coverage_rows = connection
-        .query(
-            "SELECT c.start_ms, c.end_ms
-             FROM recording_coverage_ranges AS c
-             JOIN recording_files AS r ON r.id = c.recording_id
-             WHERE r.stream_id = ?1
-               AND r.finalized = 1
-               AND c.start_ms < ?3
-               AND c.end_ms > ?2
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY c.start_ms, c.end_ms",
-            (stream_id, start_ms, end_ms),
-        )
-        .await?;
+    let mut coverage_rows = query_cached(
+        connection,
+        "SELECT c.start_ms, c.end_ms
+         FROM recording_coverage_ranges AS c
+         JOIN recording_files AS r ON r.id = c.recording_id
+         WHERE r.stream_id = ?1
+           AND r.finalized = 1
+           AND c.start_ms < ?3
+           AND c.end_ms > ?2
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY c.start_ms, c.end_ms",
+        (stream_id, start_ms, end_ms),
+    )
+    .await?;
     while let Some(row) = coverage_rows.next().await? {
         let clamped_start = row.get::<i64>(0)?.max(start_ms);
         let clamped_end = row.get::<i64>(1)?.min(end_ms);
@@ -6785,26 +6900,26 @@ async fn query_ranged_timeline_fallback(
     }
     drop(coverage_rows);
 
-    let mut pending_rows = connection
-        .query(
-            "SELECT f.start_ms, f.start_ms + f.duration_ms
-             FROM recording_fragments AS f
-             JOIN recording_files AS r ON r.id = f.recording_id
-             LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
-             WHERE r.stream_id = ?1
-               AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
-               AND r.started_at_ms < ?3
-               AND COALESCE(r.ended_at_ms, ?3) > ?2
-               AND f.start_ms < ?3
-               AND f.start_ms + f.duration_ms > ?2
-               AND NOT EXISTS (
-                   SELECT 1 FROM recording_maintenance_claims
-                   WHERE recording_id = r.id AND active = 1
-               )
-             ORDER BY f.start_ms, f.sequence",
-            (stream_id, start_ms, end_ms),
-        )
-        .await?;
+    let mut pending_rows = query_cached(
+        connection,
+        "SELECT f.start_ms, f.start_ms + f.duration_ms
+         FROM recording_fragments AS f
+         JOIN recording_files AS r ON r.id = f.recording_id
+         LEFT JOIN recording_coverage_files AS cf ON cf.recording_id = r.id
+         WHERE r.stream_id = ?1
+           AND (r.finalized = 0 OR cf.recording_id IS NULL OR cf.fragment_count = 0)
+           AND r.started_at_ms < ?3
+           AND COALESCE(r.ended_at_ms, ?3) > ?2
+           AND f.start_ms < ?3
+           AND f.start_ms + f.duration_ms > ?2
+           AND NOT EXISTS (
+               SELECT 1 FROM recording_maintenance_claims
+               WHERE recording_id = r.id AND active = 1
+           )
+         ORDER BY f.start_ms, f.sequence",
+        (stream_id, start_ms, end_ms),
+    )
+    .await?;
     while let Some(row) = pending_rows.next().await? {
         let clamped_start = row.get::<i64>(0)?.max(start_ms);
         let clamped_end = row.get::<i64>(1)?.min(end_ms);
@@ -6834,7 +6949,46 @@ pub(super) async fn catalog_coverage(
 struct OwnershipGroup {
     physical_bytes: u64,
     owners: u64,
-    remainder_owner: String,
+    remainder_owner_idx: usize,
+}
+
+struct FinalizedRecord {
+    id: String,
+    stream_idx: usize,
+    group_idx: usize,
+}
+
+const fn empty_stream_coverage(
+    stream_id: String,
+    source_id: Option<String>,
+    logical_stream_id: Option<String>,
+    bucket_ms: u64,
+) -> CatalogStreamCoverage {
+    CatalogStreamCoverage {
+        stream_id,
+        source_id,
+        logical_stream_id,
+        finalized_files: 0,
+        active_files: 0,
+        recording_bytes: 0,
+        playable_fragments: 0,
+        fragment_bytes: 0,
+        oldest_recording_at_ms: None,
+        newest_recording_at_ms: None,
+        retained_coverage_ms: 0,
+        selected_coverage_ms: 0,
+        selected_fragment_bytes: 0,
+        selected_first_start_ms: None,
+        selected_last_end_ms: None,
+        largest_gap_ms: 0,
+        last_finalized_at_ms: None,
+        last_catalog_commit_at_ms: None,
+        ranges: Vec::new(),
+        range_count: 0,
+        bucket_ms,
+        buckets: Vec::new(),
+        deletions: Vec::new(),
+    }
 }
 
 fn update_max_opt_text(slot: &mut Option<String>, candidate: Option<String>) {
@@ -6849,22 +7003,25 @@ async fn load_stream_coverage_and_bytes(
     connection: &turso::Connection,
     bucket_ms: u64,
 ) -> anyhow::Result<(
-    BTreeMap<String, CatalogStreamCoverage>,
+    Vec<CatalogStreamCoverage>,
+    std::collections::HashMap<String, usize>,
     std::collections::HashMap<String, u64>,
 )> {
     // Compute hard-link byte attribution in Rust in O(N) time instead of joining unindexed CTEs.
-    let mut streams = BTreeMap::<String, CatalogStreamCoverage>::new();
-    let mut ownership = std::collections::HashMap::<String, OwnershipGroup>::new();
-    let mut finalized_records = Vec::<(String, String, String)>::new();
-    let mut file_rows = connection
-        .query(
-            "SELECT id, stream_id, source_id, logical_stream_id, finalized,
+    let mut streams = Vec::<CatalogStreamCoverage>::new();
+    let mut stream_index = std::collections::HashMap::<String, usize>::new();
+    let mut ownership_groups = Vec::<OwnershipGroup>::new();
+    let mut ownership_index = std::collections::HashMap::<String, usize>::new();
+    let mut finalized_records = Vec::<FinalizedRecord>::new();
+    let mut file_rows = query_cached(
+        connection,
+        "SELECT id, stream_id, source_id, logical_stream_id, finalized,
                     file_bytes, COALESCE(file_identity, 'path:' || path),
                     COALESCE(finalized_at_ms, ended_at_ms, started_at_ms)
              FROM recording_files",
-            (),
-        )
-        .await?;
+        (),
+    )
+    .await?;
     while let Some(row) = file_rows.next().await? {
         let id = row.get::<String>(0)?;
         let stream_id = row.get::<String>(1)?;
@@ -6875,33 +7032,13 @@ async fn load_stream_coverage_and_bytes(
         let attribution_key = row.get::<String>(6)?;
         let finalized_at_candidate = row.get::<i64>(7)?;
 
-        let stream = streams
-            .entry(stream_id.clone())
-            .or_insert_with(|| CatalogStreamCoverage {
-                stream_id: stream_id.clone(),
-                source_id: None,
-                logical_stream_id: None,
-                finalized_files: 0,
-                active_files: 0,
-                recording_bytes: 0,
-                playable_fragments: 0,
-                fragment_bytes: 0,
-                oldest_recording_at_ms: None,
-                newest_recording_at_ms: None,
-                retained_coverage_ms: 0,
-                selected_coverage_ms: 0,
-                selected_fragment_bytes: 0,
-                selected_first_start_ms: None,
-                selected_last_end_ms: None,
-                largest_gap_ms: 0,
-                last_finalized_at_ms: None,
-                last_catalog_commit_at_ms: None,
-                ranges: Vec::new(),
-                range_count: 0,
-                bucket_ms,
-                buckets: Vec::new(),
-                deletions: Vec::new(),
-            });
+        let stream_idx = stream_index.get(&stream_id).copied().unwrap_or_else(|| {
+            let idx = streams.len();
+            stream_index.insert(stream_id.clone(), idx);
+            streams.push(empty_stream_coverage(stream_id, None, None, bucket_ms));
+            idx
+        });
+        let stream = &mut streams[stream_idx];
         update_max_opt_text(&mut stream.source_id, source_id);
         update_max_opt_text(&mut stream.logical_stream_id, logical_stream_id);
         if finalized == 1 {
@@ -6912,55 +7049,62 @@ async fn load_stream_coverage_and_bytes(
             {
                 stream.last_finalized_at_ms = Some(finalized_at_candidate);
             }
-            ownership
-                .entry(attribution_key.clone())
-                .and_modify(|group| {
+            let record_idx = finalized_records.len();
+            let group_idx = match ownership_index.get(&attribution_key).copied() {
+                Some(idx) => {
+                    let group = &mut ownership_groups[idx];
                     group.physical_bytes = group.physical_bytes.max(file_bytes);
                     group.owners = group.owners.saturating_add(1);
-                    if id < group.remainder_owner {
-                        group.remainder_owner.clone_from(&id);
+                    if id < finalized_records[group.remainder_owner_idx].id {
+                        group.remainder_owner_idx = record_idx;
                     }
-                })
-                .or_insert_with(|| OwnershipGroup {
-                    physical_bytes: file_bytes,
-                    owners: 1,
-                    remainder_owner: id.clone(),
-                });
-            finalized_records.push((id, stream_id, attribution_key));
+                    idx
+                }
+                None => {
+                    let idx = ownership_groups.len();
+                    ownership_index.insert(attribution_key, idx);
+                    ownership_groups.push(OwnershipGroup {
+                        physical_bytes: file_bytes,
+                        owners: 1,
+                        remainder_owner_idx: record_idx,
+                    });
+                    idx
+                }
+            };
+            finalized_records.push(FinalizedRecord {
+                id,
+                stream_idx,
+                group_idx,
+            });
         } else if finalized == 0 {
             stream.active_files = stream.active_files.saturating_add(1);
         }
     }
     drop(file_rows);
+    drop(ownership_index);
 
     let mut attributed_by_recording =
         std::collections::HashMap::with_capacity(finalized_records.len());
-    for (id, stream_id, attribution_key) in finalized_records {
-        let group = &ownership[&attribution_key];
+    for (record_idx, record) in finalized_records.into_iter().enumerate() {
+        let group = &ownership_groups[record.group_idx];
         let attributed = group.physical_bytes / group.owners
-            + if id == group.remainder_owner {
+            + if record_idx == group.remainder_owner_idx {
                 group.physical_bytes % group.owners
             } else {
                 0
             };
-        if let Some(stream) = streams.get_mut(&stream_id) {
-            stream.recording_bytes = stream.recording_bytes.saturating_add(attributed);
-        }
-        attributed_by_recording.insert(id, attributed);
+        streams[record.stream_idx].recording_bytes = streams[record.stream_idx]
+            .recording_bytes
+            .saturating_add(attributed);
+        attributed_by_recording.insert(record.id, attributed);
     }
-    Ok((streams, attributed_by_recording))
+    Ok((streams, stream_index, attributed_by_recording))
 }
 
 struct CoverageFileMeta {
     stream_idx: usize,
     attributed_bytes: Option<u64>,
     coverage_ms: u64,
-}
-
-struct SelectedRecordingByIndex {
-    stream_idx: usize,
-    coverage_ms: u64,
-    file_bytes: u64,
     selected_ms: u64,
 }
 
@@ -6972,13 +7116,13 @@ async fn load_coverage_file_metadata(
 ) -> anyhow::Result<std::collections::HashMap<String, CoverageFileMeta>> {
     let mut coverage_files =
         std::collections::HashMap::with_capacity(attributed_by_recording.len());
-    let mut rows = connection
-        .query(
-            "SELECT recording_id, stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms
+    let mut rows = query_cached(
+        connection,
+        "SELECT recording_id, stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms
              FROM recording_coverage_files",
-            (),
-        )
-        .await?;
+        (),
+    )
+    .await?;
     while let Some(row) = rows.next().await? {
         let recording_id = row.get::<String>(0)?;
         let stream_id = row.get::<String>(1)?;
@@ -7005,6 +7149,7 @@ async fn load_coverage_file_metadata(
                 stream_idx,
                 attributed_bytes,
                 coverage_ms,
+                selected_ms: 0,
             },
         );
     }
@@ -7015,55 +7160,46 @@ async fn collect_coverage_ranges(
     connection: &turso::Connection,
     window: &std::ops::Range<i64>,
     streams: &mut [CatalogStreamCoverage],
-    coverage_files: std::collections::HashMap<String, CoverageFileMeta>,
+    mut coverage_files: std::collections::HashMap<String, CoverageFileMeta>,
 ) -> anyhow::Result<(Vec<Vec<(i64, i64)>>, Vec<Vec<(i64, i64)>>)> {
     // ponytail: Scan recording_coverage_ranges once without SQL JOIN or temp sort, then sort per
     // stream in memory. This avoids 16 MiB Turso page-cache thrashing at 250k+ files.
     let mut retained_by_stream = vec![Vec::new(); streams.len()];
     let mut selected_by_stream = vec![Vec::new(); streams.len()];
-    let mut selected_recordings =
-        std::collections::HashMap::<String, SelectedRecordingByIndex>::new();
-    let mut range_rows = connection
-        .query(
-            "SELECT recording_id, start_ms, end_ms FROM recording_coverage_ranges",
-            (),
-        )
-        .await?;
+    let mut range_rows = query_cached(
+        connection,
+        "SELECT recording_id, start_ms, end_ms FROM recording_coverage_ranges",
+        (),
+    )
+    .await?;
     while let Some(row) = range_rows.next().await? {
         let recording_id = row.get::<String>(0)?;
-        let Some(meta) = coverage_files.get(&recording_id) else {
+        let Some(meta) = coverage_files.get_mut(&recording_id) else {
             continue;
         };
         let start_ms = row.get::<i64>(1)?;
         let end_ms = row.get::<i64>(2)?;
         retained_by_stream[meta.stream_idx].push((start_ms, end_ms));
-        if start_ms < window.end
-            && end_ms > window.start
-            && let Some(file_bytes) = meta.attributed_bytes
-        {
+        if start_ms < window.end && end_ms > window.start && meta.attributed_bytes.is_some() {
             let clamped_start = start_ms.max(window.start);
             let clamped_end = end_ms.min(window.end);
             let selected_ms = u64::try_from(clamped_end.saturating_sub(clamped_start)).unwrap_or(0);
-            let selected =
-                selected_recordings
-                    .entry(recording_id)
-                    .or_insert(SelectedRecordingByIndex {
-                        stream_idx: meta.stream_idx,
-                        coverage_ms: meta.coverage_ms,
-                        file_bytes,
-                        selected_ms: 0,
-                    });
-            selected.selected_ms = selected.selected_ms.saturating_add(selected_ms);
+            meta.selected_ms = meta.selected_ms.saturating_add(selected_ms);
             selected_by_stream[meta.stream_idx].push((clamped_start, clamped_end));
         }
     }
     drop(range_rows);
-    drop(coverage_files);
-    for selected in selected_recordings.into_values() {
-        let stream = &mut streams[selected.stream_idx];
-        let selected_bytes = u128::from(selected.file_bytes)
-            .saturating_mul(u128::from(selected.selected_ms))
-            .checked_div(u128::from(selected.coverage_ms))
+    for meta in coverage_files.into_values() {
+        if meta.selected_ms == 0 {
+            continue;
+        }
+        let Some(file_bytes) = meta.attributed_bytes else {
+            continue;
+        };
+        let stream = &mut streams[meta.stream_idx];
+        let selected_bytes = u128::from(file_bytes)
+            .saturating_mul(u128::from(meta.selected_ms))
+            .checked_div(u128::from(meta.coverage_ms))
             .unwrap_or(0)
             .try_into()
             .unwrap_or(u64::MAX);
@@ -7085,7 +7221,7 @@ fn finalize_stream_range_summaries(
         let retained = &mut retained_by_stream[stream_idx];
         if !retained.is_empty() {
             retained.sort_unstable();
-            let mut accumulator = CoverageAccumulator::default();
+            let mut accumulator = CoverageAccumulator::with_limit(0);
             for &(start_ms, end_ms) in retained.iter() {
                 accumulator.push((start_ms, end_ms));
             }
@@ -7098,10 +7234,10 @@ fn finalize_stream_range_summaries(
         if !selected.is_empty() {
             selected.sort_unstable();
             let mut accumulator = CoverageAccumulator::default();
-            let mut buckets = BTreeMap::<i64, CoverageAccumulator>::new();
+            let mut bucket_sweep = BucketCoverageSweep::new(window, bucket_ms);
             for &(start_ms, end_ms) in selected.iter() {
                 accumulator.push((start_ms, end_ms));
-                add_stream_bucket_coverage(&mut buckets, start_ms, end_ms, bucket_ms);
+                bucket_sweep.push_sorted(start_ms, end_ms);
             }
             let summary = accumulator.finish();
             stream.selected_coverage_ms = summary.duration_ms;
@@ -7110,14 +7246,7 @@ fn finalize_stream_range_summaries(
             stream.largest_gap_ms = summary.largest_gap_ms;
             stream.ranges = summary.ranges;
             stream.range_count = summary.range_count;
-            stream.buckets = buckets
-                .into_iter()
-                .map(|(bucket_start_ms, bucket)| CatalogCoverageBucket {
-                    start_ms: bucket_start_ms.max(window.start),
-                    end_ms: bucket_start_ms.saturating_add(bucket_ms).min(window.end),
-                    coverage_ms: bucket.finish().duration_ms,
-                })
-                .collect();
+            stream.buckets = bucket_sweep.finish();
         }
     }
 }
@@ -7125,47 +7254,34 @@ fn finalize_stream_range_summaries(
 async fn load_coverage_deletions(
     connection: &turso::Connection,
     window: &std::ops::Range<i64>,
-    streams: &mut BTreeMap<String, CatalogStreamCoverage>,
+    streams: &mut Vec<CatalogStreamCoverage>,
+    stream_index: &mut std::collections::HashMap<String, usize>,
 ) -> anyhow::Result<()> {
-    let mut deletion_rows = connection
-        .query(
-            "SELECT stream_id, source_id, logical_stream_id,
+    let bucket_ms = coverage_bucket_ms(window);
+    let mut deletion_rows = query_cached(
+        connection,
+        "SELECT stream_id, source_id, logical_stream_id,
                     start_ms, end_ms, deleted_at_ms, reason
              FROM recording_deletions
              WHERE start_ms < ?2 AND end_ms > ?1
              ORDER BY stream_id, deleted_at_ms, id",
-            (window.start, window.end),
-        )
-        .await?;
+        (window.start, window.end),
+    )
+    .await?;
     while let Some(row) = deletion_rows.next().await? {
         let stream_id = row.get::<String>(0)?;
-        let stream = streams
-            .entry(stream_id.clone())
-            .or_insert_with(|| CatalogStreamCoverage {
+        let stream_idx = stream_index.get(&stream_id).copied().unwrap_or_else(|| {
+            let idx = streams.len();
+            stream_index.insert(stream_id.clone(), idx);
+            streams.push(empty_stream_coverage(
                 stream_id,
-                source_id: row.get(1).ok().flatten(),
-                logical_stream_id: row.get(2).ok().flatten(),
-                finalized_files: 0,
-                active_files: 0,
-                recording_bytes: 0,
-                playable_fragments: 0,
-                fragment_bytes: 0,
-                oldest_recording_at_ms: None,
-                newest_recording_at_ms: None,
-                retained_coverage_ms: 0,
-                selected_coverage_ms: 0,
-                selected_fragment_bytes: 0,
-                selected_first_start_ms: None,
-                selected_last_end_ms: None,
-                largest_gap_ms: 0,
-                last_finalized_at_ms: None,
-                last_catalog_commit_at_ms: None,
-                ranges: Vec::new(),
-                range_count: 0,
-                bucket_ms: coverage_bucket_ms(window),
-                buckets: Vec::new(),
-                deletions: Vec::new(),
-            });
+                row.get(1).ok().flatten(),
+                row.get(2).ok().flatten(),
+                bucket_ms,
+            ));
+            idx
+        });
+        let stream = &mut streams[stream_idx];
         let reason = row.get::<String>(6)?;
         let reason = CatalogDeletionReason::parse(&reason)
             .ok_or_else(|| anyhow::anyhow!("unknown recording deletion reason '{reason}'"))?;
@@ -7186,28 +7302,18 @@ async fn catalog_coverage_in_transaction(
     connection: &turso::Connection,
     window: std::ops::Range<i64>,
 ) -> anyhow::Result<CatalogCoverageSnapshot> {
-    let mut state_rows = connection
-        .query(
-            "SELECT revision, updated_at_ms FROM recording_catalog_state WHERE id = 1",
-            (),
-        )
-        .await?;
-    let state = state_rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("recording catalog state is unavailable"))?;
+    let state = query_optional_row_cached(
+        connection,
+        "SELECT revision, updated_at_ms FROM recording_catalog_state WHERE id = 1",
+        (),
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("recording catalog state is unavailable"))?;
     let revision = to_u64(state.get(0)?, "recording catalog revision")?;
     let updated_at_ms = state.get(1)?;
-    drop(state_rows);
 
-    let (streams_map, attributed_by_recording) =
+    let (mut stream_list, mut stream_index, attributed_by_recording) =
         load_stream_coverage_and_bytes(connection, coverage_bucket_ms(&window)).await?;
-    let mut stream_list: Vec<CatalogStreamCoverage> = streams_map.into_values().collect();
-    let stream_index: std::collections::HashMap<String, usize> = stream_list
-        .iter()
-        .enumerate()
-        .map(|(idx, stream)| (stream.stream_id.clone(), idx))
-        .collect();
     let coverage_files = load_coverage_file_metadata(
         connection,
         &mut stream_list,
@@ -7223,16 +7329,13 @@ async fn catalog_coverage_in_transaction(
         retained_by_stream,
         selected_by_stream,
     );
-    let mut streams: BTreeMap<String, CatalogStreamCoverage> = stream_list
-        .into_iter()
-        .map(|stream| (stream.stream_id.clone(), stream))
-        .collect();
-    load_coverage_deletions(connection, &window, &mut streams).await?;
+    load_coverage_deletions(connection, &window, &mut stream_list, &mut stream_index).await?;
+    stream_list.sort_unstable_by(|left, right| left.stream_id.cmp(&right.stream_id));
 
     Ok(CatalogCoverageSnapshot {
         revision,
         updated_at_ms,
-        streams: streams.into_values().collect(),
+        streams: stream_list,
     })
 }
 
@@ -7255,21 +7358,88 @@ fn coverage_bucket_ms(window: &std::ops::Range<i64>) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-fn add_stream_bucket_coverage(
-    buckets: &mut BTreeMap<i64, CoverageAccumulator>,
-    start_ms: i64,
-    end_ms: i64,
+struct BucketCoverageSweep {
+    window_start: i64,
+    window_end: i64,
     bucket_ms: i64,
-) {
-    let mut cursor_ms = start_ms;
-    while cursor_ms < end_ms {
-        let bucket_start_ms = cursor_ms.div_euclid(bucket_ms).saturating_mul(bucket_ms);
-        let chunk_end_ms = end_ms.min(bucket_start_ms.saturating_add(bucket_ms));
-        buckets
-            .entry(bucket_start_ms)
-            .or_default()
-            .push((cursor_ms, chunk_end_ms));
-        cursor_ms = chunk_end_ms;
+    high_water_ms: Option<i64>,
+    current_bucket_start_ms: Option<i64>,
+    current_bucket: CoverageAccumulator,
+    buckets: Vec<CatalogCoverageBucket>,
+}
+
+impl BucketCoverageSweep {
+    fn new(window: &std::ops::Range<i64>, bucket_ms: i64) -> Self {
+        assert!(
+            bucket_ms > 0,
+            "coverage bucket duration must be positive, got {bucket_ms}"
+        );
+        let estimated = u64::try_from(window.end.saturating_sub(window.start))
+            .ok()
+            .and_then(|span| u64::try_from(bucket_ms).ok().map(|b| span / b + 2))
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(0)
+            .min(512);
+        Self {
+            window_start: window.start,
+            window_end: window.end,
+            bucket_ms,
+            high_water_ms: None,
+            current_bucket_start_ms: None,
+            current_bucket: CoverageAccumulator::with_limit(0),
+            buckets: Vec::with_capacity(estimated),
+        }
+    }
+
+    fn push_sorted(&mut self, start_ms: i64, end_ms: i64) {
+        if start_ms >= end_ms {
+            return;
+        }
+        let effective_start_ms = match self.high_water_ms {
+            Some(high_water) if end_ms <= high_water => return,
+            Some(high_water) => start_ms.max(high_water),
+            None => start_ms,
+        };
+        self.high_water_ms = Some(end_ms);
+        let mut cursor_ms = effective_start_ms;
+        while cursor_ms < end_ms {
+            let bucket_start_ms = cursor_ms
+                .div_euclid(self.bucket_ms)
+                .saturating_mul(self.bucket_ms);
+            let chunk_end_ms = end_ms.min(bucket_start_ms.saturating_add(self.bucket_ms));
+            if self.current_bucket_start_ms != Some(bucket_start_ms) {
+                if let Some(current_start) = self.current_bucket_start_ms {
+                    assert!(
+                        bucket_start_ms > current_start,
+                        "coverage bucket sweep received out-of-order bucket {bucket_start_ms} <= {current_start}"
+                    );
+                }
+                self.flush_current_bucket();
+                self.current_bucket_start_ms = Some(bucket_start_ms);
+            }
+            self.current_bucket.push((cursor_ms, chunk_end_ms));
+            cursor_ms = chunk_end_ms;
+        }
+    }
+
+    fn flush_current_bucket(&mut self) {
+        let Some(bucket_start_ms) = self.current_bucket_start_ms.take() else {
+            return;
+        };
+        let bucket =
+            std::mem::replace(&mut self.current_bucket, CoverageAccumulator::with_limit(0));
+        self.buckets.push(CatalogCoverageBucket {
+            start_ms: bucket_start_ms.max(self.window_start),
+            end_ms: bucket_start_ms
+                .saturating_add(self.bucket_ms)
+                .min(self.window_end),
+            coverage_ms: bucket.finish().duration_ms,
+        });
+    }
+
+    fn finish(mut self) -> Vec<CatalogCoverageBucket> {
+        self.flush_current_bucket();
+        self.buckets
     }
 }
 
@@ -7346,9 +7516,11 @@ impl CoverageAccumulator {
                 .max(u64::try_from(range.0.saturating_sub(last_end_ms)).unwrap_or(u64::MAX));
         }
         self.last_end_ms = Some(range.1);
-        self.recent.push_back(range);
-        if self.recent.len() > self.range_limit {
-            self.recent.pop_front();
+        if self.range_limit > 0 {
+            self.recent.push_back(range);
+            if self.recent.len() > self.range_limit {
+                self.recent.pop_front();
+            }
         }
     }
 
@@ -7421,6 +7593,92 @@ mod coverage_tests {
         assert_eq!(coverage_bucket_ms(&(0..DAY_MS)), 15 * 60_000);
         assert_eq!(coverage_bucket_ms(&(0..7 * DAY_MS)), 60 * 60_000);
         assert_eq!(coverage_bucket_ms(&(0..30 * DAY_MS)), 6 * 60 * 60_000);
+    }
+
+    fn reference_coverage_buckets(
+        ranges: &[(i64, i64)],
+        window: &std::ops::Range<i64>,
+        bucket_ms: i64,
+    ) -> Vec<CatalogCoverageBucket> {
+        let mut buckets = BTreeMap::<i64, CoverageAccumulator>::new();
+        for &(start_ms, end_ms) in ranges {
+            let mut cursor_ms = start_ms;
+            while cursor_ms < end_ms {
+                let bucket_start_ms = cursor_ms.div_euclid(bucket_ms).saturating_mul(bucket_ms);
+                let chunk_end_ms = end_ms.min(bucket_start_ms.saturating_add(bucket_ms));
+                buckets
+                    .entry(bucket_start_ms)
+                    .or_insert_with(|| CoverageAccumulator::with_limit(0))
+                    .push((cursor_ms, chunk_end_ms));
+                cursor_ms = chunk_end_ms;
+            }
+        }
+        buckets
+            .into_iter()
+            .map(|(bucket_start_ms, bucket)| CatalogCoverageBucket {
+                start_ms: bucket_start_ms.max(window.start),
+                end_ms: bucket_start_ms.saturating_add(bucket_ms).min(window.end),
+                coverage_ms: bucket.finish().duration_ms,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn linear_bucket_sweep_matches_btree_reference_on_edge_cases() {
+        type BucketSweepCase<'a> = (&'a str, std::ops::Range<i64>, i64, &'a [(i64, i64)]);
+        let cases: &[BucketSweepCase<'_>] = &[
+            ("empty", 0..10_000, 1_000, &[]),
+            (
+                "inverted_and_zero",
+                0..10_000,
+                1_000,
+                &[(500, 500), (800, 400)],
+            ),
+            (
+                "overlapping_and_contained",
+                50..3_200,
+                1_000,
+                &[
+                    (100, 2_500),
+                    (200, 300),
+                    (200, 2_700),
+                    (2_701, 2_800),
+                    (2_802, 3_150),
+                ],
+            ),
+            (
+                "boundary_tolerance_not_bridged",
+                0..3_000,
+                1_000,
+                &[(100, 999), (1_000, 1_999), (2_000, 2_500)],
+            ),
+            (
+                "exact_boundary_overlap",
+                0..3_000,
+                1_000,
+                &[(100, 2_000), (200, 2_000), (200, 2_500)],
+            ),
+            (
+                "negative_timestamps",
+                -2_500..1_500,
+                1_000,
+                &[(-2_400, -1_200), (-1_500, -500), (-499, 250), (800, 1_400)],
+            ),
+        ];
+
+        for (label, window, bucket_ms, input) in cases {
+            let mut sorted = input.to_vec();
+            sorted.sort_unstable();
+            let mut sweep = BucketCoverageSweep::new(window, *bucket_ms);
+            for &(start_ms, end_ms) in &sorted {
+                sweep.push_sorted(start_ms, end_ms);
+            }
+            assert_eq!(
+                sweep.finish(),
+                reference_coverage_buckets(&sorted, window, *bucket_ms),
+                "bucket sweep diverged for case {label}"
+            );
+        }
     }
 
     #[test]
@@ -13533,7 +13791,7 @@ mod turso_profile_tests {
                 6,
             )
         );
-        let query_cases: [(&str, &str); 22] = [
+        let query_cases: [(&str, &str); 23] = [
             ("reconcile_events", RECONCILE_EVENTS_SQL),
             (
                 "reconcile_keyframes_for_event",
@@ -13561,7 +13819,14 @@ mod turso_profile_tests {
             ("usage", locations::USAGE_SQL),
             ("unowned_bytes", locations::recordings::READ_UNOWNED_SQL),
             ("fragment_stats_fast", FRAGMENT_STATS_FAST_SQL),
-            ("media_fragments_range", MEDIA_FRAGMENTS_RANGE_SQL),
+            (
+                "media_fragments_range_recordings",
+                MEDIA_FRAGMENTS_RANGE_RECORDINGS_SQL,
+            ),
+            (
+                "media_fragments_range_fragments",
+                MEDIA_FRAGMENTS_RANGE_FRAGMENTS_SQL,
+            ),
             ("lookup", locations::LOOKUP_SQL),
             ("file_stats_fast", FILE_CATALOG_STATS_FAST_SQL),
             (
@@ -13595,7 +13860,8 @@ mod turso_profile_tests {
                     | "pending_moves_after"
                     | "unowned_bytes"
                     | "fragment_stats_fast"
-                    | "media_fragments_range"
+                    | "media_fragments_range_recordings"
+                    | "media_fragments_range_fragments"
                     | "lookup"
                     | "file_stats_fast"
                     | "legacy_unfinalized_backfill"

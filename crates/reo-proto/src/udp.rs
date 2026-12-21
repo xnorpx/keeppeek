@@ -254,15 +254,17 @@ pub struct BcUdpTransport {
     config: BcUdpConfig,
     next_send_packet: u32,
     next_receive_packet: u32,
-    sent: BTreeMap<u32, UdpData>,
+    sent: BTreeMap<u32, Vec<u8>>,
     received: BTreeMap<u32, Vec<u8>>,
     outputs: VecDeque<BcUdpOutput>,
     next_ack: Instant,
     next_resend: Instant,
+    payload_allocator: fn(usize) -> Vec<u8>,
 }
 
 const MAX_RECEIVE_WINDOW: u32 = 256;
 const MAX_IN_FLIGHT_PACKETS: usize = 4_096;
+const MAX_COALESCED_UDP_PAYLOAD: usize = 64 * 1024;
 
 impl BcUdpTransport {
     pub fn new(
@@ -290,7 +292,34 @@ impl BcUdpTransport {
             next_ack: now + config.ack_interval,
             next_resend: now + config.resend_interval,
             config,
+            payload_allocator: Vec::with_capacity,
         })
+    }
+
+    /// Sets the allocator used for assembled inbound payload buffers.
+    pub const fn set_payload_allocator(&mut self, alloc: fn(usize) -> Vec<u8>) {
+        self.payload_allocator = alloc;
+    }
+
+    fn alloc_payload(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut buf = (self.payload_allocator)(bytes.len());
+        buf.clear();
+        buf.extend_from_slice(bytes);
+        buf
+    }
+
+    fn push_payload_bytes(&mut self, payload: &[u8]) {
+        if payload.is_empty() {
+            return;
+        }
+        if let Some(BcUdpOutput::Payload(existing)) = self.outputs.back_mut()
+            && existing.len().saturating_add(payload.len()) <= MAX_COALESCED_UDP_PAYLOAD
+        {
+            existing.extend_from_slice(payload);
+            return;
+        }
+        let buf = self.alloc_payload(payload);
+        self.outputs.push_back(BcUdpOutput::Payload(buf));
     }
 
     pub fn queue_payload(&mut self, payload: &[u8]) -> Result<(), BcError> {
@@ -300,44 +329,56 @@ impl BcUdpTransport {
             return Err(BcError::Protocol("UDP send window is full"));
         }
         for chunk in payload.chunks(chunk_size) {
-            let data = UdpData {
-                connection_id: self.camera_id,
-                packet_id: self.next_send_packet,
-                payload: chunk.to_vec(),
-            };
+            let packet_id = self.next_send_packet;
             self.next_send_packet = self.next_send_packet.wrapping_add(1);
-            self.outputs.push_back(BcUdpOutput::Datagram(
-                BcUdpPacket::Data(data.clone()).encode()?,
-            ));
-            self.sent.insert(data.packet_id, data);
+            let encoded = encode_data_parts(self.camera_id, packet_id, chunk)?;
+            self.outputs
+                .push_back(BcUdpOutput::Datagram(encoded.clone()));
+            self.sent.insert(packet_id, encoded);
         }
         Ok(())
     }
 
     pub fn handle_datagram(&mut self, datagram: &[u8]) -> Result<(), BcError> {
-        match BcUdpPacket::decode(datagram)? {
-            BcUdpPacket::Discovery(_) => {}
-            BcUdpPacket::Ack(ack) if ack.connection_id == self.client_id => {
-                self.handle_ack(&ack);
+        match read_u32(datagram, 0)? {
+            DISCOVERY_MAGIC => {
+                validate_discovery_header(datagram)?;
             }
-            BcUdpPacket::Ack(_) => {}
-            BcUdpPacket::Data(data) if data.connection_id == self.client_id => {
-                let distance = data.packet_id.wrapping_sub(self.next_receive_packet);
-                if distance == 0 && self.received.is_empty() {
-                    self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
-                    if !data.payload.is_empty() {
-                        self.outputs.push_back(BcUdpOutput::Payload(data.payload));
-                    }
-                } else if distance < MAX_RECEIVE_WINDOW {
-                    self.received.entry(data.packet_id).or_insert(data.payload);
-                    self.flush_received();
-                } else if distance < (1 << 31) {
-                    return Err(BcError::InvalidUdpPacket(
-                        "data packet is outside the receive window",
-                    ));
+            ACK_MAGIC => {
+                let (connection_id, packet_id, received) = parse_ack_borrowed(datagram)?;
+                if connection_id == self.client_id {
+                    self.handle_ack_slice(packet_id, received);
                 }
             }
-            BcUdpPacket::Data(_) => {}
+            DATA_MAGIC => {
+                let (connection_id, packet_id, payload) = parse_data_borrowed(datagram)?;
+                if connection_id == self.client_id {
+                    self.handle_data_slice(packet_id, payload)?;
+                }
+            }
+            _ => return Err(BcError::InvalidUdpPacket("unknown magic")),
+        }
+        Ok(())
+    }
+
+    fn handle_data_slice(&mut self, packet_id: u32, payload: &[u8]) -> Result<(), BcError> {
+        let distance = packet_id.wrapping_sub(self.next_receive_packet);
+        if distance == 0 && self.received.is_empty() {
+            self.next_receive_packet = self.next_receive_packet.wrapping_add(1);
+            self.push_payload_bytes(payload);
+        } else if distance < MAX_RECEIVE_WINDOW {
+            let allocator = self.payload_allocator;
+            self.received.entry(packet_id).or_insert_with(|| {
+                let mut buf = allocator(payload.len());
+                buf.clear();
+                buf.extend_from_slice(payload);
+                buf
+            });
+            self.flush_received();
+        } else if distance < (1 << 31) {
+            return Err(BcError::InvalidUdpPacket(
+                "data packet is outside the receive window",
+            ));
         }
         Ok(())
     }
@@ -348,15 +389,13 @@ impl BcUdpTransport {
         }
         if now >= self.next_ack {
             advance_deadline(&mut self.next_ack, self.config.ack_interval, now);
-            let ack = self.build_ack();
-            return Ok(BcUdpOutput::Datagram(BcUdpPacket::Ack(ack).encode()?));
+            return Ok(BcUdpOutput::Datagram(self.encode_ack_direct()?));
         }
         if now >= self.next_resend {
             advance_deadline(&mut self.next_resend, self.config.resend_interval, now);
-            for data in self.sent.values() {
-                self.outputs.push_back(BcUdpOutput::Datagram(
-                    BcUdpPacket::Data(data.clone()).encode()?,
-                ));
+            for encoded in self.sent.values() {
+                self.outputs
+                    .push_back(BcUdpOutput::Datagram(encoded.clone()));
             }
             if let Some(output) = self.outputs.pop_front() {
                 return Ok(output);
@@ -384,46 +423,56 @@ impl BcUdpTransport {
         }
     }
 
-    fn build_ack(&self) -> UdpAck {
-        let max_distance = self
+    fn encode_ack_direct(&self) -> Result<Vec<u8>, BcError> {
+        let bitmap_len = self
             .received
             .keys()
             .map(|packet_id| packet_id.wrapping_sub(self.next_receive_packet))
             .filter(|distance| *distance < MAX_RECEIVE_WINDOW)
-            .max();
-        let mut received = max_distance.map_or_else(Vec::new, |distance| {
-            vec![0; usize::try_from(distance).unwrap_or(usize::MAX) + 1]
-        });
-        for packet_id in self.received.keys() {
-            let distance = packet_id.wrapping_sub(self.next_receive_packet);
-            if distance < MAX_RECEIVE_WINDOW {
-                received[distance as usize] = 1;
+            .max()
+            .map_or(0, |distance| {
+                usize::try_from(distance).unwrap_or(usize::MAX) + 1
+            });
+        let payload_len = u32::try_from(bitmap_len)
+            .map_err(|_| BcError::InvalidUdpPacket("ACK payload is too large"))?;
+        let mut datagram = Vec::with_capacity(ACK_HEADER_LEN + bitmap_len);
+        let mut header = [0u8; ACK_HEADER_LEN];
+        header[0..4].copy_from_slice(&ACK_MAGIC.to_le_bytes());
+        header[4..8].copy_from_slice(&self.camera_id.to_le_bytes());
+        header[8..12].copy_from_slice(&0u32.to_le_bytes());
+        header[12..16].copy_from_slice(&0u32.to_le_bytes());
+        header[16..20].copy_from_slice(&self.next_receive_packet.wrapping_sub(1).to_le_bytes());
+        header[20..24].copy_from_slice(&0u32.to_le_bytes());
+        header[24..28].copy_from_slice(&payload_len.to_le_bytes());
+        datagram.extend_from_slice(&header);
+        if bitmap_len > 0 {
+            datagram.resize(ACK_HEADER_LEN + bitmap_len, 0);
+            let bitmap = &mut datagram[ACK_HEADER_LEN..];
+            for packet_id in self.received.keys() {
+                let distance = packet_id.wrapping_sub(self.next_receive_packet);
+                if distance < MAX_RECEIVE_WINDOW {
+                    bitmap[distance as usize] = 1;
+                }
             }
         }
-        UdpAck {
-            connection_id: self.camera_id,
-            group_id: 0,
-            packet_id: self.next_receive_packet.wrapping_sub(1),
-            latency: 0,
-            received,
-        }
+        Ok(datagram)
     }
 
-    fn handle_ack(&mut self, ack: &UdpAck) {
+    fn handle_ack_slice(&mut self, ack_packet_id: u32, received: &[u8]) {
         self.sent.retain(|packet_id, _| {
-            let distance = packet_id.wrapping_sub(ack.packet_id);
+            let distance = packet_id.wrapping_sub(ack_packet_id);
             distance != 0 && distance < (1 << 31)
         });
-        for (offset, received) in ack.received.iter().copied().enumerate() {
-            if received != 0 {
-                let packet_id = ack.packet_id.wrapping_add(1).wrapping_add(offset as u32);
+        for (offset, &flag) in received.iter().enumerate() {
+            if flag != 0 {
+                let packet_id = ack_packet_id.wrapping_add(1).wrapping_add(offset as u32);
                 self.sent.remove(&packet_id);
             }
         }
     }
 }
 
-fn decode_discovery(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+fn validate_discovery_header(datagram: &[u8]) -> Result<(u32, &[u8]), BcError> {
     let payload_len = read_len(datagram, 4)?;
     ensure_datagram_len(datagram, DISCOVERY_HEADER_LEN, payload_len)?;
     if read_u32(datagram, 8)? != 1 {
@@ -436,37 +485,60 @@ fn decode_discovery(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
     if actual != expected {
         return Err(BcError::UdpChecksumMismatch { expected, actual });
     }
+    Ok((transmission_id, encrypted))
+}
+
+fn decode_discovery(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+    let (transmission_id, encrypted) = validate_discovery_header(datagram)?;
     Ok(BcUdpPacket::Discovery(UdpDiscovery {
         transmission_id,
         xml: crypt_xml(transmission_id, encrypted),
     }))
 }
 
-fn decode_ack(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+fn parse_ack_borrowed(datagram: &[u8]) -> Result<(i32, u32, &[u8]), BcError> {
     let payload_len = read_len(datagram, 24)?;
     ensure_datagram_len(datagram, ACK_HEADER_LEN, payload_len)?;
     if read_u32(datagram, 8)? != 0 {
         return Err(BcError::InvalidUdpPacket("invalid ACK marker"));
     }
+    Ok((
+        read_i32(datagram, 4)?,
+        read_u32(datagram, 16)?,
+        &datagram[ACK_HEADER_LEN..],
+    ))
+}
+
+fn decode_ack(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+    let (connection_id, packet_id, received) = parse_ack_borrowed(datagram)?;
     Ok(BcUdpPacket::Ack(UdpAck {
-        connection_id: read_i32(datagram, 4)?,
+        connection_id,
         group_id: read_u32(datagram, 12)?,
-        packet_id: read_u32(datagram, 16)?,
+        packet_id,
         latency: read_u32(datagram, 20)?,
-        received: datagram[ACK_HEADER_LEN..].to_vec(),
+        received: received.to_vec(),
     }))
 }
 
-fn decode_data(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+fn parse_data_borrowed(datagram: &[u8]) -> Result<(i32, u32, &[u8]), BcError> {
     let payload_len = read_len(datagram, 16)?;
     ensure_datagram_len(datagram, DATA_HEADER_LEN, payload_len)?;
     if read_u32(datagram, 8)? != 0 {
         return Err(BcError::InvalidUdpPacket("invalid data marker"));
     }
+    Ok((
+        read_i32(datagram, 4)?,
+        read_u32(datagram, 12)?,
+        &datagram[DATA_HEADER_LEN..],
+    ))
+}
+
+fn decode_data(datagram: &[u8]) -> Result<BcUdpPacket, BcError> {
+    let (connection_id, packet_id, payload) = parse_data_borrowed(datagram)?;
     Ok(BcUdpPacket::Data(UdpData {
-        connection_id: read_i32(datagram, 4)?,
-        packet_id: read_u32(datagram, 12)?,
-        payload: datagram[DATA_HEADER_LEN..].to_vec(),
+        connection_id,
+        packet_id,
+        payload: payload.to_vec(),
     }))
 }
 
@@ -500,15 +572,25 @@ fn encode_ack(ack: &UdpAck) -> Result<Vec<u8>, BcError> {
 }
 
 fn encode_data(data: &UdpData) -> Result<Vec<u8>, BcError> {
-    let payload_len = u32::try_from(data.payload.len())
+    encode_data_parts(data.connection_id, data.packet_id, &data.payload)
+}
+
+fn encode_data_parts(
+    connection_id: i32,
+    packet_id: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, BcError> {
+    let payload_len = u32::try_from(payload.len())
         .map_err(|_| BcError::InvalidUdpPacket("data payload is too large"))?;
-    let mut datagram = Vec::with_capacity(DATA_HEADER_LEN + data.payload.len());
-    push_u32(&mut datagram, DATA_MAGIC);
-    push_i32(&mut datagram, data.connection_id);
-    push_u32(&mut datagram, 0);
-    push_u32(&mut datagram, data.packet_id);
-    push_u32(&mut datagram, payload_len);
-    datagram.extend_from_slice(&data.payload);
+    let mut header = [0u8; DATA_HEADER_LEN];
+    header[0..4].copy_from_slice(&DATA_MAGIC.to_le_bytes());
+    header[4..8].copy_from_slice(&connection_id.to_le_bytes());
+    header[8..12].copy_from_slice(&0u32.to_le_bytes());
+    header[12..16].copy_from_slice(&packet_id.to_le_bytes());
+    header[16..20].copy_from_slice(&payload_len.to_le_bytes());
+    let mut datagram = Vec::with_capacity(DATA_HEADER_LEN + payload.len());
+    datagram.extend_from_slice(&header);
+    datagram.extend_from_slice(payload);
     Ok(datagram)
 }
 
@@ -973,5 +1055,40 @@ mod tests {
             assert!(xml.contains("<cid>82000</cid>"));
             assert!(xml.contains("<did>80</did>"));
         }
+    }
+
+    #[test]
+    fn transport_coalesces_in_order_bursts_and_uses_payload_allocator() {
+        fn oversized_alloc(min_cap: usize) -> Vec<u8> {
+            Vec::with_capacity(min_cap.max(4096))
+        }
+
+        let now = Instant::now();
+        let mut transport = BcUdpTransport::new(10, 20, now, BcUdpConfig::default()).unwrap();
+        transport.set_payload_allocator(oversized_alloc);
+
+        for (packet_id, chunk) in [b"hello ".as_slice(), b"world".as_slice()]
+            .into_iter()
+            .enumerate()
+        {
+            let pkt = BcUdpPacket::Data(UdpData {
+                connection_id: 10,
+                packet_id: packet_id as u32,
+                payload: chunk.to_vec(),
+            })
+            .encode()
+            .unwrap();
+            transport.handle_datagram(&pkt).unwrap();
+        }
+
+        let BcUdpOutput::Payload(coalesced) = transport.poll_output(now).unwrap() else {
+            panic!("expected coalesced payload");
+        };
+        assert_eq!(coalesced, b"hello world");
+        assert!(coalesced.capacity() >= 4096);
+        assert!(matches!(
+            transport.poll_output(now).unwrap(),
+            BcUdpOutput::Timeout(_)
+        ));
     }
 }

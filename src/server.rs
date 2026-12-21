@@ -12016,13 +12016,13 @@ fn handle_request(
     router_tx: &FacadeSender<RouterMessage>,
     state: &ServerState,
 ) -> Response {
-    let request_path = request.url();
     if let Some(response) = guest_review::handle(request, state) {
         return response;
     }
     if let Some(response) = authentication::handle(request, state) {
         return response;
     }
+    let request_path = request.url();
     if request_path == "/mcp" && !matches!(request.method(), "POST" | "OPTIONS") {
         return mcp::handle_unsupported_method(state);
     }
@@ -12947,7 +12947,7 @@ fn delete_owned_api_session(
             None => {
                 state.session_recovery.cancel(session_id, Some(&identity));
                 return if return_representation {
-                    Response::text("deleted").with_status_code(200)
+                    Response::text_static("deleted").with_status_code(200)
                 } else {
                     Response::empty_204()
                 };
@@ -12997,7 +12997,7 @@ fn close_deleted_session_response(
 ) -> Response {
     if return_representation {
         state.webrtc.close_api_session(session_id);
-        return Response::text("deleted")
+        return Response::text_static("deleted")
             .with_status_code(200)
             .with_additional_header("Cache-Control", "no-store");
     }
@@ -13017,7 +13017,7 @@ fn close_deleted_session_response(
 
 fn deleted_session_response(return_representation: bool) -> Response {
     if return_representation {
-        Response::text("deleted")
+        Response::text_static("deleted")
             .with_status_code(200)
             .with_additional_header("Cache-Control", "no-store")
     } else {

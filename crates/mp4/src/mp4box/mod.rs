@@ -84,6 +84,7 @@ pub mod moov;
 pub mod mp4a;
 pub mod mvex;
 pub mod mvhd;
+mod slab;
 pub mod smhd;
 pub mod source_rtp;
 pub mod stbl;
@@ -106,10 +107,16 @@ pub mod vmhd;
 pub mod vp09;
 pub mod vpcc;
 
+#[doc(inline)]
 pub use emsg::EmsgBox;
+#[doc(inline)]
 pub use ftyp::FtypBox;
+#[doc(inline)]
 pub use moof::MoofBox;
+#[doc(inline)]
 pub use moov::MoovBox;
+#[doc(inline)]
+pub use slab::SharedSlice;
 
 pub const HEADER_SIZE: u64 = 8;
 // const HEADER_LARGE_SIZE: u64 = 16;
@@ -390,6 +397,48 @@ pub fn skip_box<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {
     let end = checked_box_end(seeker, size)?;
     skip_bytes_to(seeker, end)?;
     Ok(())
+}
+
+/// Chunk size for table reads. It is a multiple of every table record size (4, 8, 12 and 16).
+const TABLE_CHUNK_BYTES: usize = 3 * 1024;
+
+/// Reads `count` fixed-size table records in bounded chunks and gives each record to `visit`.
+///
+/// One `read_exact` per chunk replaces one read call per field. The caller must first check
+/// that `count` records fit in the box.
+fn read_table_records<R: Read>(
+    reader: &mut R,
+    count: u32,
+    record_len: usize,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    assert!(
+        record_len > 0 && TABLE_CHUNK_BYTES.is_multiple_of(record_len),
+        "table record length {record_len} must divide the chunk size"
+    );
+    let records_per_chunk = TABLE_CHUNK_BYTES / record_len;
+    let mut chunk = [0u8; TABLE_CHUNK_BYTES];
+    let mut remaining = count as usize;
+    while remaining > 0 {
+        let records = remaining.min(records_per_chunk);
+        let bytes = &mut chunk[..records * record_len];
+        reader.read_exact(bytes)?;
+        for record in bytes.chunks_exact(record_len) {
+            visit(record)?;
+        }
+        remaining -= records;
+    }
+    Ok(())
+}
+
+/// Decodes the big-endian `u32` field at `index` in one table record.
+fn record_u32(record: &[u8], index: usize) -> u32 {
+    let start = index * 4;
+    u32::from_be_bytes(
+        record[start..start + 4]
+            .try_into()
+            .expect("record field is four bytes"),
+    )
 }
 
 pub fn write_zeros<W: Write>(writer: &mut W, size: u64) -> Result<()> {

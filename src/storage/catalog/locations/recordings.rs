@@ -107,15 +107,15 @@ async fn compute_legacy_bytes_uncached(connection: &turso::Connection) -> anyhow
 pub(super) async fn has_active_recording_allocations(
     connection: &turso::Connection,
 ) -> anyhow::Result<bool> {
-    let mut owners = connection
-        .query(
-            "SELECT 1 FROM storage_volume_allocations
+    Ok(super::super::query_optional_row_cached(
+        connection,
+        "SELECT 1 FROM storage_volume_allocations
         INDEXED BY storage_active_recording_allocations
         WHERE kind='recording' AND state!='cancelled' LIMIT 1",
-            (),
-        )
-        .await?;
-    Ok(owners.next().await?.is_some())
+        (),
+    )
+    .await?
+    .is_some())
 }
 
 pub(super) async fn scan_legacy_bytes(

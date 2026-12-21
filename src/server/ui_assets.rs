@@ -5,7 +5,7 @@ use rouille::{
     content_encoding::{self, Encoding},
 };
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::HashMap, io::Cursor, sync::OnceLock};
+use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
 
 const MIN_COMPRESSIBLE_BYTES: usize = 512;
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -80,7 +80,15 @@ pub(super) fn serve(request: &Request) -> Response {
         return api_status(404, "not found");
     }
 
-    let path = request.url();
+    let raw_url = request.raw_url();
+    let raw_path = raw_url.split_once('?').map_or(raw_url, |(path, _)| path);
+    let decoded_path;
+    let path = if raw_path.as_bytes().contains(&b'%') {
+        decoded_path = request.url();
+        decoded_path.as_str()
+    } else {
+        raw_path
+    };
     let key = path.trim_start_matches('/');
     let index = asset_index();
     if let Some(asset) = index.get(key) {
@@ -150,8 +158,8 @@ fn build_response(
     Response {
         status_code: 200,
         headers,
-        // ponytail: borrow the static asset slice directly instead of cloning per request.
-        data: ResponseBody::from_reader_and_size(Cursor::new(body), body.len()),
+        // ponytail: borrow the static asset slice directly so tiny-http sends it via vectored I/O.
+        data: ResponseBody::from_static(body),
         upgrade: None,
     }
 }

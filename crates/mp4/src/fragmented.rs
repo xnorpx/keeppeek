@@ -88,6 +88,15 @@ pub struct FragmentedMp4Writer<W> {
     scratch_spare_trafs: Vec<TrafBox>,
     scratch_header: Vec<u8>,
     scratch_emsg: Vec<u8>,
+    scratch_coalesce: Vec<u8>,
+    scratch_slices: Vec<FragmentSlice>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FragmentSlice {
+    Header,
+    Coalesced { start: usize, len: usize },
+    Sample { track: usize, sample: usize },
 }
 
 /// Upper bound on recovery work for the committed file and the current open fragment.
@@ -226,16 +235,14 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
         }
 
         let init_start = writer.stream_position()?;
-        let mut scratch_header = Vec::with_capacity(1024);
+        let mut scratch_header = Vec::with_capacity(INITIALIZATION_METADATA_CAPACITY as usize + 64);
         FtypBox {
             major_brand: config.major_brand,
             minor_version: config.minor_version,
             compatible_brands: config.compatible_brands.clone(),
         }
         .write_box(&mut scratch_header)?;
-        writer.write_all(&scratch_header)?;
         let moov_offset = init_start + scratch_header.len() as u64;
-        scratch_header.clear();
 
         let mut tracks = Vec::with_capacity(track_configs.len());
         for (index, track_config) in track_configs.iter().enumerate() {
@@ -263,7 +270,10 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
                 source_timing: source_rtp::SourceTiming::default(),
             });
         }
-        write_initialization_metadata(&mut writer, moov_offset, config.timescale, &tracks)?;
+        append_initialization_metadata(&mut scratch_header, config.timescale, &tracks)?;
+        writer.write_all(&scratch_header)?;
+        writer.flush()?;
+        scratch_header.clear();
         let init_end = moov_offset + INITIALIZATION_METADATA_CAPACITY;
         let track_capacity = tracks.len();
         Ok(Self {
@@ -282,11 +292,13 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             committed_box_count: 3,
             scratch_moof: MoofBox {
                 mfhd: MfhdBox::default(),
-                trafs: Vec::with_capacity(track_capacity),
+                trafs: SharedSlice::with_capacity(track_capacity),
             },
             scratch_spare_trafs: Vec::with_capacity(track_capacity),
             scratch_header,
             scratch_emsg: Vec::new(),
+            scratch_coalesce: Vec::new(),
+            scratch_slices: Vec::new(),
         })
     }
 
@@ -557,9 +569,14 @@ impl<W: Write + Seek> FragmentedMp4Writer<W> {
             metadata_size,
             "fragment header bytes must match computed metadata_size"
         );
-        if let Err(error) =
-            write_fragment_vectored(&mut self.writer, &self.scratch_header, &self.tracks)
-                .and_then(|()| self.writer.flush().map_err(Into::into))
+        if let Err(error) = write_fragment_vectored(
+            &mut self.writer,
+            &self.scratch_header,
+            &self.tracks,
+            &mut self.scratch_coalesce,
+            &mut self.scratch_slices,
+        )
+        .and_then(|()| self.writer.flush().map_err(Into::into))
         {
             self.poisoned = true;
             return Err(error);
@@ -828,33 +845,67 @@ fn normalize_traf_in_place(fragment: &mut [u8], mut pos: usize, traf_end: usize)
     Ok(modified)
 }
 
+const SMALL_SAMPLE_COALESCE_MAX: usize = 8 * 1024;
+const MAX_COALESCE_BYTES: usize = 256 * 1024;
+
+fn collect_fragment_slices(
+    header: &[u8],
+    tracks: &[FragmentTrack],
+    coalesce: &mut Vec<u8>,
+    slices: &mut Vec<FragmentSlice>,
+) {
+    coalesce.clear();
+    slices.clear();
+    if !header.is_empty() {
+        slices.push(FragmentSlice::Header);
+    }
+    for (track_idx, track) in tracks.iter().enumerate() {
+        for (sample_idx, sample) in track.samples.iter().enumerate() {
+            let len = sample.bytes.len();
+            if len == 0 {
+                continue;
+            }
+            if len <= SMALL_SAMPLE_COALESCE_MAX && coalesce.len() + len <= MAX_COALESCE_BYTES {
+                let start = coalesce.len();
+                coalesce.extend_from_slice(&sample.bytes);
+                if let Some(FragmentSlice::Coalesced { len: run_len, .. }) = slices.last_mut() {
+                    *run_len += len;
+                } else {
+                    slices.push(FragmentSlice::Coalesced { start, len });
+                }
+            } else {
+                slices.push(FragmentSlice::Sample {
+                    track: track_idx,
+                    sample: sample_idx,
+                });
+            }
+        }
+    }
+}
+
 fn write_fragment_vectored<W: Write>(
     writer: &mut W,
     header: &[u8],
     tracks: &[FragmentTrack],
+    coalesce: &mut Vec<u8>,
+    slices: &mut Vec<FragmentSlice>,
 ) -> Result<()> {
-    const MAX_IOV: usize = 64;
+    const MAX_IOV: usize = 128;
+    collect_fragment_slices(header, tracks, coalesce, slices);
     let mut iov = [IoSlice::new(&[]); MAX_IOV];
-    let mut count = 0usize;
-    if !header.is_empty() {
-        iov[count] = IoSlice::new(header);
-        count += 1;
-    }
-    for track in tracks.iter().filter(|track| !track.samples.is_empty()) {
-        for sample in &track.samples {
-            if sample.bytes.is_empty() {
-                continue;
-            }
-            if count == MAX_IOV {
-                write_all_vectored(writer, &mut iov[..count])?;
-                count = 0;
-            }
-            iov[count] = IoSlice::new(&sample.bytes);
-            count += 1;
+    for chunk in slices.chunks(MAX_IOV) {
+        for (slot, &slice) in iov.iter_mut().zip(chunk) {
+            *slot = match slice {
+                FragmentSlice::Header => IoSlice::new(header),
+                FragmentSlice::Coalesced { start, len } => {
+                    IoSlice::new(&coalesce[start..start + len])
+                }
+                FragmentSlice::Sample { track, sample } => {
+                    IoSlice::new(&tracks[track].samples[sample].bytes)
+                }
+            };
         }
-    }
-    if count > 0 {
-        write_all_vectored(writer, &mut iov[..count])?;
+        write_all_vectored(writer, &mut iov[..chunk.len()])?;
     }
     Ok(())
 }
@@ -880,17 +931,17 @@ fn write_all_vectored<W: Write>(
     Ok(())
 }
 
-fn write_initialization_metadata<W: Write + Seek>(
-    writer: &mut W,
-    moov_offset: u64,
+fn initialization_metadata(movie_timescale: u32, tracks: &[FragmentTrack]) -> Result<Vec<u8>> {
+    let mut output = Vec::with_capacity(INITIALIZATION_METADATA_CAPACITY as usize);
+    append_initialization_metadata(&mut output, movie_timescale, tracks)?;
+    Ok(output)
+}
+
+fn append_initialization_metadata(
+    output: &mut Vec<u8>,
     movie_timescale: u32,
     tracks: &[FragmentTrack],
 ) -> Result<()> {
-    let metadata = initialization_metadata(movie_timescale, tracks)?;
-    write_initialization_metadata_bytes(writer, moov_offset, &metadata)
-}
-
-fn initialization_metadata(movie_timescale: u32, tracks: &[FragmentTrack]) -> Result<Vec<u8>> {
     let mut moov = MoovBox::default();
     moov.mvhd.timescale = movie_timescale;
     moov.mvhd.next_track_id = u32::try_from(tracks.len())
@@ -915,21 +966,19 @@ fn initialization_metadata(movie_timescale: u32, tracks: &[FragmentTrack]) -> Re
         });
     }
     moov.mvex = Some(MvexBox { mehd: None, trexs });
-    let mut metadata = Cursor::new(Vec::new());
-    moov.write_box(&mut metadata)?;
-    let metadata = metadata.into_inner();
+    let start_len = output.len();
+    output.reserve(INITIALIZATION_METADATA_CAPACITY as usize);
+    moov.write_box(output)?;
+    let moov_len = (output.len() - start_len) as u64;
     let free_size = INITIALIZATION_METADATA_CAPACITY
-        .checked_sub(metadata.len() as u64)
+        .checked_sub(moov_len)
         .filter(|size| *size >= HEADER_SIZE)
         .ok_or(Error::InvalidData(
             "fragmented MP4 initialization metadata capacity exceeded",
         ))?;
-
-    let mut output = Vec::with_capacity(INITIALIZATION_METADATA_CAPACITY as usize);
-    output.extend_from_slice(&metadata);
-    BoxHeader::new(BoxType::FreeBox, free_size).write(&mut output)?;
-    output.resize(INITIALIZATION_METADATA_CAPACITY as usize, 0);
-    Ok(output)
+    BoxHeader::new(BoxType::FreeBox, free_size).write(output)?;
+    output.resize(start_len + INITIALIZATION_METADATA_CAPACITY as usize, 0);
+    Ok(())
 }
 
 fn write_initialization_metadata_bytes<W: Write + Seek>(
@@ -1247,7 +1296,7 @@ mod tests {
         let size = bytes.len() as u64;
         let reader = Mp4Reader::read_header(Cursor::new(bytes), size).unwrap();
         assert_eq!(reader.tracks()[&1].trak.mdia.minf.stbl.stsz.sample_count, 1);
-        assert_eq!(reader.tracks()[&1].trafs.len(), 1);
+        assert_eq!(reader.tracks()[&1].trafs().len(), 1);
         assert_eq!(reader.source_rtp_time(1, 1).unwrap(), None);
         assert_eq!(reader.source_rtp_time(1, 2).unwrap(), None);
     }

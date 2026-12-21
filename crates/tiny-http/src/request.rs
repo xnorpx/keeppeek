@@ -1,5 +1,5 @@
 use std::io::Error as IoError;
-use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::io::{self, BufWriter, Cursor, ErrorKind, IoSlice, Read, Write};
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -7,9 +7,62 @@ use std::str::FromStr;
 
 use std::sync::mpsc::Sender;
 
-use crate::util::{EqualReader, FusedReader};
+use crate::client::contains_ignore_ascii_case;
+use crate::response::{TransferEncoding, parse_requested_transfer_encoding, raw_print_bytes};
+use crate::response_abort::ResponseWriter;
+use crate::util::{EqualReader, FusedReader, RefinedTcpStream, SequentialWriter};
 use crate::{HTTPVersion, Header, Method, Response, ResponseAbortHandle, connection::Connection};
 use chunked_transfer::Decoder;
+
+type ConnectionWriter = SequentialWriter<BufWriter<RefinedTcpStream>>;
+
+enum RequestWriter {
+    Sequential(ConnectionWriter),
+    Aborted(Box<ResponseWriter<ConnectionWriter>>),
+    Boxed(Box<dyn Write + Send + 'static>),
+}
+
+impl RequestWriter {
+    fn into_boxed(self) -> Box<dyn Write + Send + 'static> {
+        match self {
+            Self::Sequential(writer) => Box::new(writer),
+            Self::Aborted(writer) => writer,
+            Self::Boxed(writer) => writer,
+        }
+    }
+}
+
+enum ResponseAbortState {
+    None,
+    Lazy(Connection, std::time::Duration),
+    Active(ResponseAbortHandle),
+}
+
+impl Write for RequestWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Sequential(writer) => writer.write(buf),
+            Self::Aborted(writer) => writer.write(buf),
+            Self::Boxed(writer) => writer.write(buf),
+        }
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::Sequential(writer) => writer.write_vectored(bufs),
+            Self::Aborted(writer) => writer.write_vectored(bufs),
+            Self::Boxed(writer) => writer.write_vectored(bufs),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Sequential(writer) => writer.flush(),
+            Self::Aborted(writer) => writer.flush(),
+            Self::Boxed(writer) => writer.flush(),
+        }
+    }
+}
 
 /// Represents an HTTP request made by a client.
 ///
@@ -52,8 +105,8 @@ pub struct Request {
     data_reader: Option<Box<dyn Read + Send + 'static>>,
 
     // if this writer is empty, then the request has been answered
-    response_writer: Option<Box<dyn Write + Send + 'static>>,
-    response_abort: Option<ResponseAbortHandle>,
+    response_writer: Option<RequestWriter>,
+    response_abort: ResponseAbortState,
 
     remote_addr: Option<SocketAddr>,
 
@@ -67,6 +120,8 @@ pub struct Request {
     http_version: HTTPVersion,
 
     headers: Vec<Header>,
+
+    requested_te: Option<TransferEncoding>,
 
     body_length: Option<usize>,
 
@@ -90,6 +145,9 @@ impl<R: Read> Read for NotifyOnDrop<R> {
 impl<R: Write> Write for NotifyOnDrop<R> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.inner.write(buf)
+    }
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.inner.write_vectored(bufs)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
@@ -134,138 +192,194 @@ pub fn new_request<R, W>(
     version: HTTPVersion,
     headers: Vec<Header>,
     remote_addr: Option<SocketAddr>,
-    mut source_data: R,
+    source_data: R,
     writer: W,
 ) -> Result<Request, RequestCreationError>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
-    // finding the transfer-encoding header
-    let transfer_encoding = headers
-        .iter()
-        .find(|h: &&Header| h.field.equiv("Transfer-Encoding"))
-        .map(|h| h.value.clone());
+    new_request_inner(
+        secure,
+        method,
+        path,
+        version,
+        headers,
+        remote_addr,
+        source_data,
+        RequestWriter::Boxed(Box::new(writer)),
+        None,
+    )
+}
 
-    // finding the content-length header
-    let content_length = if transfer_encoding.is_some() {
-        // if transfer-encoding is specified, the Content-Length
-        // header must be ignored (RFC2616 #4.4)
+#[allow(clippy::too_many_arguments)]
+pub fn new_connection_request<R>(
+    secure: bool,
+    method: Method,
+    path: String,
+    version: HTTPVersion,
+    headers: Vec<Header>,
+    remote_addr: Option<SocketAddr>,
+    source_data: R,
+    writer: ConnectionWriter,
+    abort_config: Option<(Connection, std::time::Duration)>,
+) -> Result<Request, RequestCreationError>
+where
+    R: Read + Send + 'static,
+{
+    new_request_inner(
+        secure,
+        method,
+        path,
+        version,
+        headers,
+        remote_addr,
+        source_data,
+        RequestWriter::Sequential(writer),
+        abort_config,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_request_inner<R>(
+    secure: bool,
+    method: Method,
+    path: String,
+    version: HTTPVersion,
+    headers: Vec<Header>,
+    remote_addr: Option<SocketAddr>,
+    source_data: R,
+    response_writer: RequestWriter,
+    response_abort_config: Option<(Connection, std::time::Duration)>,
+) -> Result<Request, RequestCreationError>
+where
+    R: Read + Send + 'static,
+{
+    let has_transfer_encoding = headers.iter().any(|h| h.field.equiv("Transfer-Encoding"));
+    let content_length = if has_transfer_encoding {
+        // Ignore Content-Length when Transfer-Encoding is present (RFC 7230).
         None
     } else {
         headers
             .iter()
-            .find(|h: &&Header| h.field.equiv("Content-Length"))
+            .find(|h| h.field.equiv("Content-Length"))
             .and_then(|h| FromStr::from_str(h.value.as_str()).ok())
     };
-
-    // true if the client sent a `Expect: 100-continue` header
-    let expects_continue = {
-        match headers
-            .iter()
-            .find(|h: &&Header| h.field.equiv("Expect"))
-            .map(|h| h.value.as_str())
-        {
-            None => false,
-            Some(v) if v.eq_ignore_ascii_case("100-continue") => true,
-            _ => return Err(RequestCreationError::ExpectationFailed),
-        }
+    let expects_continue = match headers
+        .iter()
+        .find(|h| h.field.equiv("Expect"))
+        .map(|h| h.value.as_str())
+    {
+        None => false,
+        Some(v) if v.eq_ignore_ascii_case("100-continue") => true,
+        _ => return Err(RequestCreationError::ExpectationFailed),
     };
+    let reader = build_body_reader(
+        &headers,
+        has_transfer_encoding,
+        content_length,
+        expects_continue,
+        source_data,
+    )?;
+    let requested_te = parse_requested_transfer_encoding(&headers);
 
-    // true if the client sent a `Connection: upgrade` header
-    let connection_upgrade = {
-        match headers
-            .iter()
-            .find(|h: &&Header| h.field.equiv("Connection"))
-            .map(|h| h.value.as_str())
-        {
-            Some(v) if v.to_ascii_lowercase().contains("upgrade") => true,
-            _ => false,
-        }
-    };
-
-    // we wrap `source_data` around a reading whose nature depends on the transfer-encoding and
-    // content-length headers
-    let reader = if connection_upgrade {
-        // if we have a `Connection: upgrade`, always keeping the whole reader
-        Box::new(source_data) as Box<dyn Read + Send + 'static>
-    } else if let Some(content_length) = content_length {
-        if content_length == 0 {
-            Box::new(io::empty()) as Box<dyn Read + Send + 'static>
-        } else if headers.iter().any(|header| {
-            header.field.equiv("Connection") && header.value.as_str().eq_ignore_ascii_case("close")
-        }) {
-            Box::new(source_data.take(content_length as u64)) as Box<dyn Read + Send + 'static>
-        } else if content_length <= 1024 && !expects_continue {
-            // if the content-length is small enough, we just read everything into a buffer
-
-            let mut buffer = vec![0; content_length];
-            let mut offset = 0;
-
-            while offset != content_length {
-                let read = source_data.read(&mut buffer[offset..])?;
-                if read == 0 {
-                    // the socket returned EOF, but we were before the expected content-length
-                    // aborting
-                    let info = "Connection has been closed before we received enough data";
-                    let err = IoError::new(ErrorKind::ConnectionAborted, info);
-                    return Err(RequestCreationError::CreationIoError(err));
-                }
-
-                offset += read;
-            }
-
-            Box::new(Cursor::new(buffer)) as Box<dyn Read + Send + 'static>
-        } else {
-            let (data_reader, _) = EqualReader::new(source_data, content_length); // TODO:
-            Box::new(FusedReader::new(data_reader)) as Box<dyn Read + Send + 'static>
-        }
-    } else if transfer_encoding.is_some() {
-        // if a transfer-encoding was specified, then "chunked" is ALWAYS applied
-        // over the message (RFC2616 #3.6)
-        Box::new(FusedReader::new(Decoder::new(source_data))) as Box<dyn Read + Send + 'static>
-    } else {
-        // if we have neither a Content-Length nor a Transfer-Encoding,
-        // assuming that we have no data
-        // TODO: could also be multipart/byteranges
-        Box::new(io::empty()) as Box<dyn Read + Send + 'static>
+    let response_abort = match response_abort_config {
+        Some((connection, timeout)) => ResponseAbortState::Lazy(connection, timeout),
+        None => ResponseAbortState::None,
     };
 
     Ok(Request {
         data_reader: Some(reader),
-        response_writer: Some(Box::new(writer) as Box<dyn Write + Send + 'static>),
-        response_abort: None,
+        response_writer: Some(response_writer),
+        response_abort,
         remote_addr,
         secure,
         method,
         path,
         http_version: version,
         headers,
+        requested_te,
         body_length: content_length,
         must_send_continue: expects_continue,
         notify_when_responded: None,
     })
 }
 
-impl Request {
-    pub(crate) fn with_response_abort(
-        mut self,
-        connection: Connection,
-        timeout: std::time::Duration,
-    ) -> Self {
-        let handle = ResponseAbortHandle::new(connection, timeout);
-        self.response_writer = self
-            .response_writer
-            .take()
-            .map(|writer| handle.wrap(writer));
-        self.response_abort = Some(handle);
-        self
+fn build_body_reader<R: Read + Send + 'static>(
+    headers: &[Header],
+    has_transfer_encoding: bool,
+    content_length: Option<usize>,
+    expects_continue: bool,
+    mut source_data: R,
+) -> Result<Box<dyn Read + Send + 'static>, RequestCreationError> {
+    let connection_upgrade = headers
+        .iter()
+        .find(|h| h.field.equiv("Connection"))
+        .is_some_and(|h| contains_ignore_ascii_case(h.value.as_str(), b"upgrade"));
+    if connection_upgrade {
+        return Ok(Box::new(source_data));
     }
+    if let Some(content_length) = content_length {
+        if content_length == 0 {
+            return Ok(Box::new(io::empty()));
+        }
+        if headers.iter().any(|header| {
+            header.field.equiv("Connection") && header.value.as_str().eq_ignore_ascii_case("close")
+        }) {
+            return Ok(Box::new(source_data.take(content_length as u64)));
+        }
+        if content_length <= 1024 && !expects_continue {
+            let mut buffer = vec![0; content_length];
+            let mut offset = 0;
+            while offset != content_length {
+                let read = source_data.read(&mut buffer[offset..])?;
+                if read == 0 {
+                    let info = "Connection has been closed before we received enough data";
+                    return Err(RequestCreationError::CreationIoError(IoError::new(
+                        ErrorKind::ConnectionAborted,
+                        info,
+                    )));
+                }
+                offset += read;
+            }
+            return Ok(Box::new(Cursor::new(buffer)));
+        }
+        let (data_reader, _) = EqualReader::new(source_data, content_length);
+        return Ok(Box::new(FusedReader::new(data_reader)));
+    }
+    if has_transfer_encoding {
+        return Ok(Box::new(FusedReader::new(Decoder::new(source_data))));
+    }
+    Ok(Box::new(io::empty()))
+}
 
+impl Request {
     /// Returns a handle that stops this response until its writer closes.
     /// Synthetic requests have no underlying connection and return None.
-    pub fn response_abort_handle(&self) -> Option<ResponseAbortHandle> {
-        self.response_abort.clone()
+    pub fn response_abort_handle(&mut self) -> Option<ResponseAbortHandle> {
+        match &self.response_abort {
+            ResponseAbortState::Active(handle) => return Some(handle.clone()),
+            ResponseAbortState::None => return None,
+            ResponseAbortState::Lazy(_, _) => {}
+        }
+        let writer = self.response_writer.take()?;
+        let ResponseAbortState::Lazy(connection, timeout) =
+            std::mem::replace(&mut self.response_abort, ResponseAbortState::None)
+        else {
+            unreachable!("checked Lazy abort state above");
+        };
+        let handle = ResponseAbortHandle::new(connection, timeout);
+        self.response_writer = Some(match writer {
+            RequestWriter::Sequential(inner) => {
+                RequestWriter::Aborted(Box::new(ResponseWriter::new(inner, handle.clone())))
+            }
+            RequestWriter::Aborted(inner) => RequestWriter::Aborted(inner),
+            RequestWriter::Boxed(inner) => {
+                RequestWriter::Boxed(Box::new(ResponseWriter::new(inner, handle.clone())))
+            }
+        });
+        self.response_abort = ResponseAbortState::Active(handle.clone());
+        Some(handle)
     }
 
     /// Returns true if the request was made through HTTPS.
@@ -286,10 +400,22 @@ impl Request {
         &self.path
     }
 
+    /// Moves the request URL out of this request without cloning.
+    #[inline]
+    pub fn take_url(&mut self) -> String {
+        std::mem::take(&mut self.path)
+    }
+
     /// Returns a list of all headers sent by the client.
     #[inline]
     pub fn headers(&self) -> &[Header] {
         &self.headers
+    }
+
+    /// Moves the parsed headers out of this request without cloning.
+    #[inline]
+    pub fn take_headers(&mut self) -> Vec<Header> {
+        std::mem::take(&mut self.headers)
     }
 
     /// Returns the HTTP version of the request.
@@ -336,10 +462,10 @@ impl Request {
         use crate::util::CustomStream;
 
         response
-            .raw_print(
+            .raw_print_with_te(
                 self.response_writer.as_mut().unwrap().by_ref(),
                 self.http_version.clone(),
-                &self.headers,
+                self.requested_te,
                 false,
                 Some(protocol),
             )
@@ -347,7 +473,10 @@ impl Request {
 
         self.response_writer.as_mut().unwrap().flush().ok(); // TODO: unused result
 
-        let stream = CustomStream::new(self.extract_reader_impl(), self.extract_writer_impl());
+        let stream = CustomStream::new(
+            self.extract_reader_impl(),
+            self.extract_writer_impl().into_boxed(),
+        );
         if let Some(sender) = self.notify_when_responded.take() {
             let stream = NotifyOnDrop {
                 sender,
@@ -409,7 +538,7 @@ impl Request {
     /// Therefore you should always destroy the `Writer` as soon as possible.
     #[inline]
     pub fn into_writer(mut self) -> Box<dyn Write + Send + 'static> {
-        let writer = self.extract_writer_impl();
+        let writer = self.extract_writer_impl().into_boxed();
         if let Some(sender) = self.notify_when_responded.take() {
             let writer = NotifyOnDrop {
                 sender,
@@ -425,14 +554,12 @@ impl Request {
     /// as the object returned by `into_writer` above.
     ///
     /// This may only be called once on a single request.
-    fn extract_writer_impl(&mut self) -> Box<dyn Write + Send + 'static> {
-        use std::mem;
-
-        assert!(self.response_writer.is_some());
-
-        let mut writer = None;
-        mem::swap(&mut self.response_writer, &mut writer);
-        writer.unwrap()
+    fn extract_writer_impl(&mut self) -> RequestWriter {
+        assert!(
+            self.response_writer.is_some(),
+            "response writer was already extracted"
+        );
+        self.response_writer.take().unwrap()
     }
 
     /// Extract the body `Reader` object from the Request.
@@ -461,6 +588,51 @@ impl Request {
         res
     }
 
+    /// Sends an in-memory response body using vectored I/O without boxing headers or body.
+    #[inline]
+    pub fn respond_bytes<K, V>(
+        mut self,
+        status_code: crate::StatusCode,
+        headers: &[(K, V)],
+        body: &[u8],
+    ) -> Result<(), IoError>
+    where
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let res = self.respond_bytes_impl(status_code, headers, body);
+        if let Some(sender) = self.notify_when_responded.take() {
+            sender.send(()).unwrap();
+        }
+        res
+    }
+
+    fn respond_bytes_impl<K, V>(
+        &mut self,
+        status_code: crate::StatusCode,
+        headers: &[(K, V)],
+        body: &[u8],
+    ) -> Result<(), IoError>
+    where
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let mut writer = self.extract_writer_impl();
+        let do_not_send_body = self.method == Method::Head;
+
+        Self::ignore_client_closing_errors(raw_print_bytes(
+            writer.by_ref(),
+            &self.http_version,
+            self.requested_te,
+            status_code,
+            headers,
+            body,
+            do_not_send_body,
+        ))?;
+
+        Self::ignore_client_closing_errors(writer.flush())
+    }
+
     fn respond_impl<R>(&mut self, response: Response<R>) -> Result<(), IoError>
     where
         R: Read,
@@ -469,10 +641,10 @@ impl Request {
 
         let do_not_send_body = self.method == Method::Head;
 
-        Self::ignore_client_closing_errors(response.raw_print(
+        Self::ignore_client_closing_errors(response.raw_print_with_te(
             writer.by_ref(),
             self.http_version.clone(),
-            &self.headers,
+            self.requested_te,
             do_not_send_body,
             None,
         ))?;

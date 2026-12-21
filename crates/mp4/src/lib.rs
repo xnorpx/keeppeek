@@ -95,7 +95,11 @@ pub use fragmented::{
     normalize_fragment_sample_description_indices_in_place,
 };
 
-const READ_MP4_BUFFER_BYTES: usize = 64 * 1024;
+/// Default `BufReader` capacity for `read_mp4` and buffered MP4 readers.
+///
+/// Covers typical multi-track `moof` boxes and fragment audio runs in one read while avoiding
+/// 64 KiB read amplification across fragment skips.
+pub const READ_MP4_BUFFER_BYTES: usize = 16 * 1024;
 
 pub fn read_mp4(f: File) -> Result<Mp4Reader<BufReader<File>>> {
     let size = f.metadata()?.len();

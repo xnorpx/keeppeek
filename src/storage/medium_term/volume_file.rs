@@ -87,3 +87,58 @@ impl Seek for WriterFile {
         }
     }
 }
+
+/// Platform-appropriate writer for fragmented MP4 segments.
+///
+/// ponytail: `std::io::BufWriter` disables `write_vectored` for custom wrappers because
+/// `Write::is_write_vectored` is unstable. On Unix, `FragmentedMp4Writer` already emits
+/// coalesced vectored fragments, so writing straight to `WriterFile` uses kernel `writev(2)`
+/// without copying payloads through an intermediate buffer. On Windows, `File::write_vectored`
+/// writes one slice per call, so `BufWriter` coalesces slices up to `write_buffer_bytes`.
+#[cfg(unix)]
+pub(super) struct BufferedWriterFile(WriterFile);
+
+#[cfg(not(unix))]
+pub(super) struct BufferedWriterFile(io::BufWriter<WriterFile>);
+
+impl BufferedWriterFile {
+    #[cfg(unix)]
+    pub(super) const fn with_capacity(_capacity: usize, file: WriterFile) -> Self {
+        Self(file)
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn with_capacity(capacity: usize, file: WriterFile) -> Self {
+        Self(io::BufWriter::with_capacity(capacity, file))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn into_inner(self) -> io::Result<WriterFile> {
+        Ok(self.0)
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn into_inner(self) -> io::Result<WriterFile> {
+        self.0.into_inner().map_err(io::IntoInnerError::into_error)
+    }
+}
+
+impl Write for BufferedWriterFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.0.write_vectored(bufs)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Seek for BufferedWriterFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}

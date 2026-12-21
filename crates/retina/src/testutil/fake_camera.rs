@@ -929,6 +929,7 @@ fn serve(
             Err(FakeRtspCameraError::Stopped) => return Ok(transcript),
             Err(error) => return Err(error),
         };
+        stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
         stream.set_write_timeout(Some(WRITE_STALL_TIMEOUT))?;
         let mut connection = Connection {

@@ -7,10 +7,10 @@ pub fn annexb_to_avcc(annexb: &[u8]) -> Vec<u8> {
 /// Converts Annex-B NAL units into 4-byte length-prefixed AVCC bytes inside `out`.
 pub fn annexb_to_avcc_into(annexb: &[u8], out: &mut Vec<u8>) {
     out.clear();
-    out.reserve(annexb.len().saturating_add(16));
     let Some((mut sc_pos, mut sc_len)) = find_next_start_code(annexb, 0) else {
         return;
     };
+    out.reserve(annexb.len().saturating_add(16));
 
     loop {
         let nalu_start = sc_pos + sc_len;
@@ -31,42 +31,63 @@ pub fn annexb_to_avcc_into(annexb: &[u8], out: &mut Vec<u8>) {
 }
 
 /// Finds the earliest 3-byte (`00 00 01`) or 4-byte (`00 00 00 01`) Annex-B start code at or after `pos`.
-fn find_next_start_code(data: &[u8], mut pos: usize) -> Option<(usize, usize)> {
-    const LO_BITS: u64 = 0x0101_0101_0101_0101;
-    const HI_BITS: u64 = 0x8080_8080_8080_8080;
-    let len = data.len();
+fn find_next_start_code(data: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let slice = data.get(pos..)?;
+    if slice.len() < 3 {
+        return None;
+    }
+    let scan_len = slice.len() - 2;
+    let a_all = &slice[..scan_len];
+    let b_all = &slice[1..scan_len + 1];
+    let c_all = &slice[2..scan_len + 2];
+    let (a_blocks, _) = a_all.as_chunks::<64>();
+    let (b_blocks, _) = b_all.as_chunks::<64>();
+    let (c_blocks, _) = c_all.as_chunks::<64>();
 
-    while pos + 2 < len {
-        // Fast-skip 8-byte words that contain no zero byte at all.
-        while pos + 10 <= len {
-            let word = u64::from_ne_bytes(data[pos..pos + 8].try_into().unwrap());
-            let has_zero = word.wrapping_sub(LO_BITS) & !word & HI_BITS;
-            if has_zero != 0 {
-                break;
+    // Every 3-byte or 4-byte start code ends with `00 00 01`. Comparing three shifted 64-byte
+    // windows lets LLVM auto-vectorize safely and skips isolated `0x01`, `00 00 03`, and zero runs.
+    let mut offset = 0usize;
+    for ((a, b), c) in a_blocks.iter().zip(b_blocks.iter()).zip(c_blocks.iter()) {
+        let mut no_match = 1u8;
+        for i in 0..64 {
+            no_match &= u8::from((a[i] | b[i] | (c[i] ^ 1)) != 0);
+        }
+        if no_match == 0 {
+            for i in 0..64 {
+                if (a[i] | b[i] | (c[i] ^ 1)) == 0 {
+                    return Some(start_code_span(data, pos, pos + offset + i));
+                }
             }
-            pos += 8;
+            unreachable!("64-byte match flag cleared without a 00 00 01 triple at offset {offset}");
         }
-        if pos + 2 >= len {
-            break;
+        offset += 64;
+    }
+
+    for i in offset..scan_len {
+        if a_all[i] == 0 && b_all[i] == 0 && c_all[i] == 1 {
+            return Some(start_code_span(data, pos, pos + i));
         }
-        let b2 = data[pos + 2];
-        if b2 > 1 {
-            pos += 3;
-            continue;
-        }
-        if b2 == 1 {
-            if data[pos] == 0 && data[pos + 1] == 0 {
-                return Some((pos, 3));
-            }
-            pos += 3;
-            continue;
-        }
-        if data[pos] == 0 && data[pos + 1] == 0 && pos + 3 < len && data[pos + 3] == 1 {
-            return Some((pos, 4));
-        }
-        pos += 1;
     }
     None
+}
+
+#[inline]
+fn start_code_span(data: &[u8], pos: usize, three_byte_start: usize) -> (usize, usize) {
+    debug_assert!(
+        three_byte_start >= pos && three_byte_start + 2 < data.len(),
+        "start code index {three_byte_start} out of bounds for len {} from pos {pos}",
+        data.len()
+    );
+    debug_assert_eq!(
+        &data[three_byte_start..three_byte_start + 3],
+        &[0, 0, 1],
+        "matched bytes must equal 00 00 01"
+    );
+    if three_byte_start > pos && data[three_byte_start - 1] == 0 {
+        (three_byte_start - 1, 4)
+    } else {
+        (three_byte_start, 3)
+    }
 }
 
 pub fn avcc_to_annexb(avcc: &[u8]) -> Vec<u8> {
@@ -179,32 +200,30 @@ pub fn has_h265_parameter_sets(avcc: &[u8]) -> bool {
 
 /// Visits every valid 4-byte length-prefixed AVCC NAL unit slice in `data`.
 pub fn for_each_avcc_nalu<'a>(data: &'a [u8], mut f: impl FnMut(&'a [u8])) {
-    let mut pos = 0;
-    while pos + 4 <= data.len() {
-        let nal_len =
-            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
-        pos += 4;
-        if nal_len == 0 || nal_len > data.len() - pos {
+    let mut rest = data;
+    while let Some((len_bytes, after_len)) = rest.split_first_chunk::<4>() {
+        let nal_len = u32::from_be_bytes(*len_bytes) as usize;
+        if nal_len == 0 || nal_len > after_len.len() {
             break;
         }
-        f(&data[pos..pos + nal_len]);
-        pos += nal_len;
+        let (nalu, next) = after_len.split_at(nal_len);
+        f(nalu);
+        rest = next;
     }
 }
 
 fn any_avcc_nalu(data: &[u8], mut predicate: impl FnMut(&[u8]) -> bool) -> bool {
-    let mut pos = 0;
-    while pos + 4 <= data.len() {
-        let nal_len =
-            u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]) as usize;
-        pos += 4;
-        if nal_len == 0 || nal_len > data.len() - pos {
+    let mut rest = data;
+    while let Some((len_bytes, after_len)) = rest.split_first_chunk::<4>() {
+        let nal_len = u32::from_be_bytes(*len_bytes) as usize;
+        if nal_len == 0 || nal_len > after_len.len() {
             break;
         }
-        if predicate(&data[pos..pos + nal_len]) {
+        let (nalu, next) = after_len.split_at(nal_len);
+        if predicate(nalu) {
             return true;
         }
-        pos += nal_len;
+        rest = next;
     }
     false
 }
@@ -363,6 +382,115 @@ mod tests {
             assert_eq!(nalus[0][0], 0x67);
             assert_eq!(nalus[1][0], 0x68);
             assert_eq!(nalus[2], vec![0x65, 0x00, 0x01, 0x99]);
+        }
+    }
+
+    #[test]
+    fn start_code_scanner_matches_scalar_oracle_across_alignments_and_false_ones() {
+        fn scalar_oracle(data: &[u8], pos: usize) -> Option<(usize, usize)> {
+            let mut i = pos;
+            while i + 2 < data.len() {
+                if data[i] == 0 && data[i + 1] == 0 {
+                    if data[i + 2] == 1 {
+                        return Some((i, 3));
+                    }
+                    if data[i + 2] == 0 && i + 3 < data.len() && data[i + 3] == 1 {
+                        return Some((i, 4));
+                    }
+                }
+                i += 1;
+            }
+            None
+        }
+
+        let patterns: &[&[u8]] = &[
+            &[],
+            &[0],
+            &[0, 0],
+            &[0, 0, 0],
+            &[0, 0, 0, 0],
+            &[0, 0, 1],
+            &[0, 0, 0, 1],
+            &[0, 0, 0, 0, 1],
+            &[0, 0, 0, 0, 0, 1],
+            &[0, 1, 0, 0, 1],
+            &[1, 0, 1, 0, 0, 1],
+            &[0, 0, 2, 0, 0, 1],
+            &[0, 0, 2, 0, 0, 0, 1],
+            &[0, 0, 3, 1, 0, 0, 1],
+            &[0, 0, 3, 1, 0, 0, 0, 1],
+            &[0, 0, 3, 0, 0, 3, 0, 0, 1],
+            &[0, 0, 0, 3, 0, 0, 1],
+            &[0, 0, 1, 0, 0, 1],
+            &[0, 0, 1, 0, 0, 0, 1],
+            &[0, 0, 1, 0, 0],
+            &[0, 0, 0, 1, 0, 0, 0],
+        ];
+        for fill in [0x01u8, 0x00u8, 0x55u8] {
+            for &pattern in patterns {
+                for pad in 0..=64usize {
+                    let mut buf = vec![fill; pad];
+                    buf.extend_from_slice(pattern);
+                    for start in 0..=buf.len() {
+                        assert_eq!(
+                            find_next_start_code(&buf, start),
+                            scalar_oracle(&buf, start),
+                            "fill={fill:#x} pattern={pattern:?} pad={pad} start={start}"
+                        );
+                    }
+                    assert_eq!(find_next_start_code(&buf, buf.len() + 1), None);
+                    assert_eq!(find_next_start_code(&buf, usize::MAX), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn start_code_scanner_handles_word_and_block_boundary_straddles() {
+        fn scalar_oracle(data: &[u8], pos: usize) -> Option<(usize, usize)> {
+            let mut i = pos;
+            while i + 2 < data.len() {
+                if data[i] == 0 && data[i + 1] == 0 {
+                    if data[i + 2] == 1 {
+                        return Some((i, 3));
+                    }
+                    if data[i + 2] == 0 && i + 3 < data.len() && data[i + 3] == 1 {
+                        return Some((i, 4));
+                    }
+                }
+                i += 1;
+            }
+            None
+        }
+
+        let cases: &[&[u8]] = &[
+            &[0, 0, 1],
+            &[0, 0, 0, 1],
+            &[0, 0, 0, 0, 1],
+            &[0, 0, 3, 0, 0, 0, 1],
+            &[0, 0, 2, 0, 0, 1],
+            &[0, 0, 0],
+        ];
+        // Sweep across 8-byte, 32-byte, 64-byte, and 128-byte boundaries with trailing zero traps.
+        for tail in [&[][..], &[0], &[0, 0], &[0, 0, 0], &[0, 0, 3], &[0xAA; 11]] {
+            for &seq in cases {
+                for offset in [
+                    0usize, 5, 6, 7, 8, 29, 30, 31, 32, 61, 62, 63, 64, 65, 126, 127, 128,
+                ] {
+                    let mut buf = vec![0x7Au8; offset];
+                    buf.extend_from_slice(seq);
+                    buf.extend_from_slice(tail);
+                    for start in [0, offset.saturating_sub(4), offset, offset + 1] {
+                        if start <= buf.len() {
+                            assert_eq!(
+                                find_next_start_code(&buf, start),
+                                scalar_oracle(&buf, start),
+                                "seq={seq:?} tail={tail:?} offset={offset} start={start}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
