@@ -9,9 +9,9 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use keeppeek::{
-    config::cloud_notifications::{RelayBearerToken, Settings},
+    config::cloud_notifications::{KEEPPEEK_PUSH_RELAY_ORIGIN, RelayBearerToken, Settings},
     notifications::{
-        cloud::{CloudSignalRuntime, HttpsSignalTransport, SignalTransport},
+        cloud::{CloudSignalRuntime, CloudSignalWorker, HttpsSignalTransport, SignalTransport},
         cloud_limits::{
             CloudFailureCode, CloudState, INTENT_TTL_MS, ROLLING_DAY_MS, ROLLING_HOUR_MS,
         },
@@ -170,10 +170,14 @@ fn http_transport_sends_exact_109_bytes_without_redirects_bearer_or_privacy_cana
         SignalDeliveryOutcome::IntegrityConflict
     );
 
-    // Production transport rejects plain HTTP origins without touching the network.
+    // Production transport rejects non-official origins without touching the network.
     let strict_transport = HttpsSignalTransport::new();
     assert_eq!(
         strict_transport.send_signal(&origin, &body),
+        SignalDeliveryOutcome::BadRequest
+    );
+    assert_eq!(
+        strict_transport.send_signal("https://evil.example", &body),
         SignalDeliveryOutcome::BadRequest
     );
 
@@ -241,11 +245,11 @@ fn setup_scripted_runtime(
         revision: 1,
         enabled: true,
         image_previews_enabled: false,
-        service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
         relay_token: None,
+        relay_token_expires_at: None,
     };
     let transport = Arc::new(ScriptedTransport {
         outcomes: Mutex::new(VecDeque::from(outcomes)),
@@ -758,6 +762,14 @@ fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_
         HttpsSignalTransport::new().send_bearer_json_signal(&origin, &token, &encoded),
         SignalDeliveryOutcome::BadRequest
     );
+    assert_eq!(
+        HttpsSignalTransport::new().send_bearer_json_signal(
+            "https://evil.example",
+            &token,
+            &encoded
+        ),
+        SignalDeliveryOutcome::BadRequest
+    );
     server.join().unwrap();
 
     let requests = captured.lock().unwrap();
@@ -836,7 +848,6 @@ fn bearer_runtime_delivers_retries_and_sends_test_signals_end_to_end() {
     let settings = Settings {
         revision: 1,
         enabled: true,
-        service_origin: Some("https://relay.example".to_owned()),
         nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
         relay_token: Some("{secret:PUSH_RELAY_TOKEN}".to_owned()),
         ..Settings::default()
@@ -872,13 +883,300 @@ fn bearer_runtime_delivers_retries_and_sends_test_signals_end_to_end() {
     let calls = transport.calls.lock().unwrap();
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[0], calls[1]);
-    assert_eq!(calls[0].0, "https://relay.example");
+    assert_eq!(calls[0].0, KEEPPEEK_PUSH_RELAY_ORIGIN);
     assert_eq!(calls[0].1, token_value);
     let parsed: serde_json::Value = serde_json::from_slice(&calls[2].2).unwrap();
     assert_eq!(parsed["v"], 1);
     assert_eq!(parsed["nvr_id"], TEST_NVR_ID_STR);
     assert_eq!(parsed.as_object().unwrap().len(), 4);
     assert_eq!(runtime.status(1_756_728_002_000).accepted_last_hour, 1);
+
+    drop(runtime);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn golden_vector_nvr_event_signal_matches_contract() {
+    let nvr_id = *uuid::Uuid::parse_str("01020304-0506-0708-090a-0b0c0d0e0f10")
+        .unwrap()
+        .as_bytes();
+    let cloud_event_id = *uuid::Uuid::parse_str("11223344-5566-7788-99aa-bbccddeeff00")
+        .unwrap()
+        .as_bytes();
+    let encoded = encode_json_relay_signal(nvr_id, cloud_event_id, 1_765_678_900).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    let expected = serde_json::json!({
+        "v": 1,
+        "nvr_id": "01020304-0506-0708-090a-0b0c0d0e0f10",
+        "cloud_event_id": "11223344-5566-7788-99aa-bbccddeeff00",
+        "issued_at": 1_765_678_900_u64
+    });
+    assert_eq!(actual, expected);
+    assert!(encoded.len() <= PRE_PARSE_CEILING_BYTES);
+}
+
+struct NotifyOnSendTransport {
+    tx: Mutex<Option<std::sync::mpsc::Sender<std::time::Instant>>>,
+}
+
+impl SignalTransport for NotifyOnSendTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        _body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        let tx = self.tx.lock().unwrap().take();
+        if let Some(tx) = tx {
+            let _ = tx.send(std::time::Instant::now());
+        }
+        SignalDeliveryOutcome::Accepted
+    }
+}
+
+#[test]
+fn condvar_wakeup_delivers_staged_signal_under_50ms() {
+    let dir = std::env::temp_dir().join(format!("keeppeek-cloud-wake-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    std::fs::write(
+        dir.join("secrets.toml"),
+        format!("CLOUD_KEY = \"{}\"\n", STANDARD.encode(TEST_SEED)),
+    )
+    .unwrap();
+    let settings = Settings {
+        revision: 1,
+        enabled: true,
+        nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
+        signing_key_version: Some(1),
+        signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
+        ..Settings::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let transport = Arc::new(NotifyOnSendTransport {
+        tx: Mutex::new(Some(tx)),
+    });
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let runtime = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &dir.join("cloud-notifications.db"),
+        settings,
+        transport,
+        now_ms,
+    )
+    .unwrap();
+    let worker = CloudSignalWorker::start(runtime.clone()).unwrap();
+    // Let the worker park on the Condvar before staging an event.
+    std::thread::sleep(Duration::from_millis(80));
+    let staged_at = std::time::Instant::now();
+    assert!(runtime.stage_logical_event("wake-1", "rule-1", "evt-1", "cam-1", 1, now_ms));
+    let delivered_at = rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("worker must wake immediately after staging");
+    assert!(
+        delivered_at.duration_since(staged_at) < Duration::from_millis(50),
+        "expected Condvar wakeup < 50ms, got {:?}",
+        delivered_at.duration_since(staged_at)
+    );
+    worker.shutdown();
+    drop(runtime);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct RewriteLoopbackTransport {
+    target_origin: String,
+    inner: HttpsSignalTransport,
+    expected_origin: &'static str,
+    delivered_at: Mutex<Vec<std::time::Instant>>,
+}
+
+impl SignalTransport for RewriteLoopbackTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        _body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        panic!("expected bearer JSON signal");
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        service_origin: &str,
+        bearer_token: &RelayBearerToken,
+        body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        assert_eq!(service_origin, self.expected_origin);
+        let outcome = self
+            .inner
+            .send_bearer_json_signal(&self.target_origin, bearer_token, body);
+        self.delivered_at
+            .lock()
+            .unwrap()
+            .push(std::time::Instant::now());
+        outcome
+    }
+}
+
+fn make_test_relay_jwt(nvr_id: &str, exp: i64) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&serde_json::json!({
+            "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+            "aud": "keeppeek-nvr-relay-v1",
+            "scope": "nvr_events",
+            "nvr_id": nvr_id,
+            "exp": exp
+        }))
+        .unwrap(),
+    );
+    format!("{header}.{payload}.c2ln")
+}
+
+#[test]
+fn nvr_http_pairing_worker_condvar_expiry_and_rotation_e2e() {
+    let dir = std::env::temp_dir().join(format!("keeppeek-cloud-e2e-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let secrets_path = dir.join("secrets.toml");
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let now_secs = now_ms / 1_000;
+    let jwt_v1 = make_test_relay_jwt(TEST_NVR_ID_STR, now_secs + 3_600);
+    let jwt_v2 = make_test_relay_jwt(TEST_NVR_ID_STR, now_secs + 7_200);
+    let jwt_expired = make_test_relay_jwt(TEST_NVR_ID_STR, now_secs - 60);
+    std::fs::write(
+        &secrets_path,
+        format!("KEEPPEEK_PUSH_RELAY_TOKEN = \"{jwt_v1}\"\n"),
+    )
+    .unwrap();
+
+    let (origin, captured, server) = spawn_fake_http_server(vec![
+        (202, vec![], r#"{"status":"accepted"}"#.to_owned()),
+        (
+            403,
+            vec![],
+            r#"{"error":"subscription_inactive"}"#.to_owned(),
+        ),
+        (202, vec![], r#"{"status":"accepted"}"#.to_owned()),
+    ]);
+    let transport = Arc::new(RewriteLoopbackTransport {
+        target_origin: origin,
+        inner: HttpsSignalTransport::with_timeout(Duration::from_secs(2), true),
+        expected_origin: KEEPPEEK_PUSH_RELAY_ORIGIN,
+        delivered_at: Mutex::new(Vec::new()),
+    });
+    let settings = Settings {
+        revision: 1,
+        enabled: true,
+        nvr_id: Some(TEST_NVR_ID_STR.to_owned()),
+        relay_token: Some("{secret:KEEPPEEK_PUSH_RELAY_TOKEN}".to_owned()),
+        relay_token_expires_at: Some(now_secs + 3_600),
+        ..Settings::default()
+    };
+    let runtime = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &dir.join("cloud-notifications.db"),
+        settings.clone(),
+        transport.clone(),
+        now_ms,
+    )
+    .unwrap();
+    let worker = CloudSignalWorker::start(runtime.clone()).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    let staged_at = std::time::Instant::now();
+    assert!(runtime.stage_logical_event("e2e-1", "rule-1", "evt-1", "cam-1", 1, now_ms));
+    let deadline = staged_at + Duration::from_millis(500);
+    while transport.delivered_at.lock().unwrap().is_empty() && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let first_delivery = transport.delivered_at.lock().unwrap()[0];
+    assert!(
+        first_delivery.duration_since(staged_at) < Duration::from_millis(50),
+        "expected E2E wakeup + loopback HTTP delivery < 50ms, got {:?}",
+        first_delivery.duration_since(staged_at)
+    );
+    worker.shutdown();
+
+    // 403 latches Unavailable / CredentialRejected.
+    let err_test = runtime.send_test_signal(now_ms + 1_000).unwrap();
+    assert!(!err_test.accepted);
+    assert_eq!(err_test.failure, CloudFailureCode::CredentialRejected);
+    assert_eq!(
+        runtime.status(now_ms + 1_000).state,
+        CloudState::Unavailable
+    );
+
+    // Rotation to fresh JWT recovers to Ready and delivers cleanly.
+    std::fs::write(
+        &secrets_path,
+        format!("KEEPPEEK_PUSH_RELAY_TOKEN = \"{jwt_v2}\"\n"),
+    )
+    .unwrap();
+    runtime
+        .apply_settings(
+            Settings {
+                revision: 2,
+                relay_token_expires_at: Some(now_secs + 7_200),
+                ..settings.clone()
+            },
+            now_ms + 2_000,
+        )
+        .unwrap();
+    assert_eq!(runtime.status(now_ms + 2_000).state, CloudState::Ready);
+    assert!(runtime.send_test_signal(now_ms + 2_000).unwrap().accepted);
+
+    // Expired JWT (even with future config metadata) reports Unavailable + Expired with zero calls.
+    std::fs::write(
+        &secrets_path,
+        format!("KEEPPEEK_PUSH_RELAY_TOKEN = \"{jwt_expired}\"\n"),
+    )
+    .unwrap();
+    runtime
+        .apply_settings(
+            Settings {
+                revision: 3,
+                relay_token_expires_at: Some(now_secs + 86_400),
+                ..settings
+            },
+            now_ms + 3_000,
+        )
+        .unwrap();
+    let exp_status = runtime.status(now_ms + 3_000);
+    assert_eq!(exp_status.state, CloudState::Unavailable);
+    assert_eq!(exp_status.last_failure, CloudFailureCode::Expired);
+    assert_eq!(
+        runtime.send_test_signal(now_ms + 3_000).unwrap().failure,
+        CloudFailureCode::Expired
+    );
+
+    server.join().unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some(format!("Bearer {jwt_v1}").as_str())
+    );
+    assert_eq!(
+        requests[2].headers.get("authorization").map(String::as_str),
+        Some(format!("Bearer {jwt_v2}").as_str())
+    );
+    assert!(requests[0].body.len() <= PRE_PARSE_CEILING_BYTES);
+    let parsed: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(parsed["v"], 1);
+    assert_eq!(parsed["nvr_id"], TEST_NVR_ID_STR);
+    assert_eq!(parsed.as_object().unwrap().len(), 4);
 
     drop(runtime);
     std::fs::remove_dir_all(dir).unwrap();

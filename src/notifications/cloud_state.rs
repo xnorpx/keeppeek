@@ -196,6 +196,18 @@ pub struct PairingIdentity {
     pub credential_fingerprint: Option<[u8; 32]>,
 }
 
+/// Staged newest-only logical event flushed inside the same transaction as claiming.
+#[derive(Clone, Copy, Debug)]
+pub struct StagedAliasInput<'a> {
+    pub logical_id: &'a str,
+    pub rule_id: &'a str,
+    pub event_id: &'a str,
+    pub source_id: &'a str,
+    pub event_revision: u64,
+    pub now_ms: i64,
+    pub coalesced_replacements: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PersistedCloudRuntime {
     schema_version: u32,
@@ -367,6 +379,100 @@ impl CloudStateStore {
         raw_now_ms: i64,
     ) -> anyhow::Result<Option<ClaimedAttempt>> {
         self.claim_next_with_mode(enabled, ClaimMode::BearerJson { nvr_id }, raw_now_ms)
+    }
+
+    /// Flushes a staged event and claims the due Ed25519 attempt inside one Turso transaction.
+    pub fn flush_and_claim_attempt(
+        &self,
+        staged: Option<StagedAliasInput<'_>>,
+        enabled: bool,
+        signing: SigningMaterial<'_>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
+        self.flush_and_claim_with_mode(staged, enabled, ClaimMode::Ed25519(signing), raw_now_ms)
+    }
+
+    /// Flushes a staged event and claims the due bearer JSON attempt inside one Turso transaction.
+    pub fn flush_and_claim_bearer_attempt(
+        &self,
+        staged: Option<StagedAliasInput<'_>>,
+        enabled: bool,
+        nvr_id: [u8; 16],
+        raw_now_ms: i64,
+    ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
+        self.flush_and_claim_with_mode(
+            staged,
+            enabled,
+            ClaimMode::BearerJson { nvr_id },
+            raw_now_ms,
+        )
+    }
+
+    fn flush_and_claim_with_mode(
+        &self,
+        staged: Option<StagedAliasInput<'_>>,
+        enabled: bool,
+        mode: ClaimMode<'_>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
+        if !enabled {
+            return Ok((None, None));
+        }
+        let mut guard = self.lock_inner();
+        let mut candidate = guard.runtime.clone();
+        let mut alias_to_write = None;
+        let mut enqueue_outcome = None;
+        if let Some(input) = staged {
+            let staged_now = candidate.pacing.clamp_now(input.now_ms);
+            if input.coalesced_replacements != 0 {
+                candidate
+                    .pacing
+                    .record_suppression(staged_now, input.coalesced_replacements);
+            }
+            let existing =
+                pollster::block_on(load_alias_by_logical(&guard.connection, input.logical_id))?;
+            let alias = build_alias(
+                existing.as_ref(),
+                input.logical_id,
+                input.event_id,
+                input.source_id,
+                input.event_revision,
+                staged_now,
+            );
+            enqueue_outcome = Some(apply_pending_enqueue(
+                &mut candidate,
+                alias.cloud_event_id,
+                input.logical_id,
+                input.rule_id,
+                input.event_revision,
+                staged_now,
+            ));
+            alias_to_write = Some((alias, staged_now));
+        }
+        let now_ms = candidate.pacing.clamp_now(raw_now_ms);
+        let claimed = if candidate.pacing.credential_rejected {
+            None
+        } else {
+            claim_existing_or_pending(&mut candidate, mode, now_ms)?
+        };
+        if let Some((alias, prune_now)) = alias_to_write {
+            pollster::block_on(persist_alias_and_runtime(
+                &guard.connection,
+                &alias,
+                &candidate,
+                prune_now.max(now_ms),
+                &guard.commit_fault,
+            ))?;
+            guard.runtime = candidate;
+        } else if candidate != guard.runtime {
+            pollster::block_on(save_runtime_tx(
+                &guard.connection,
+                &candidate,
+                &guard.commit_fault,
+            ))?;
+            guard.runtime = candidate;
+        }
+        Ok((enqueue_outcome, claimed))
     }
 
     fn claim_next_with_mode(
@@ -596,13 +702,29 @@ impl CloudStateStore {
         paired: bool,
         raw_now_ms: i64,
     ) -> CloudStatusSnapshot {
+        self.status_snapshot_with_expiry(enabled, paired, false, raw_now_ms)
+    }
+
+    /// Returns a status snapshot, marking the relay unavailable when the bearer token expired.
+    pub fn status_snapshot_with_expiry(
+        &self,
+        enabled: bool,
+        paired: bool,
+        token_expired: bool,
+        raw_now_ms: i64,
+    ) -> CloudStatusSnapshot {
         let guard = self.lock_inner();
         let pacing = &guard.runtime.pacing;
         let (accepted_last_hour, accepted_last_day) = pacing.accepted_counts(raw_now_ms);
         let (suppressed_last_hour, suppressed_last_day) = pacing.suppressed_counts(raw_now_ms);
         let pending = guard.runtime.pending.is_some() || guard.runtime.claimed.is_some();
-        let state = pacing.derive_state(enabled, paired, raw_now_ms);
-        let next_eligible_at_ms = if enabled && paired {
+        let mut state = pacing.derive_state(enabled, paired, raw_now_ms);
+        let mut last_failure = pacing.last_failure;
+        if enabled && paired && token_expired {
+            state = CloudState::Unavailable;
+            last_failure = CloudFailureCode::Expired;
+        }
+        let next_eligible_at_ms = if enabled && paired && !token_expired {
             pacing.next_eligible_at_ms(raw_now_ms)
         } else {
             None
@@ -617,8 +739,36 @@ impl CloudStateStore {
             suppressed_last_day,
             next_eligible_at_ms,
             last_accepted_at_ms: pacing.last_accepted_at_ms,
-            last_failure: pacing.last_failure,
+            last_failure,
         }
+    }
+
+    /// Returns the earliest future retry, lease, or pacing timestamp for pending work.
+    pub fn next_wakeup_at_ms(&self, enabled: bool, paired: bool, raw_now_ms: i64) -> Option<i64> {
+        if !enabled || !paired {
+            return None;
+        }
+        let guard = self.lock_inner();
+        let runtime = &guard.runtime;
+        if runtime.pacing.credential_rejected {
+            return None;
+        }
+        let now_ms = runtime.pacing.effective_now(raw_now_ms);
+        if let Some(claimed) = runtime.claimed.as_ref() {
+            let target = if claimed.in_flight {
+                claimed.claimed_lease_until_ms?
+            } else {
+                claimed.next_attempt_at_ms
+            };
+            return Some(target.max(now_ms));
+        }
+        runtime.pending.as_ref()?;
+        Some(
+            runtime
+                .pacing
+                .next_eligible_at_ms(raw_now_ms)
+                .unwrap_or(now_ms),
+        )
     }
 
     /// Returns whether a claim could succeed now without mutating durable state or doing disk I/O.

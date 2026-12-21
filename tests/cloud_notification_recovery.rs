@@ -298,7 +298,6 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
     let settings_v1 = Settings {
         revision: 1,
         enabled: true,
-        service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:KEY_V1}".to_owned()),
@@ -338,7 +337,6 @@ fn credential_rejected_recovers_after_pairing_repair_on_restart() {
     let settings_v2 = Settings {
         revision: 2,
         enabled: true,
-        service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(2),
         signing_key: Some("{secret:KEY_V2}".to_owned()),
@@ -417,7 +415,6 @@ fn bearer_settings(revision: u64) -> Settings {
     Settings {
         revision,
         enabled: true,
-        service_origin: Some("https://relay.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         relay_token: Some("{secret:PUSH_RELAY_TOKEN}".to_owned()),
         ..Settings::default()
@@ -428,7 +425,6 @@ fn ed25519_settings(revision: u64) -> Settings {
     Settings {
         revision,
         enabled: true,
-        service_origin: Some("https://service.keeppeek.example".to_owned()),
         nvr_id: Some(uuid::Uuid::from_bytes(TEST_NVR_ID).hyphenated().to_string()),
         signing_key_version: Some(1),
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),

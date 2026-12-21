@@ -1,8 +1,8 @@
 //! Configuration for optional bounded Keeppeek Service mobile push signaling.
 //!
 //! Settings live under `[cloud_notifications]` in `config.toml` and default to off.
+//! Production builds always send signals to `KEEPPEEK_PUSH_RELAY_ORIGIN`.
 //! Keep signing keys and bearer relay tokens as `{secret:KEY}` references in configuration.
-//! KeepPeek resolves them only when authenticating an outbound signal.
 
 use std::fmt;
 
@@ -14,6 +14,24 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+/// Hardcoded canonical HTTPS origin for Keeppeek Push Relay in production builds.
+pub const KEEPPEEK_PUSH_RELAY_ORIGIN: &str = "https://keeppeek.app";
+
+/// Expected JWT audience claim for NVR event tokens.
+pub const KEEPPEEK_PUSH_RELAY_AUDIENCE: &str = "keeppeek-nvr-relay-v1";
+
+/// Expected JWT scope claim for NVR event tokens.
+pub const KEEPPEEK_PUSH_RELAY_SCOPE: &str = "nvr_events";
+
+/// Secret key name stored in `secrets.toml` for the bearer Relay JWT.
+pub const KEEPPEEK_PUSH_RELAY_SECRET_KEY: &str = "KEEPPEEK_PUSH_RELAY_TOKEN";
+
+/// Secret reference persisted in `config.toml` for the bearer Relay JWT.
+pub const KEEPPEEK_PUSH_RELAY_SECRET_REF: &str = "{secret:KEEPPEEK_PUSH_RELAY_TOKEN}";
+
+/// Clients should rotate the Relay JWT once fewer than 7 days remain.
+pub const RELAY_TOKEN_ROTATE_LEAD_SECS: i64 = 7 * 24 * 60 * 60;
 
 /// Maximum serialized length for the canonical HTTPS service origin.
 pub const MAX_SERVICE_ORIGIN_BYTES: usize = 512;
@@ -30,6 +48,11 @@ pub const ED25519_SEED_BYTES: usize = 32;
 /// Maximum byte length of a resolved bearer relay token.
 pub const MAX_RELAY_TOKEN_BYTES: usize = 2_048;
 
+const _: () = {
+    assert!(RELAY_TOKEN_ROTATE_LEAD_SECS > 0);
+    assert!(MAX_RELAY_TOKEN_BYTES >= 128);
+};
+
 /// Configuration persisted under `[cloud_notifications]` in `config.toml`.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -41,8 +64,6 @@ pub struct Settings {
     #[serde(default)]
     pub image_previews_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvr_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_version: Option<u32>,
@@ -50,6 +71,8 @@ pub struct Settings {
     pub signing_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_token_expires_at: Option<i64>,
 }
 
 /// Authentication mechanism configured for an active cloud notification pairing.
@@ -61,7 +84,10 @@ pub enum PairingAuth {
         signing_key_reference: String,
     },
     /// Bearer-authenticated compact JSON (`<= 256` bytes) push relay mode.
-    BearerToken { token_reference: String },
+    BearerToken {
+        token_reference: String,
+        expires_at: Option<i64>,
+    },
 }
 
 impl fmt::Debug for PairingAuth {
@@ -75,9 +101,10 @@ impl fmt::Debug for PairingAuth {
                 .field("signing_key_version", signing_key_version)
                 .field("signing_key_reference", &"[redacted]")
                 .finish(),
-            Self::BearerToken { .. } => formatter
+            Self::BearerToken { expires_at, .. } => formatter
                 .debug_struct("BearerToken")
                 .field("token_reference", &"[redacted]")
+                .field("expires_at", expires_at)
                 .finish(),
         }
     }
@@ -104,6 +131,28 @@ impl fmt::Debug for PairingReference {
             .field("paired", &true)
             .finish()
     }
+}
+
+/// Validated claims extracted locally from a compact ES256 Relay JWT.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedRelayJwt {
+    pub nvr_id: [u8; NVR_ID_BYTES],
+    pub nvr_id_canonical: String,
+    pub exp: i64,
+}
+
+#[derive(Deserialize)]
+struct RelayJwtHeader {
+    alg: String,
+}
+
+#[derive(Deserialize)]
+struct RelayJwtClaims {
+    iss: String,
+    aud: String,
+    scope: String,
+    nvr_id: String,
+    exp: i64,
 }
 
 /// Resolved bearer token kept in memory only while sending a relay signal.
@@ -181,6 +230,7 @@ impl fmt::Debug for Settings {
             .field("enabled", &self.enabled)
             .field("image_previews_enabled", &self.image_previews_enabled)
             .field("paired", &self.is_paired())
+            .field("relay_token_expires_at", &self.relay_token_expires_at)
             .finish()
     }
 }
@@ -188,12 +238,13 @@ impl fmt::Debug for Settings {
 impl Settings {
     /// Returns true when a complete, unambiguous Ed25519 or bearer-token pairing is present.
     pub const fn is_paired(&self) -> bool {
-        if self.service_origin.is_none() || self.nvr_id.is_none() {
+        if self.nvr_id.is_none() {
             return false;
         }
         let ed25519_complete = self.signing_key_version.is_some()
             && self.signing_key.is_some()
-            && self.relay_token.is_none();
+            && self.relay_token.is_none()
+            && self.relay_token_expires_at.is_none();
         let bearer_complete = self.relay_token.is_some()
             && self.signing_key_version.is_none()
             && self.signing_key.is_none();
@@ -202,23 +253,19 @@ impl Settings {
 
     /// Validates all configuration bounds, pairing completeness, and preview invariants.
     pub fn validate(&self) -> anyhow::Result<()> {
-        let pairing_present = self.service_origin.is_some()
-            || self.nvr_id.is_some()
-            || self.signing_key_version.is_some()
+        let auth_present = self.signing_key_version.is_some()
             || self.signing_key.is_some()
-            || self.relay_token.is_some();
-        if pairing_present && !self.is_paired() {
+            || self.relay_token.is_some()
+            || self.relay_token_expires_at.is_some();
+        if auth_present && !self.is_paired() {
             anyhow::bail!(
-                "cloud notification pairing requires origin, nvr_id, and either (signing_key_version + signing_key) or relay_token"
+                "cloud notification pairing requires nvr_id and either (signing_key_version + signing_key) or relay_token"
             );
         }
         if self.image_previews_enabled && (!self.enabled || !self.is_paired()) {
             anyhow::bail!(
                 "cloud notification image previews require enabled cloud notifications and active pairing"
             );
-        }
-        if let Some(origin) = &self.service_origin {
-            validate_service_origin(origin)?;
         }
         if let Some(nvr_id) = &self.nvr_id {
             parse_nvr_id(nvr_id)?;
@@ -235,6 +282,12 @@ impl Settings {
         if let Some(reference) = &self.relay_token {
             validate_secret_reference(reference, "relay_token")?;
         }
+        if let Some(expires_at) = self.relay_token_expires_at {
+            anyhow::ensure!(
+                expires_at > 0,
+                "cloud notification relay_token_expires_at must be positive Unix seconds"
+            );
+        }
         Ok(())
     }
 
@@ -244,10 +297,6 @@ impl Settings {
         if !self.is_paired() {
             return Ok(None);
         }
-        let service_origin = self
-            .service_origin
-            .clone()
-            .expect("paired settings must have a service origin");
         let raw_nvr_id = self
             .nvr_id
             .as_deref()
@@ -267,15 +316,103 @@ impl Settings {
                     signing_key_reference,
                 }
             },
-            |token_reference| PairingAuth::BearerToken { token_reference },
+            |token_reference| PairingAuth::BearerToken {
+                token_reference,
+                expires_at: self.relay_token_expires_at,
+            },
         );
         Ok(Some(PairingReference {
-            service_origin,
+            service_origin: KEEPPEEK_PUSH_RELAY_ORIGIN.to_owned(),
             nvr_id,
             nvr_id_canonical: Uuid::from_bytes(nvr_id).hyphenated().to_string(),
             auth,
         }))
     }
+}
+
+/// Validates a compact ES256 Relay JWT locally without needing the relay signing key.
+pub fn parse_and_validate_relay_jwt(
+    raw_token: &str,
+    expected_nvr_id: &str,
+    now_secs: i64,
+) -> anyhow::Result<ValidatedRelayJwt> {
+    let token = RelayBearerToken::parse(raw_token)?;
+    let (header_bytes, payload_bytes) = decode_jwt_segments(token.as_str())?;
+    let header: RelayJwtHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|_| anyhow::anyhow!("relay_token header is invalid JSON"))?;
+    anyhow::ensure!(header.alg == "ES256", "relay_token algorithm must be ES256");
+    let claims: RelayJwtClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| anyhow::anyhow!("relay_token payload is invalid JSON"))?;
+    anyhow::ensure!(
+        claims.iss == KEEPPEEK_PUSH_RELAY_ORIGIN,
+        "relay_token issuer must match {KEEPPEEK_PUSH_RELAY_ORIGIN}"
+    );
+    anyhow::ensure!(
+        claims.aud == KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        "relay_token audience is invalid"
+    );
+    anyhow::ensure!(
+        claims.scope == KEEPPEEK_PUSH_RELAY_SCOPE,
+        "relay_token scope must be {KEEPPEEK_PUSH_RELAY_SCOPE}"
+    );
+    let expected_bytes = parse_nvr_id(expected_nvr_id)?;
+    let claim_bytes = parse_nvr_id(&claims.nvr_id)?;
+    anyhow::ensure!(
+        claim_bytes == expected_bytes,
+        "relay_token nvr_id does not match the target NVR"
+    );
+    anyhow::ensure!(claims.exp > now_secs, "relay_token is expired");
+    Ok(ValidatedRelayJwt {
+        nvr_id: claim_bytes,
+        nvr_id_canonical: Uuid::from_bytes(claim_bytes).hyphenated().to_string(),
+        exp: claims.exp,
+    })
+}
+
+/// Extracts the `exp` claim from a compact JWT payload without echoing token bytes.
+pub fn extract_jwt_exp(raw_token: &str) -> Option<i64> {
+    let (_, payload_bytes) = decode_jwt_segments(raw_token.trim_ascii()).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&payload_bytes).ok()?;
+    value.get("exp").and_then(serde_json::Value::as_i64)
+}
+
+/// Returns the stricter (minimum) expiry timestamp between config metadata and JWT `exp`.
+pub fn effective_relay_token_expires_at(
+    config_exp: Option<i64>,
+    jwt_exp: Option<i64>,
+) -> Option<i64> {
+    match (config_exp, jwt_exp) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
+}
+
+fn decode_jwt_segments(token: &str) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let mut parts = token.split('.');
+    let Some(header_b64) = parts.next() else {
+        anyhow::bail!("relay_token must have exactly three segments");
+    };
+    let Some(payload_b64) = parts.next() else {
+        anyhow::bail!("relay_token must have exactly three segments");
+    };
+    let Some(sig_b64) = parts.next() else {
+        anyhow::bail!("relay_token must have exactly three segments");
+    };
+    if parts.next().is_some()
+        || header_b64.is_empty()
+        || payload_b64.is_empty()
+        || sig_b64.is_empty()
+    {
+        anyhow::bail!("relay_token must have exactly three non-empty segments");
+    }
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(header_b64.as_bytes())
+        .map_err(|_| anyhow::anyhow!("relay_token header is not valid base64url"))?;
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64.as_bytes())
+        .map_err(|_| anyhow::anyhow!("relay_token payload is not valid base64url"))?;
+    Ok((header_bytes, payload_bytes))
 }
 
 /// Parses and validates the `[cloud_notifications]` TOML section without resolving secrets.
@@ -295,7 +432,7 @@ pub fn parse_nvr_id(value: &str) -> anyhow::Result<[u8; NVR_ID_BYTES]> {
     Ok(*parsed.as_bytes())
 }
 
-/// Validates that the Keeppeek Service destination is a canonical HTTPS origin without path or credentials.
+/// Validates that a destination is a canonical HTTPS origin without path or credentials.
 pub fn validate_service_origin(origin: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         !origin.is_empty() && origin.len() <= MAX_SERVICE_ORIGIN_BYTES,
@@ -361,6 +498,12 @@ mod tests {
     };
     use std::collections::BTreeMap;
 
+    fn synthetic_jwt(claims: serde_json::Value) -> String {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256","kid":"kv-1"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        format!("{header}.{payload}.c2ln")
+    }
+
     #[test]
     fn defaults_off_and_preserves_secret_reference_without_resolving() {
         let default = Config::default();
@@ -374,7 +517,6 @@ mod tests {
             revision = 2
             enabled = true
             image_previews_enabled = false
-            service_origin = "https://service.keeppeek.example"
             nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10"
             signing_key_version = 3
             signing_key = "{secret:CLOUD_SIGNING_KEY}"
@@ -398,29 +540,44 @@ mod tests {
             );
             assert!(serialized.contains("{secret:CLOUD_SIGNING_KEY}"));
             assert!(!serialized.contains(canary));
+            let pairing = config
+                .cloud_notifications
+                .pairing_reference()
+                .unwrap()
+                .unwrap();
+            assert_eq!(pairing.service_origin, KEEPPEEK_PUSH_RELAY_ORIGIN);
             let debug_output = format!("{:?}", config.cloud_notifications);
-            assert!(!debug_output.contains("service.keeppeek.example"));
             assert!(!debug_output.contains("01020304"));
             assert!(!debug_output.contains(canary));
         }
     }
 
     #[test]
-    fn rejects_invalid_preview_or_pairing_settings_without_echoing_private_values() {
+    fn allows_unpaired_stable_nvr_id_and_rejects_service_origin_or_bad_auth() {
+        let unpaired = toml::from_str(
+            r#"
+            [cloud_notifications]
+            nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10"
+            "#,
+        )
+        .unwrap();
+        let cfg = config_from_table(&unpaired, &Secrets::default()).unwrap();
+        assert!(!cfg.cloud_notifications.is_paired());
+        assert!(cfg.cloud_notifications.nvr_id.is_some());
+
         for entry in [
             "enabled = false\nimage_previews_enabled = true",
             "enabled = true\nimage_previews_enabled = true",
-            "service_origin = \"http://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
-            "service_origin = \"https://private-canary@service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
-            "service_origin = \"https://service.keeppeek.example/private-canary\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 0\nsigning_key = \"{secret:K}\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"private-canary\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K|url}\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"private-canary\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"{secret:K|url}\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nrelay_token = \"{secret:K}\"",
-            "service_origin = \"https://service.keeppeek.example\"\nnvr_id = \"not-a-uuid\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
-            "service_origin = \"https://service.keeppeek.example\"",
+            "service_origin = \"https://evil.example\"\nnvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"{secret:K}\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 0\nsigning_key = \"{secret:K}\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"private-canary\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nsigning_key = \"{secret:K|url}\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"private-canary\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"{secret:K|url}\"",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token = \"{secret:K}\"\nrelay_token_expires_at = 0",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nrelay_token_expires_at = 1800000000",
+            "nvr_id = \"0102030405060708090a0b0c0d0e0f10\"\nsigning_key_version = 1\nrelay_token = \"{secret:K}\"",
+            "nvr_id = \"not-a-uuid\"\nsigning_key_version = 1\nsigning_key = \"{secret:K}\"",
         ] {
             let root = toml::from_str(&format!("[cloud_notifications]\n{entry}")).unwrap();
             let error = config_from_table(&root, &Secrets::default()).err().unwrap();
@@ -445,7 +602,6 @@ mod tests {
             revision = 4
             enabled = true
             image_previews_enabled = true
-            service_origin = "https://service.keeppeek.example:8443"
             nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10"
             signing_key_version = 2
             signing_key = "{secret:CLOUD_SIGNING_KEY}"
@@ -475,80 +631,92 @@ mod tests {
     }
 
     #[test]
-    fn bearer_relay_token_mode_validates_preserves_secret_ref_and_rejects_mixed_auth() {
+    fn bearer_relay_token_mode_validates_jwt_claims_and_expiry() {
+        let nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10";
+        let now = 1_765_000_000_i64;
+        let exp = now + 30 * 86_400;
+        let valid_jwt = synthetic_jwt(serde_json::json!({
+            "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+            "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+            "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+            "nvr_id": nvr_id,
+            "exp": exp,
+        }));
+        let parsed = parse_and_validate_relay_jwt(&valid_jwt, nvr_id, now).unwrap();
+        assert_eq!(parsed.nvr_id_canonical, nvr_id);
+        assert_eq!(parsed.exp, exp);
+        assert_eq!(extract_jwt_exp(&valid_jwt), Some(exp));
+        assert_eq!(
+            effective_relay_token_expires_at(Some(exp + 60), Some(exp)),
+            Some(exp)
+        );
+        assert_eq!(
+            effective_relay_token_expires_at(Some(exp - 60), Some(exp)),
+            Some(exp - 60)
+        );
+
+        for bad in [
+            synthetic_jwt(serde_json::json!({
+                "iss": "https://evil.example",
+                "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+                "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+                "nvr_id": nvr_id,
+                "exp": exp,
+            })),
+            synthetic_jwt(serde_json::json!({
+                "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+                "aud": "wrong-aud",
+                "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+                "nvr_id": nvr_id,
+                "exp": exp,
+            })),
+            synthetic_jwt(serde_json::json!({
+                "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+                "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+                "scope": "app_manage",
+                "nvr_id": nvr_id,
+                "exp": exp,
+            })),
+            synthetic_jwt(serde_json::json!({
+                "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+                "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+                "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+                "nvr_id": "f1f2f3f4-f5f6-f7f8-f9fa-fbfcfdfeff00",
+                "exp": exp,
+            })),
+            synthetic_jwt(serde_json::json!({
+                "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+                "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+                "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+                "nvr_id": nvr_id,
+                "exp": now,
+            })),
+        ] {
+            let err = parse_and_validate_relay_jwt(&bad, nvr_id, now)
+                .err()
+                .unwrap();
+            assert!(!err.to_string().contains(&bad));
+        }
+
         let source = toml::from_str(
             r#"
             [cloud_notifications]
             revision = 1
             enabled = true
-            service_origin = "https://relay.example"
             nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10"
-            relay_token = "{secret:PUSH_RELAY_TOKEN}"
+            relay_token = "{secret:KEEPPEEK_PUSH_RELAY_TOKEN}"
+            relay_token_expires_at = 1767592000
             "#,
         )
         .unwrap();
-        let canary = "eyJhbGciOiJFUzI1NiJ9.payload.canary-sig";
         let secrets = Secrets(BTreeMap::from([(
-            "PUSH_RELAY_TOKEN".to_owned(),
-            canary.to_owned(),
+            "KEEPPEEK_PUSH_RELAY_TOKEN".to_owned(),
+            valid_jwt.clone(),
         )]));
         let config = config_from_table(&source, &secrets).unwrap();
-        assert!(config.cloud_notifications.is_paired());
-        assert_eq!(
-            config.cloud_notifications.relay_token.as_deref(),
-            Some("{secret:PUSH_RELAY_TOKEN}")
-        );
         let serialized = toml::to_string(&config).unwrap();
-        assert!(serialized.contains("{secret:PUSH_RELAY_TOKEN}"));
-        assert!(!serialized.contains(canary));
-        assert!(!format!("{:?}", config.cloud_notifications).contains(canary));
-
-        let parsed_token = RelayBearerToken::parse(canary).unwrap();
-        assert_eq!(parsed_token.as_str(), canary);
-        assert!(format!("{parsed_token:?}").contains("redacted"));
-        for invalid in [
-            "",
-            "   ",
-            "token with spaces",
-            "token\r\nX-Injected: 1",
-            "tok\u{200B}en",
-            "\u{FEFF}token",
-            "tok\u{00A0}en",
-            &"a".repeat(MAX_RELAY_TOKEN_BYTES + 1),
-        ] {
-            assert!(RelayBearerToken::parse(invalid).is_err());
-        }
-
-        let pairing = config
-            .cloud_notifications
-            .pairing_reference()
-            .unwrap()
-            .unwrap();
-        let auth_debug = format!("{:?}", pairing.auth);
-        assert!(auth_debug.contains("redacted"));
-        assert!(!auth_debug.contains("PUSH_RELAY_TOKEN"));
-        let ed_auth_debug = format!(
-            "{:?}",
-            PairingAuth::Ed25519 {
-                signing_key_version: 2,
-                signing_key_reference: "{secret:CLOUD_KEY}".to_owned(),
-            }
-        );
-        assert!(ed_auth_debug.contains("redacted"));
-        assert!(!ed_auth_debug.contains("CLOUD_KEY"));
-
-        // Mixing signing_key and relay_token must fail validation.
-        let mixed = toml::from_str(
-            r#"
-            [cloud_notifications]
-            service_origin = "https://relay.example"
-            nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10"
-            signing_key_version = 1
-            signing_key = "{secret:CLOUD_KEY}"
-            relay_token = "{secret:PUSH_RELAY_TOKEN}"
-            "#,
-        )
-        .unwrap();
-        assert!(config_from_table(&mixed, &secrets).is_err());
+        assert!(serialized.contains("{secret:KEEPPEEK_PUSH_RELAY_TOKEN}"));
+        assert!(!serialized.contains(&valid_jwt));
+        assert!(!format!("{:?}", config.cloud_notifications).contains(&valid_jwt));
     }
 }

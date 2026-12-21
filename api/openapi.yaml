@@ -790,6 +790,103 @@ paths:
           description: Secret entry submission exceeds 32 KiB.
         "415":
           description: Request Content-Type must be application/x-www-form-urlencoded or application/json.
+  /cloud-notifications/status:
+    get:
+      operationId: getCloudNotificationsStatus
+      summary: Read cloud push pairing state, token expiry, and stable NVR ID
+      description: >-
+        Requires Administrator role. Lazily generates and persists a canonical UUID
+        nvr_id on first call so multiple Apple devices share the same NVR identity.
+        Responses use Cache-Control no-store and never return relay_token.
+      responses:
+        "200":
+          description: Sanitized cloud push status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudNotificationStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /cloud-notifications/pairing:
+    put:
+      operationId: putCloudNotificationsPairing
+      summary: Provision or rotate the Push Relay JWT and enablement
+      description: >-
+        Requires Administrator role, Content-Type application/json, and body at most
+        4096 bytes. Rejects unknown fields including service_origin because the relay
+        origin is hardcoded. Validates JWT issuer, audience, scope, nvr_id, and
+        expiry locally before writing secrets.toml and config.toml atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutCloudNotificationPairingRequest"
+      responses:
+        "200":
+          description: Pairing saved; response returns sanitized status without relay_token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudNotificationStatusResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Configuration revision conflict.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "413":
+          description: Request body exceeds 4096 bytes.
+        "415":
+          description: Request Content-Type must be application/json.
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      operationId: deleteCloudNotificationsPairing
+      summary: Unlink the NVR and remove the stored Push Relay JWT
+      description: >-
+        Requires Administrator role. Removes KEEPPEEK_PUSH_RELAY_TOKEN from
+        secrets.toml, clears pairing metadata in config.toml, disables cloud
+        notifications, preserves nvr_id, and cancels pending intents.
+      responses:
+        "204":
+          description: Pairing removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /cloud-notifications/test:
+    post:
+      operationId: testCloudNotifications
+      summary: Send one rate-limited test signal to the hardcoded push relay
+      description: >-
+        Requires Administrator role. Uses a separate 3-per-hour budget and returns
+        the opaque cloud_event_id sent to the relay.
+      responses:
+        "200":
+          description: Test signal admission result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CloudNotificationTestResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 components:
   parameters:
     GuestSession:
@@ -1169,3 +1266,119 @@ components:
           items:
             type: object
             additionalProperties: true
+    CloudNotificationStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - revision
+        - enabled
+        - paired
+        - state
+        - nvr_id
+        - relay_token_expires_at
+        - relay_token_expiring_soon
+        - pending
+        - accepted_last_hour
+        - accepted_last_day
+        - suppressed_last_hour
+        - suppressed_last_day
+        - next_eligible_at
+        - last_accepted_at
+        - last_failure
+      properties:
+        revision:
+          type: integer
+          format: uint64
+        enabled:
+          type: boolean
+        paired:
+          type: boolean
+        state:
+          type: string
+          enum: [disabled, unpaired, ready, throttled, backing_off, unavailable]
+        nvr_id:
+          type: string
+          format: uuid
+        relay_token_expires_at:
+          type: [integer, "null"]
+          format: int64
+        relay_token_expiring_soon:
+          type: boolean
+        pending:
+          type: boolean
+        accepted_last_hour:
+          type: integer
+          format: uint32
+        accepted_last_day:
+          type: integer
+          format: uint32
+        suppressed_last_hour:
+          type: integer
+          format: uint32
+        suppressed_last_day:
+          type: integer
+          format: uint32
+        next_eligible_at:
+          type: [integer, "null"]
+          format: int64
+        last_accepted_at:
+          type: [integer, "null"]
+          format: int64
+        last_failure:
+          type: string
+          enum:
+            - none
+            - cloud_local_limit
+            - cloud_service_limit
+            - cloud_dependency
+            - cloud_credential_rejected
+            - cloud_integrity
+            - cloud_expired
+    PutCloudNotificationPairingRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expected_revision
+        - nvr_id
+        - relay_token
+        - relay_token_expires_at
+        - enabled
+      properties:
+        expected_revision:
+          type: integer
+          format: uint64
+        nvr_id:
+          type: string
+          format: uuid
+        relay_token:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        relay_token_expires_at:
+          type: integer
+          format: int64
+        enabled:
+          type: boolean
+    CloudNotificationTestResponse:
+      type: object
+      additionalProperties: false
+      required: [accepted, cloud_event_id, next_eligible_at, failure]
+      properties:
+        accepted:
+          type: boolean
+        cloud_event_id:
+          type: [string, "null"]
+          format: uuid
+        next_eligible_at:
+          type: [integer, "null"]
+          format: int64
+        failure:
+          type: string
+          enum:
+            - none
+            - cloud_local_limit
+            - cloud_service_limit
+            - cloud_dependency
+            - cloud_credential_rejected
+            - cloud_integrity
+            - cloud_expired

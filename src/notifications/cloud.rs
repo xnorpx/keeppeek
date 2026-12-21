@@ -2,13 +2,12 @@
 //!
 //! Sends exact 109-byte Ed25519-signed `application/octet-stream` payloads or bounded
 //! (`<= 256`-byte) bearer-authenticated media-free `application/json` signals to
-//! `POST /api/v1/nvr/events`. Enforces strict timeouts, zero redirects, and bounded discarded
-//! responses.
+//! `POST /api/v1/nvr/events` on the hardcoded `KEEPPEEK_PUSH_RELAY_ORIGIN`.
 
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Condvar, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -16,14 +15,16 @@ use std::{
 
 use aws_lc_rs::digest::{Context, SHA256};
 use rand::RngExt as _;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::config::{
     self,
     cloud_notifications::{
-        PairingAuth, PairingReference, RelayBearerToken, Settings, SigningSeed,
-        validate_service_origin,
+        KEEPPEEK_PUSH_RELAY_ORIGIN, PairingAuth, PairingReference, RelayBearerToken, Settings,
+        SigningSeed, effective_relay_token_expires_at, extract_jwt_exp,
     },
+    secrets_store::SecretsFileFingerprint,
 };
 
 use super::{
@@ -34,11 +35,11 @@ use super::{
     },
     cloud_state::{
         ClaimedPayload, CloudEventAlias, CloudStateStore, CloudStatusSnapshot, EnqueueOutcome,
-        PairingIdentity, SignalDeliveryOutcome, SigningMaterial,
+        PairingIdentity, SignalDeliveryOutcome, SigningMaterial, StagedAliasInput,
     },
 };
 
-/// Path appended to the canonical HTTPS Keeppeek Service origin.
+/// Path appended to the hardcoded Keeppeek Service origin.
 pub const SIGNAL_ENDPOINT_PATH: &str = "/api/v1/nvr/events";
 
 /// Global HTTP timeout for one outbound Keeppeek Service request.
@@ -47,8 +48,8 @@ pub const CLOUD_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum response body bytes read and discarded from Keeppeek Service.
 pub const CLOUD_MAX_RESPONSE_BYTES: u64 = 4 * 1_024;
 
-/// Idle sleep interval for the cloud signaling worker when no intent is due.
-const CLOUD_WORKER_IDLE_INTERVAL: Duration = Duration::from_millis(100);
+/// Maximum sleep between idle worker checks when waiting on the wakeup condvar.
+const CLOUD_WORKER_MAX_WAIT: Duration = Duration::from_secs(5);
 
 /// Abstract outbound transport so production HTTPS and deterministic fakes share one worker path.
 pub trait SignalTransport: Send + Sync {
@@ -77,7 +78,7 @@ pub struct HttpsSignalTransport {
 }
 
 impl HttpsSignalTransport {
-    /// Creates a production HTTPS transport that rejects non-HTTPS origins and all redirects.
+    /// Creates a production HTTPS transport locked to `KEEPPEEK_PUSH_RELAY_ORIGIN`.
     pub fn new() -> Self {
         Self::with_timeout(CLOUD_REQUEST_TIMEOUT, false)
     }
@@ -94,6 +95,30 @@ impl HttpsSignalTransport {
             allow_insecure_test_origin,
         }
     }
+
+    fn origin_allowed(&self, origin: &str) -> bool {
+        if !self.allow_insecure_test_origin {
+            return origin == KEEPPEEK_PUSH_RELAY_ORIGIN;
+        }
+        let Ok(parsed) = Url::parse(origin) else {
+            return false;
+        };
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.path() != "/"
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return false;
+        }
+        match parsed.host() {
+            Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        }
+    }
 }
 
 impl Default for HttpsSignalTransport {
@@ -108,7 +133,7 @@ impl SignalTransport for HttpsSignalTransport {
         service_origin: &str,
         body: &[u8; CANONICAL_BODY_BYTES],
     ) -> SignalDeliveryOutcome {
-        if !self.allow_insecure_test_origin && validate_service_origin(service_origin).is_err() {
+        if !self.origin_allowed(service_origin) {
             return SignalDeliveryOutcome::BadRequest;
         }
         let endpoint = format!("{service_origin}{SIGNAL_ENDPOINT_PATH}");
@@ -126,7 +151,7 @@ impl SignalTransport for HttpsSignalTransport {
         bearer_token: &RelayBearerToken,
         body: &[u8],
     ) -> SignalDeliveryOutcome {
-        if (!self.allow_insecure_test_origin && validate_service_origin(service_origin).is_err())
+        if !self.origin_allowed(service_origin)
             || body.is_empty()
             || body.len() > PRE_PARSE_CEILING_BYTES
         {
@@ -146,7 +171,6 @@ impl SignalTransport for HttpsSignalTransport {
     }
 }
 
-/// Classifies an HTTP response or transport error into the closed Keeppeek Service outcome set.
 fn classify_http_result(
     response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> SignalDeliveryOutcome {
@@ -167,7 +191,7 @@ fn classify_http_result(
     })
 }
 
-/// Maps HTTP status codes to the Keeppeek Service response table in issue #213.
+/// Maps HTTP status codes to the closed Keeppeek Service outcome set.
 pub const fn classify_http_status(
     status: u16,
     retry_after_ms: Option<u64>,
@@ -184,9 +208,10 @@ pub const fn classify_http_status(
 }
 
 /// Outcome returned from an explicit administrator test signal request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestSignalOutcome {
     pub accepted: bool,
+    pub cloud_event_id: Option<String>,
     pub next_eligible_at_ms: Option<i64>,
     pub failure: CloudFailureCode,
 }
@@ -202,16 +227,24 @@ struct StagedCloudEvent {
     coalesced_replacements: u32,
 }
 
+struct CachedBearerToken {
+    token_reference: String,
+    fingerprint: Option<SecretsFileFingerprint>,
+    token: RelayBearerToken,
+    jwt_exp: Option<i64>,
+}
+
 /// Shared coordinator binding durable cloud state, live configuration, and outbound transport.
 #[derive(Clone)]
 pub struct CloudSignalRuntime {
     config_path: Arc<PathBuf>,
     settings: Arc<RwLock<Settings>>,
     active_gate: Arc<AtomicBool>,
-    // This lock serializes durable flushes. Concurrent callers cannot commit stale work out of
-    // order or read status before an active flush finishes.
+    // Serializes durable flushes so concurrent callers commit in order.
     flush_lock: Arc<Mutex<()>>,
     staged: Arc<Mutex<Option<StagedCloudEvent>>>,
+    cached_bearer: Arc<Mutex<Option<CachedBearerToken>>>,
+    wakeup: Arc<(Mutex<bool>, Condvar)>,
     state: CloudStateStore,
     transport: Arc<dyn SignalTransport>,
     metrics: Arc<CloudMetrics>,
@@ -244,7 +277,7 @@ impl CloudSignalRuntime {
     /// Opens durable cloud notification state with the default HTTPS transport.
     pub fn open(
         config_path: PathBuf,
-        state_db_path: &std::path::Path,
+        state_db_path: &Path,
         settings: Settings,
         now_ms: i64,
     ) -> anyhow::Result<Self> {
@@ -260,7 +293,7 @@ impl CloudSignalRuntime {
     /// Opens durable cloud notification state with a caller-supplied transport (for tests).
     pub fn open_with_transport(
         config_path: PathBuf,
-        state_db_path: &std::path::Path,
+        state_db_path: &Path,
         settings: Settings,
         transport: Arc<dyn SignalTransport>,
         now_ms: i64,
@@ -275,6 +308,8 @@ impl CloudSignalRuntime {
             active_gate: Arc::new(AtomicBool::new(active)),
             flush_lock: Arc::new(Mutex::new(())),
             staged: Arc::new(Mutex::new(None)),
+            cached_bearer: Arc::new(Mutex::new(None)),
+            wakeup: Arc::new((Mutex::new(false), Condvar::new())),
             state,
             transport,
             metrics: Arc::new(CloudMetrics::default()),
@@ -296,6 +331,10 @@ impl CloudSignalRuntime {
         let active = next.enabled && next.is_paired();
         self.active_gate.store(active, Ordering::Release);
         *self
+            .cached_bearer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
             .settings
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
@@ -311,12 +350,11 @@ impl CloudSignalRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.state.cancel_pending_on_disable(now_ms)?;
         }
+        self.notify_worker();
         Ok(())
     }
 
-    /// Coalesces a matched logical notification in O(1) memory without blocking on disk fsync.
-    ///
-    /// At most one newest candidate stays staged until flushed durably before claiming or status.
+    /// Coalesces a matched logical notification in O(1) memory and wakes the worker immediately.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors the logical notification identity fields needed for alias creation"
@@ -365,6 +403,7 @@ impl CloudSignalRuntime {
                 .signals_suppressed
                 .fetch_add(1, Ordering::Relaxed);
         }
+        self.notify_worker();
         true
     }
 
@@ -378,11 +417,7 @@ impl CloudSignalRuntime {
     }
 
     fn flush_staged_locked(&self) -> anyhow::Result<Option<EnqueueOutcome>> {
-        let staged = self
-            .staged
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let staged = self.take_staged();
         let Some(staged) = staged else {
             return Ok(None);
         };
@@ -398,14 +433,7 @@ impl CloudSignalRuntime {
             staged.now_ms,
             staged.coalesced_replacements,
         )?;
-        if outcome.replaced_previous {
-            self.metrics
-                .signals_replaced
-                .fetch_add(1, Ordering::Relaxed);
-            self.metrics
-                .signals_suppressed
-                .fetch_add(1, Ordering::Relaxed);
-        }
+        self.record_replaced_metric(outcome);
         Ok(Some(outcome))
     }
 
@@ -447,20 +475,12 @@ impl CloudSignalRuntime {
                 .signals_enqueued
                 .fetch_add(1, Ordering::Relaxed);
         }
-        if outcome.replaced_previous {
-            self.metrics
-                .signals_replaced
-                .fetch_add(1, Ordering::Relaxed);
-            self.metrics
-                .signals_suppressed
-                .fetch_add(1, Ordering::Relaxed);
-        }
+        self.record_replaced_metric(outcome);
+        self.notify_worker();
         Ok(Some(outcome))
     }
 
-    /// Runs one bounded claim-send-finish step using `raw_now_ms` and `jitter_unit_sample`.
-    ///
-    /// Never holds the durable state lock while performing network I/O.
+    /// Runs one bounded claim-send-finish step with fused flush+claim when work is due.
     pub fn step_once(&self, raw_now_ms: i64, jitter_unit_sample: f64) -> anyhow::Result<bool> {
         let current = self.settings();
         if !current.enabled || !current.is_paired() {
@@ -468,59 +488,26 @@ impl CloudSignalRuntime {
         }
         let can_claim = self.state.can_claim_now(true, true, raw_now_ms);
         let (pending_depth, claimed_depth) = self.state.queue_depth();
-        // Flush staged work when eligible to claim or once to populate an empty durable pending slot.
-        if can_claim || pending_depth == 0 {
-            let _ = self.flush_staged()?;
-        }
         if !can_claim {
+            if pending_depth == 0 {
+                let _ = self.flush_staged()?;
+            }
             return Ok(false);
         }
-        if pending_depth == 0 && claimed_depth == 0 && self.state.queue_depth() == (0, 0) {
+        let has_staged = self
+            .staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        if !has_staged && pending_depth == 0 && claimed_depth == 0 {
             return Ok(false);
         }
         let Some(pairing) = current.pairing_reference()? else {
             return Ok(false);
         };
-        let (claimed, bearer_token) = match &pairing.auth {
-            PairingAuth::Ed25519 {
-                signing_key_version,
-                signing_key_reference,
-            } => {
-                let Ok(seed) = self.resolve_signing_seed(signing_key_reference) else {
-                    let _ = self
-                        .state
-                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
-                    return Ok(false);
-                };
-                let Some(claimed) = self.state.claim_next_attempt(
-                    true,
-                    Some(SigningMaterial {
-                        nvr_id: pairing.nvr_id,
-                        signing_key_version: *signing_key_version,
-                        seed: seed.as_bytes(),
-                    }),
-                    raw_now_ms,
-                )?
-                else {
-                    return Ok(false);
-                };
-                (claimed, None)
-            }
-            PairingAuth::BearerToken { token_reference } => {
-                let Ok(token) = self.resolve_bearer_token(token_reference) else {
-                    let _ = self
-                        .state
-                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
-                    return Ok(false);
-                };
-                let Some(claimed) =
-                    self.state
-                        .claim_next_bearer_attempt(true, pairing.nvr_id, raw_now_ms)?
-                else {
-                    return Ok(false);
-                };
-                (claimed, Some(token))
-            }
+        let (claimed, bearer_token) = self.flush_and_claim(&pairing, raw_now_ms)?;
+        let Some(claimed) = claimed else {
+            return Ok(false);
         };
         self.deliver_claimed_attempt(
             claimed,
@@ -529,6 +516,88 @@ impl CloudSignalRuntime {
             raw_now_ms,
             jitter_unit_sample,
         )
+    }
+
+    fn flush_and_claim(
+        &self,
+        pairing: &PairingReference,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<(
+        Option<super::cloud_state::ClaimedAttempt>,
+        Option<RelayBearerToken>,
+    )> {
+        let _flush_guard = self
+            .flush_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let staged = self.take_staged();
+        let alias_input = staged.as_ref().map(|item| StagedAliasInput {
+            logical_id: &item.logical_id,
+            rule_id: &item.rule_id,
+            event_id: &item.event_id,
+            source_id: &item.source_id,
+            event_revision: item.event_revision,
+            now_ms: item.now_ms,
+            coalesced_replacements: item.coalesced_replacements,
+        });
+        let now_secs = raw_now_ms.max(0) / 1_000;
+        match &pairing.auth {
+            PairingAuth::Ed25519 {
+                signing_key_version,
+                signing_key_reference,
+            } => {
+                let Ok(seed) = self.resolve_signing_seed(signing_key_reference) else {
+                    let _ = self
+                        .state
+                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
+                    return Ok((None, None));
+                };
+                let (enqueued, claimed) = self.state.flush_and_claim_attempt(
+                    alias_input,
+                    true,
+                    SigningMaterial {
+                        nvr_id: pairing.nvr_id,
+                        signing_key_version: *signing_key_version,
+                        seed: seed.as_bytes(),
+                    },
+                    raw_now_ms,
+                )?;
+                if let Some(outcome) = enqueued {
+                    self.record_replaced_metric(outcome);
+                }
+                Ok((claimed, None))
+            }
+            PairingAuth::BearerToken {
+                token_reference,
+                expires_at,
+            } => {
+                let Ok((token, jwt_exp)) = self.resolve_cached_bearer_token(token_reference) else {
+                    let _ = self
+                        .state
+                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
+                    return Ok((None, None));
+                };
+                if is_expired(
+                    effective_relay_token_expires_at(*expires_at, jwt_exp),
+                    now_secs,
+                ) {
+                    let _ = self
+                        .state
+                        .record_test_outcome(SignalDeliveryOutcome::DependencyFailure, raw_now_ms);
+                    return Ok((None, None));
+                }
+                let (enqueued, claimed) = self.state.flush_and_claim_bearer_attempt(
+                    alias_input,
+                    true,
+                    pairing.nvr_id,
+                    raw_now_ms,
+                )?;
+                if let Some(outcome) = enqueued {
+                    self.record_replaced_metric(outcome);
+                }
+                Ok((claimed, Some(token)))
+            }
+        }
     }
 
     fn deliver_claimed_attempt(
@@ -592,15 +661,40 @@ impl CloudSignalRuntime {
         else {
             return Ok(TestSignalOutcome {
                 accepted: false,
+                cloud_event_id: None,
                 next_eligible_at_ms: None,
                 failure: CloudFailureCode::Dependency,
             });
         };
-        if self.status(raw_now_ms).state == super::cloud_limits::CloudState::Unavailable {
+        let now_secs = raw_now_ms.max(0) / 1_000;
+        let status = self.status(raw_now_ms);
+        if status.state == super::cloud_limits::CloudState::Unavailable {
             return Ok(TestSignalOutcome {
                 accepted: false,
+                cloud_event_id: None,
                 next_eligible_at_ms: None,
-                failure: CloudFailureCode::CredentialRejected,
+                failure: if status.last_failure == CloudFailureCode::Expired {
+                    CloudFailureCode::Expired
+                } else {
+                    CloudFailureCode::CredentialRejected
+                },
+            });
+        }
+        if let PairingAuth::BearerToken {
+            token_reference,
+            expires_at,
+        } = &pairing.auth
+            && let Ok((_, jwt_exp)) = self.resolve_cached_bearer_token(token_reference)
+            && is_expired(
+                effective_relay_token_expires_at(*expires_at, jwt_exp),
+                now_secs,
+            )
+        {
+            return Ok(TestSignalOutcome {
+                accepted: false,
+                cloud_event_id: None,
+                next_eligible_at_ms: None,
+                failure: CloudFailureCode::Expired,
             });
         }
         let (decision, effective_now_ms) = self.state.reserve_test_signal(raw_now_ms)?;
@@ -611,6 +705,7 @@ impl CloudSignalRuntime {
         {
             return Ok(TestSignalOutcome {
                 accepted: false,
+                cloud_event_id: None,
                 next_eligible_at_ms: Some(next_eligible_at_ms),
                 failure: reason,
             });
@@ -622,8 +717,9 @@ impl CloudSignalRuntime {
         &self,
         pairing: &PairingReference,
         issued_at_secs: u64,
-    ) -> anyhow::Result<Option<SignalDeliveryOutcome>> {
+    ) -> anyhow::Result<Option<(String, SignalDeliveryOutcome)>> {
         let cloud_event_id = *Uuid::new_v4().as_bytes();
+        let cloud_event_id_text = Uuid::from_bytes(cloud_event_id).hyphenated().to_string();
         match &pairing.auth {
             PairingAuth::Ed25519 {
                 signing_key_version,
@@ -644,12 +740,15 @@ impl CloudSignalRuntime {
                 self.metrics
                     .signals_attempted
                     .fetch_add(1, Ordering::Relaxed);
-                Ok(Some(
+                Ok(Some((
+                    cloud_event_id_text,
                     self.transport.send_signal(&pairing.service_origin, &body),
-                ))
+                )))
             }
-            PairingAuth::BearerToken { token_reference } => {
-                let Ok(token) = self.resolve_bearer_token(token_reference) else {
+            PairingAuth::BearerToken {
+                token_reference, ..
+            } => {
+                let Ok((token, _)) = self.resolve_cached_bearer_token(token_reference) else {
                     return Ok(None);
                 };
                 let body =
@@ -657,10 +756,10 @@ impl CloudSignalRuntime {
                 self.metrics
                     .signals_attempted
                     .fetch_add(1, Ordering::Relaxed);
-                Ok(Some(self.transport.send_bearer_json_signal(
-                    &pairing.service_origin,
-                    &token,
-                    &body,
+                Ok(Some((
+                    cloud_event_id_text,
+                    self.transport
+                        .send_bearer_json_signal(&pairing.service_origin, &token, &body),
                 )))
             }
         }
@@ -673,12 +772,14 @@ impl CloudSignalRuntime {
     ) -> anyhow::Result<TestSignalOutcome> {
         let issued_at_secs = u64::try_from(effective_now_ms.max(0) / 1_000)
             .expect("non-negative Unix seconds must fit in u64");
-        let Some(outcome) = self.dispatch_test_signal(pairing, issued_at_secs)? else {
+        let Some((cloud_event_id, outcome)) = self.dispatch_test_signal(pairing, issued_at_secs)?
+        else {
             let failure = self
                 .state
                 .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, effective_now_ms)?;
             return Ok(TestSignalOutcome {
                 accepted: false,
+                cloud_event_id: None,
                 next_eligible_at_ms: None,
                 failure,
             });
@@ -703,6 +804,7 @@ impl CloudSignalRuntime {
         };
         Ok(TestSignalOutcome {
             accepted,
+            cloud_event_id: Some(cloud_event_id),
             next_eligible_at_ms,
             failure,
         })
@@ -718,12 +820,38 @@ impl CloudSignalRuntime {
         self.state.resolve_alias(cloud_event_id, raw_now_ms)
     }
 
+    /// Returns the stricter expiry timestamp (`min(config, jwt.exp)`) for bearer mode.
+    pub fn effective_token_expires_at(&self) -> Option<i64> {
+        let current = self.settings();
+        let token_ref = current.relay_token.as_deref()?;
+        let jwt_exp = self
+            .resolve_cached_bearer_token(token_ref)
+            .ok()
+            .and_then(|(_, exp)| exp);
+        effective_relay_token_expires_at(current.relay_token_expires_at, jwt_exp)
+    }
+
     /// Returns the bounded health and suppression snapshot for status reporting.
     pub fn status(&self, raw_now_ms: i64) -> CloudStatusSnapshot {
         let _ = self.flush_staged();
         let current = self.settings();
-        self.state
-            .status_snapshot(current.enabled, current.is_paired(), raw_now_ms)
+        let now_secs = raw_now_ms.max(0) / 1_000;
+        let token_expired = current.relay_token.as_deref().is_some_and(|token_ref| {
+            let jwt_exp = self
+                .resolve_cached_bearer_token(token_ref)
+                .ok()
+                .and_then(|(_, exp)| exp);
+            is_expired(
+                effective_relay_token_expires_at(current.relay_token_expires_at, jwt_exp),
+                now_secs,
+            )
+        });
+        self.state.status_snapshot_with_expiry(
+            current.enabled,
+            current.is_paired(),
+            token_expired,
+            raw_now_ms,
+        )
     }
 
     /// Returns a bounded counter snapshot for Prometheus metrics exposition.
@@ -745,28 +873,116 @@ impl CloudSignalRuntime {
         &self.state
     }
 
+    fn take_staged(&self) -> Option<StagedCloudEvent> {
+        self.staged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    fn record_replaced_metric(&self, outcome: EnqueueOutcome) {
+        if outcome.replaced_previous {
+            self.metrics
+                .signals_replaced
+                .fetch_add(1, Ordering::Relaxed);
+            self.metrics
+                .signals_suppressed
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn notify_worker(&self) {
+        let (lock, condvar) = &*self.wakeup;
+        let mut notified = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *notified = true;
+        drop(notified);
+        condvar.notify_all();
+    }
+
+    fn wait_for_work(&self, max_wait: Duration) {
+        let (lock, condvar) = &*self.wakeup;
+        let guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut guard, _) = condvar
+            .wait_timeout_while(guard, max_wait, |notified| !*notified)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = false;
+    }
+
+    fn next_wait_duration(&self, raw_now_ms: i64) -> Duration {
+        let current = self.settings();
+        self.state
+            .next_wakeup_at_ms(current.enabled, current.is_paired(), raw_now_ms)
+            .map_or(CLOUD_WORKER_MAX_WAIT, |wake_at| {
+                let delta_ms = wake_at.saturating_sub(raw_now_ms).max(0);
+                let wait = u64::try_from(delta_ms).unwrap_or(u64::MAX);
+                Duration::from_millis(wait).min(CLOUD_WORKER_MAX_WAIT)
+            })
+    }
+
     fn resolve_signing_seed(&self, signing_key_reference: &str) -> anyhow::Result<SigningSeed> {
         let resolved = config::resolve_secret_references(&self.config_path, signing_key_reference)?;
         SigningSeed::parse(&resolved)
     }
 
-    fn resolve_bearer_token(&self, token_reference: &str) -> anyhow::Result<RelayBearerToken> {
+    fn resolve_cached_bearer_token(
+        &self,
+        token_reference: &str,
+    ) -> anyhow::Result<(RelayBearerToken, Option<i64>)> {
+        let secrets_file = config::secrets_path(&self.config_path);
+        let fingerprint = config::secrets_store::secrets_file_fingerprint(&secrets_file)
+            .ok()
+            .flatten();
+        {
+            let guard = self
+                .cached_bearer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = guard.as_ref()
+                && cached.token_reference == token_reference
+                && cached.fingerprint == fingerprint
+            {
+                return Ok((cached.token.clone(), cached.jwt_exp));
+            }
+        }
         let resolved = config::resolve_secret_references(&self.config_path, token_reference)?;
-        RelayBearerToken::parse(&resolved)
+        let token = RelayBearerToken::parse(&resolved)?;
+        let jwt_exp = extract_jwt_exp(token.as_str());
+        let mut guard = self
+            .cached_bearer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(CachedBearerToken {
+            token_reference: token_reference.to_owned(),
+            fingerprint,
+            token: token.clone(),
+            jwt_exp,
+        });
+        drop(guard);
+        Ok((token, jwt_exp))
     }
+}
+
+fn is_expired(effective_expires_at: Option<i64>, now_secs: i64) -> bool {
+    effective_expires_at.is_some_and(|exp| now_secs >= exp)
 }
 
 /// Dedicated background worker loop for Keeppeek Service signals, isolated from other channels.
 pub struct CloudSignalWorker {
     shutdown: Arc<AtomicBool>,
+    wakeup: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CloudSignalWorker {
-    /// Spawns one bounded worker thread that drains due cloud intents until shut down.
+    /// Spawns one bounded worker thread woken immediately via `Condvar` when events stage.
     pub fn start(runtime: CloudSignalRuntime) -> anyhow::Result<Self> {
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = shutdown.clone();
+        let wakeup = Arc::clone(&runtime.wakeup);
         let thread = std::thread::Builder::new()
             .name("notification-keeppeek-service".to_owned())
             .spawn(move || {
@@ -774,14 +990,17 @@ impl CloudSignalWorker {
                     let jitter: f64 = rand::rng().random_range(0.0..=1.0);
                     match runtime.step_once(unix_time_ms(), jitter) {
                         Ok(true) => {}
-                        Ok(false) => std::thread::sleep(CLOUD_WORKER_IDLE_INTERVAL),
+                        Ok(false) => {
+                            let wait = runtime.next_wait_duration(unix_time_ms());
+                            runtime.wait_for_work(wait);
+                        }
                         Err(error) => {
                             tracing::warn!(
                                 event = "cloud_notification_worker_error",
                                 error = %error,
                                 "cloud notification worker step failed"
                             );
-                            std::thread::sleep(CLOUD_WORKER_IDLE_INTERVAL);
+                            runtime.wait_for_work(CLOUD_WORKER_MAX_WAIT);
                         }
                     }
                 }
@@ -789,6 +1008,7 @@ impl CloudSignalWorker {
             })?;
         Ok(Self {
             shutdown,
+            wakeup,
             thread: Some(thread),
         })
     }
@@ -800,6 +1020,13 @@ impl CloudSignalWorker {
 
     fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        let (lock, condvar) = &*self.wakeup;
+        let mut notified = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *notified = true;
+        drop(notified);
+        condvar.notify_all();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
@@ -830,7 +1057,9 @@ fn credential_fingerprint(config_path: &Path, auth: &PairingAuth) -> Option<[u8;
             hasher.update(b"ed25519\0");
             hasher.update(seed.as_bytes());
         }
-        PairingAuth::BearerToken { token_reference } => {
+        PairingAuth::BearerToken {
+            token_reference, ..
+        } => {
             let resolved = config::resolve_secret_references(config_path, token_reference).ok()?;
             let token = RelayBearerToken::parse(&resolved).ok()?;
             hasher.update(b"bearer\0");

@@ -110,9 +110,18 @@ pub fn set_secret_entry_with_lock(
     key: &str,
     value: &str,
 ) -> anyhow::Result<()> {
+    let _guard = lock_mutex(config_lock);
+    set_secret_entry_locked(secrets_path, key, value)
+}
+
+/// Inserts or updates `key` in `secrets_path` while the caller holds the config update lock.
+pub(crate) fn set_secret_entry_locked(
+    secrets_path: &Path,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<()> {
     validate_secret_key(key)?;
     validate_secret_value(value)?;
-    let _guard = lock_mutex(config_lock);
     let mut entries = read_secret_entries_locked(secrets_path)?;
     if !entries.contains_key(key) && entries.len() >= SECRET_ENTRIES_MAX {
         anyhow::bail!("secrets file cannot contain more than {SECRET_ENTRIES_MAX} entries");
@@ -169,8 +178,13 @@ pub fn remove_secret_entry_with_lock(
     config_lock: &Mutex<()>,
     key: &str,
 ) -> anyhow::Result<bool> {
-    validate_secret_key(key)?;
     let _guard = lock_mutex(config_lock);
+    remove_secret_entry_locked(secrets_path, key)
+}
+
+/// Removes `key` from `secrets_path` while the caller holds the config update lock.
+pub(crate) fn remove_secret_entry_locked(secrets_path: &Path, key: &str) -> anyhow::Result<bool> {
+    validate_secret_key(key)?;
     if !secrets_path.exists() {
         return Ok(false);
     }
