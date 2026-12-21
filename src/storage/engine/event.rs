@@ -84,7 +84,7 @@ fn enqueue_event_input(
     let main_slot = if optional_main {
         match OptionalMainSlot::reserve(tx) {
             Ok(slot) => Some(slot),
-            Err(()) => return Err(identity.storage_key),
+            Err(()) => return Err(identity.storage_key.clone()),
         }
     } else {
         None
@@ -102,7 +102,7 @@ fn enqueue_event_input(
         if optional_main { 512 } else { 1024 },
     ) {
         Ok(input) => input,
-        Err(_) => return Err(identity.storage_key),
+        Err(_) => return Err(identity.storage_key.clone()),
     };
     tx.tx
         .try_send(Command::EventInput {
@@ -117,7 +117,7 @@ fn enqueue_event_input(
             let Command::EventInput { identity, .. } = command else {
                 unreachable!("only event input was sent")
             };
-            identity.storage_key
+            identity.storage_key.clone()
         })
 }
 

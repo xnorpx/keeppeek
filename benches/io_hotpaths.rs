@@ -42,7 +42,8 @@ use std::{
 
 rallocator::rallocator!(backend = dynamic, default = snmalloc);
 
-const BUFFER_CAPACITY_PER_THREAD: usize = 1_048_576;
+// 65,536 events (~21 MiB/thread) keeps multi-threaded HTTP workloads inside 7.6 GiB VMs.
+const BUFFER_CAPACITY_PER_THREAD: usize = 65_536;
 
 #[derive(Default)]
 struct IoCounters {
@@ -404,7 +405,10 @@ fn bench_mp4_read_and_samples(fmp4_path: &Path) -> String {
     let counters = Arc::new(IoCounters::default());
     let file = File::open(fmp4_path).expect("open seeded fmp4");
     let size = file.metadata().expect("fmp4 metadata").len();
-    let reader = BufReader::with_capacity(64 * 1024, CountingIo::new(file, counters.clone()));
+    let reader = BufReader::with_capacity(
+        mp4::READ_MP4_BUFFER_BYTES,
+        CountingIo::new(file, counters.clone()),
+    );
     let mut mp4 = Mp4Reader::read_header(reader, size).expect("read fmp4 header");
     let track_ids: Vec<(u32, u32)> = mp4
         .tracks()
@@ -427,6 +431,65 @@ fn bench_mp4_read_and_samples(fmp4_path: &Path) -> String {
     format!(
         "samples={total_samples} payload_mib={:.2} reads={} seeks={} os_read_mib={:.2}",
         total_payload as f64 / 1_048_576.0,
+        io.reads,
+        io.seeks,
+        io.read_bytes as f64 / 1_048_576.0,
+    )
+}
+
+fn bench_mp4_read_samples_arena(fmp4_path: &Path) -> String {
+    let counters = Arc::new(IoCounters::default());
+    let file = File::open(fmp4_path).expect("open seeded fmp4");
+    let size = file.metadata().expect("fmp4 metadata").len();
+    let reader = BufReader::with_capacity(
+        mp4::READ_MP4_BUFFER_BYTES,
+        CountingIo::new(file, counters.clone()),
+    );
+    let mut mp4 = Mp4Reader::read_header(reader, size).expect("read fmp4 header");
+    let track_ids: Vec<(u32, u32)> = mp4
+        .tracks()
+        .values()
+        .map(|track| (track.track_id(), track.sample_count()))
+        .collect();
+    let mut arena = bytes::BytesMut::new();
+    let mut total_samples = 0u64;
+    let mut total_payload = 0u64;
+    for (track_id, count) in track_ids {
+        for sample_id in 1..=count {
+            let sample = mp4
+                .read_sample_into(track_id, sample_id, &mut arena)
+                .expect("read sample")
+                .expect("sample exists");
+            total_samples += 1;
+            total_payload += sample.bytes.len() as u64;
+        }
+    }
+    let io = counters.snapshot();
+    format!(
+        "samples={total_samples} payload_mib={:.2} reads={} seeks={} os_read_mib={:.2}",
+        total_payload as f64 / 1_048_576.0,
+        io.reads,
+        io.seeks,
+        io.read_bytes as f64 / 1_048_576.0,
+    )
+}
+
+fn bench_mp4_read_header(fmp4_path: &Path, iterations: usize) -> String {
+    let counters = Arc::new(IoCounters::default());
+    let mut fragments = 0usize;
+    for _ in 0..iterations {
+        let file = File::open(fmp4_path).expect("open seeded fmp4");
+        let size = file.metadata().expect("fmp4 metadata").len();
+        let reader = BufReader::with_capacity(
+            mp4::READ_MP4_BUFFER_BYTES,
+            CountingIo::new(file, counters.clone()),
+        );
+        let mp4 = Mp4Reader::read_header(reader, size).expect("read fmp4 header");
+        fragments = mp4.moofs.len();
+    }
+    let io = counters.snapshot();
+    format!(
+        "iterations={iterations} fragments={fragments} reads={} seeks={} os_read_mib={:.2}",
         io.reads,
         io.seeks,
         io.read_bytes as f64 / 1_048_576.0,
@@ -929,6 +992,16 @@ fn bench_fake_rtsp_camera_udp() -> String {
     });
     let url = server.high_resolution_url();
     let (rtp, rtcp, client_port) = bind_loopback_udp_pair();
+    let set_udp_rcvbuf = |sock: &UdpSocket| {
+        let sock_ref = socket2::SockRef::from(sock);
+        for size in [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024] {
+            if sock_ref.set_recv_buffer_size(size).is_ok() {
+                break;
+            }
+        }
+    };
+    set_udp_rcvbuf(&rtp);
+    set_udp_rcvbuf(&rtcp);
     let poller = Poller::new().expect("create poller");
     let mode = if poller.supports_level() {
         PollMode::Level
@@ -1072,6 +1145,27 @@ fn bench_fake_rtsp_camera_udp() -> String {
                 _ => {}
             }
         }
+        // Drain TCP control responses before UDP media so PLAY 200 OK activates the stream
+        // before processing an unpaced loopback RTP burst.
+        if tcp_ready && let Some((connection, tcp)) = &mut stream {
+            match tcp.read(&mut read_buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    client
+                        .handle_input(Input::TcpData {
+                            time: now_time(),
+                            connection: *connection,
+                            data: &read_buf[..n],
+                        })
+                        .unwrap();
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("RTSP TCP read error: {e}"),
+            }
+            if mode == PollMode::Oneshot {
+                let _ = poller.modify_with_mode(tcp, PollEvent::readable(0), mode);
+            }
+        }
         if rtp_ready {
             loop {
                 match rtp.recv(&mut udp_buf) {
@@ -1087,6 +1181,16 @@ fn bench_fake_rtsp_camera_udp() -> String {
                             .unwrap();
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
                     Err(e) => panic!("UDP RTP recv error: {e}"),
                 }
             }
@@ -1108,30 +1212,21 @@ fn bench_fake_rtsp_camera_udp() -> String {
                             .unwrap();
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
                     Err(e) => panic!("UDP RTCP recv error: {e}"),
                 }
             }
             if mode == PollMode::Oneshot {
                 let _ = poller.modify_with_mode(&rtcp, PollEvent::readable(2), mode);
-            }
-        }
-        if tcp_ready && let Some((connection, tcp)) = &mut stream {
-            match tcp.read(&mut read_buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    client
-                        .handle_input(Input::TcpData {
-                            time: now_time(),
-                            connection: *connection,
-                            data: &read_buf[..n],
-                        })
-                        .unwrap();
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => panic!("RTSP TCP read error: {e}"),
-            }
-            if mode == PollMode::Oneshot {
-                let _ = poller.modify_with_mode(tcp, PollEvent::readable(0), mode);
             }
         }
     }
@@ -1181,6 +1276,12 @@ fn main() {
     });
     run_workload(&filter, "mp4_read_header_and_samples", || {
         bench_mp4_read_and_samples(&read_path)
+    });
+    run_workload(&filter, "mp4_read_header_only", || {
+        bench_mp4_read_header(&read_path, 20)
+    });
+    run_workload(&filter, "mp4_read_samples_arena", || {
+        bench_mp4_read_samples_arena(&read_path)
     });
     run_workload(&filter, "stored_fragment_normalize", || {
         bench_stored_fragment_normalize(&frag_unmodified, &frag_desc2)

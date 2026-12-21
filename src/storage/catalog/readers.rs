@@ -3,7 +3,11 @@
 use super::{CatalogMediaFragment, CatalogMediaObjectLocation, Command, RecordingCatalogHandle};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak, mpsc},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
 };
 
 const MAX_LOCATIONS: usize = 4096;
@@ -25,6 +29,7 @@ impl std::error::Error for MoveWorkerActive {}
 #[derive(Default)]
 pub struct Registry {
     active: Mutex<BTreeMap<Key, usize>>,
+    active_count: AtomicUsize,
     moves: Mutex<BTreeMap<String, Weak<()>>>,
     authority: Weak<super::authority::Lease>,
 }
@@ -33,9 +38,14 @@ impl Registry {
     pub(super) fn new(authority: &Arc<super::authority::Lease>) -> Self {
         Self {
             active: Mutex::new(BTreeMap::new()),
+            active_count: AtomicUsize::new(0),
             moves: Mutex::new(BTreeMap::new()),
             authority: Arc::downgrade(authority),
         }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.active_count.load(Ordering::Acquire) == 0 && !self.active.is_poisoned()
     }
 
     fn lock_moves(&self) -> anyhow::Result<std::sync::MutexGuard<'_, BTreeMap<String, Weak<()>>>> {
@@ -79,6 +89,9 @@ impl Registry {
 
     /// Fail closed when a reader holds this object or its destination path.
     pub(crate) fn conflicts(&self, recording_id: &str, path: &str) -> anyhow::Result<bool> {
+        if self.is_idle() {
+            return Ok(false);
+        }
         let active = self
             .active
             .lock()
@@ -111,6 +124,9 @@ impl Registry {
                 .all(|key| active.get(key).is_none_or(|count| *count < usize::MAX)),
             "recording reader count overflow"
         );
+        // Publish non-zero count before inserting so is_idle() never skips checks during mutation or unwind.
+        self.active_count
+            .store(active.len() + additional, Ordering::Release);
         for key in &keys {
             *active.entry(key.clone()).or_default() += 1;
         }
@@ -155,6 +171,9 @@ impl Drop for LeaseSet {
                 }
             }
         }
+        self.registry
+            .active_count
+            .store(active.len(), Ordering::Release);
     }
 }
 
@@ -581,16 +600,13 @@ pub(super) async fn execute(
 }
 
 async fn frame_catalog_revision(connection: &turso::Connection) -> anyhow::Result<u64> {
-    let mut rows = connection
-        .query(
-            "SELECT revision FROM recording_catalog_state WHERE id = 1",
-            (),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("missing recording catalog revision"))?;
+    let row = super::query_optional_row_cached(
+        connection,
+        "SELECT revision FROM recording_catalog_state WHERE id = 1",
+        (),
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("missing recording catalog revision"))?;
     super::to_u64(row.get(0)?, "recording catalog revision")
 }
 
@@ -683,20 +699,17 @@ async fn volume_lease(
     registry: &Arc<Registry>,
     location: &super::locations::Location,
 ) -> anyhow::Result<LeaseSet> {
-    let mut rows = connection
-        .query(
-            "SELECT root FROM storage_volume_bindings WHERE id=?1 AND generation=?2",
-            turso::params![
-                location.volume.clone(),
-                super::to_i64(location.generation, "volume generation")?
-            ],
-        )
-        .await?;
-    let root = rows
-        .next()
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("media volume binding disappeared"))?
-        .get::<String>(0)?;
+    let root = super::query_optional_row_cached(
+        connection,
+        "SELECT root FROM storage_volume_bindings WHERE id=?1 AND generation=?2",
+        turso::params![
+            location.volume.clone(),
+            super::to_i64(location.generation, "volume generation")?
+        ],
+    )
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("media volume binding disappeared"))?
+    .get::<String>(0)?;
     let path = std::path::Path::new(&root).join(&location.relative_key);
     let keys = BTreeSet::from([(
         location.object.id.clone(),
@@ -720,19 +733,19 @@ async fn owned_locations(
                 archive.path().to_string_lossy() == path,
                 "recording archive location changed"
             );
-            let mut claims = connection.query(
+            let claim = super::query_optional_row_cached(
+                connection,
                 "SELECT 1 FROM recording_files r WHERE r.id=?1 AND r.cleanup_pending=0
                  AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id=r.id AND active=1)",
                 [id.as_str()],
-            ).await?;
-            anyhow::ensure!(
-                claims.next().await?.is_some(),
-                "archive recording is unavailable"
-            );
+            )
+            .await?;
+            anyhow::ensure!(claim.is_some(), "archive recording is unavailable");
             owned.insert((id, path));
             continue;
         }
-        let mut rows = connection.query(
+        let row = super::query_optional_row_cached(
+            connection,
             // ponytail: Split object_id and destination_path probes so Turso seeks unique/partial indexes cleanly.
             "SELECT r.path, (r.finalized=1 OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.kind = 'recording' AND a.object_id = r.id AND a.state != 'cancelled')
                  OR EXISTS (SELECT 1 FROM storage_volume_allocations a WHERE a.destination_path = replace(r.path, char(92), '/') COLLATE NOCASE AND a.kind = 'recording' AND a.state != 'cancelled'))
@@ -746,10 +759,9 @@ async fn owned_locations(
              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE recording_id = r.id AND active = 1)
              AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims WHERE replace(path, char(92), '/') COLLATE NOCASE = replace(r.path, char(92), '/') AND active = 1)",
             [id.as_str()],
-        ).await?;
-        let row = rows.next().await?.ok_or_else(|| {
-            anyhow::anyhow!("recording reader location changed or is unavailable")
-        })?;
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("recording reader location changed or is unavailable"))?;
         anyhow::ensure!(
             same_primary_path(&row.get::<String>(0)?, &path),
             "recording reader location changed or is unavailable"
@@ -782,14 +794,20 @@ pub(super) async fn ensure_recording_idle(
     id: &str,
     destination: &str,
 ) -> anyhow::Result<()> {
+    if registry.is_idle() {
+        return Ok(());
+    }
     anyhow::ensure!(
         !registry.conflicts(id, destination)?,
         "recording has active readers"
     );
-    let mut rows = connection
-        .query("SELECT path FROM recording_files WHERE id = ?1", [id])
-        .await?;
-    if let Some(row) = rows.next().await? {
+    if let Some(row) = super::query_optional_row_cached(
+        connection,
+        "SELECT path FROM recording_files WHERE id = ?1",
+        [id],
+    )
+    .await?
+    {
         let path: String = row.get(0)?;
         anyhow::ensure!(
             !registry.conflicts(id, &path)?,
@@ -842,17 +860,31 @@ pub(super) async fn ensure_path_change_idle(
     id: &str,
     destination: &str,
 ) -> anyhow::Result<()> {
-    let mut rows = connection
-        .query("SELECT path FROM recording_files WHERE id = ?1", [id])
-        .await?;
-    if let Some(row) = rows.next().await? {
-        let old: String = row.get(0)?;
-        if old == destination {
-            return Ok(());
-        }
+    if registry.is_idle() {
+        return Ok(());
     }
-    drop(rows);
-    ensure_recording_idle(connection, registry, id, destination).await
+    let old = super::query_optional_row_cached(
+        connection,
+        "SELECT path FROM recording_files WHERE id = ?1",
+        [id],
+    )
+    .await?
+    .map(|row| row.get::<String>(0))
+    .transpose()?;
+    if old.as_deref() == Some(destination) {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !registry.conflicts(id, destination)?,
+        "recording has active readers"
+    );
+    if let Some(old) = old {
+        anyhow::ensure!(
+            !registry.conflicts(id, &old)?,
+            "recording has active readers"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

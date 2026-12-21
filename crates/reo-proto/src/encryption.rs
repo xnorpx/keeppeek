@@ -1,4 +1,4 @@
-use aes::Aes128;
+use aes::Aes128Enc;
 use cfb_mode::{
     Decryptor as CfbDecryptor, Encryptor as CfbEncryptor,
     cipher::{InnerIvInit, KeyInit},
@@ -19,10 +19,16 @@ pub fn bc_xor(data: &mut [u8], channel_id: u8) {
         *slot = BC_XOR_KEY[(skip + idx) & 7] ^ channel_id;
     }
     let key64 = u64::from_ne_bytes(rotated);
-    let (chunks, remainder) = data.as_chunks_mut::<8>();
-    for chunk in chunks {
-        let word = u64::from_ne_bytes(*chunk) ^ key64;
-        *chunk = word.to_ne_bytes();
+    let (blocks, tail) = data.as_chunks_mut::<64>();
+    for block in blocks {
+        let (words, _) = block.as_chunks_mut::<8>();
+        for word in words {
+            *word = (u64::from_ne_bytes(*word) ^ key64).to_ne_bytes();
+        }
+    }
+    let (words, remainder) = tail.as_chunks_mut::<8>();
+    for word in words {
+        *word = (u64::from_ne_bytes(*word) ^ key64).to_ne_bytes();
     }
     for (byte, &mask) in remainder.iter_mut().zip(rotated.iter()) {
         *byte ^= mask;
@@ -61,11 +67,11 @@ pub fn credential_hash(nonce: &str, value: &str) -> [u8; 31] {
     result
 }
 
-/// Holds a derived 16-byte key and expanded AES-128 schedule for CFB encryption and decryption.
+/// Holds a derived 16-byte key and expanded AES-128 forward schedule for CFB encryption and decryption.
 #[derive(Clone)]
 pub struct AesCipherState {
     key: [u8; 16],
-    cipher: Aes128,
+    cipher: Aes128Enc,
 }
 
 impl std::fmt::Debug for AesCipherState {
@@ -76,7 +82,7 @@ impl std::fmt::Debug for AesCipherState {
 
 impl AesCipherState {
     pub fn new(key: [u8; 16]) -> Self {
-        let cipher = Aes128::new((&key).into());
+        let cipher = Aes128Enc::new((&key).into());
         Self { key, cipher }
     }
 
@@ -90,15 +96,19 @@ impl AesCipherState {
 
     /// Encrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn encrypt(&self, data: &mut [u8]) {
-        let encryptor =
-            CfbEncryptor::<Aes128>::inner_iv_init(self.cipher.clone(), (&AES_IV).into());
+        if data.is_empty() {
+            return;
+        }
+        let encryptor = CfbEncryptor::<&Aes128Enc>::inner_iv_init(&self.cipher, (&AES_IV).into());
         encryptor.encrypt(data);
     }
 
     /// Decrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn decrypt(&self, data: &mut [u8]) {
-        let decryptor =
-            CfbDecryptor::<Aes128>::inner_iv_init(self.cipher.clone(), (&AES_IV).into());
+        if data.is_empty() {
+            return;
+        }
+        let decryptor = CfbDecryptor::<&Aes128Enc>::inner_iv_init(&self.cipher, (&AES_IV).into());
         decryptor.decrypt(data);
     }
 }
@@ -288,5 +298,44 @@ mod tests {
         let key = [0x41u8; 16];
         let cipher = AesCipherState::new(key);
         assert_eq!(cipher.key(), &key);
+    }
+
+    #[test]
+    fn aes_decrypt_matches_cfb_mode_across_block_and_tail_boundaries() {
+        let cipher = AesCipherState::from_credentials("ABCDEF123456", "admin123");
+        for len in [
+            0usize, 1, 15, 16, 17, 31, 32, 127, 128, 129, 255, 256, 271, 4096,
+        ] {
+            let original: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8)
+                .collect();
+            let mut ciphertext = original.clone();
+            cipher.encrypt(&mut ciphertext);
+
+            let mut expected = ciphertext.clone();
+            let reference = CfbDecryptor::<aes::Aes128>::inner_iv_init(
+                aes::Aes128::new((&cipher.key).into()),
+                (&AES_IV).into(),
+            );
+            reference.decrypt(&mut expected);
+            assert_eq!(expected, original, "reference failed at len={len}");
+
+            let mut actual = ciphertext;
+            cipher.decrypt(&mut actual);
+            assert_eq!(actual, original, "decrypt mismatch at len={len}");
+        }
+    }
+
+    #[test]
+    fn xor_roundtrips_across_chunk_and_channel_boundaries() {
+        for channel in 0..=8u8 {
+            for len in [0usize, 1, 7, 8, 9, 63, 64, 65, 127, 128, 135, 1024] {
+                let original: Vec<u8> = (0..len).map(|i| (i * 13 + 7) as u8).collect();
+                let mut data = original.clone();
+                bc_xor(&mut data, channel);
+                bc_xor(&mut data, channel);
+                assert_eq!(data, original, "channel={channel} len={len}");
+            }
+        }
     }
 }

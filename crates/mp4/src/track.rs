@@ -23,7 +23,8 @@ use crate::{
 use bytes::BytesMut;
 use std::{
     cmp,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, Read, Seek, SeekFrom, Write},
+    sync::Arc,
     time::Duration,
 };
 
@@ -131,11 +132,11 @@ impl From<Vp9Config> for TrackConfig {
     }
 }
 
-const FRAGMENT_INDEX_STRIDE: usize = 64;
+const FRAGMENT_INDEX_STRIDE: usize = 128;
 
 #[derive(Debug, Default)]
 struct SamplePrefixes {
-    // Each entry is the sum preceding sample 64, 128, ... within one trun.
+    // Each entry is the sum preceding sample 128, 256, ... within one trun.
     checkpoints: Box<[u64]>,
 }
 
@@ -202,7 +203,10 @@ struct SampleMeta {
 #[derive(Debug)]
 pub struct Mp4Track {
     pub trak: TrakBox,
-    pub trafs: Vec<TrafBox>,
+    /// Shares the reader's parsed fragments so tracks do not deep-copy sample tables.
+    moofs: Arc<[MoofBox]>,
+    /// `(moof index, traf index)` of each fragment of this track, in file order.
+    traf_refs: Vec<(u32, u32)>,
 
     // Fragmented Tracks Defaults.
     pub default_sample_duration: u32,
@@ -217,11 +221,12 @@ pub struct Mp4Track {
 }
 
 impl Mp4Track {
-    pub(crate) fn from(trak: &TrakBox) -> Self {
+    pub(crate) fn new(trak: &TrakBox, moofs: Arc<[MoofBox]>) -> Self {
         let trak = trak.clone();
         Self {
             trak,
-            trafs: Vec::new(),
+            moofs,
+            traf_refs: Vec::new(),
             default_sample_duration: 0,
             default_sample_size: 0,
             default_sample_flags: 0,
@@ -234,11 +239,53 @@ impl Mp4Track {
         }
     }
 
+    pub(crate) fn reserve_fragments(&mut self, count: usize) {
+        self.traf_refs.reserve_exact(count);
+        self.traf_sample_counts.reserve_exact(count);
+        self.traf_base_offsets.reserve_exact(count);
+    }
+
+    /// Records that fragment `traf_index` of moof `moof_index` belongs to this track.
+    pub(crate) fn push_traf(&mut self, moof_index: usize, traf_index: usize) -> Result<()> {
+        let traf = self
+            .moofs
+            .get(moof_index)
+            .and_then(|moof| moof.trafs.get(traf_index))
+            .ok_or(Error::InvalidData("fragment reference is out of range"))?;
+        assert_eq!(
+            traf.tfhd.track_id,
+            self.track_id(),
+            "fragment belongs to another track"
+        );
+        let index = |value: usize| {
+            u32::try_from(value).map_err(|_| Error::InvalidData("too many MP4 fragments"))
+        };
+        self.traf_refs
+            .push((index(moof_index)?, index(traf_index)?));
+        Ok(())
+    }
+
+    /// Returns this track's fragments in file order.
+    pub fn trafs(&self) -> impl ExactSizeIterator<Item = &TrafBox> + '_ {
+        (0..self.traf_refs.len()).map(|index| self.traf(index))
+    }
+
+    fn traf(&self, index: usize) -> &TrafBox {
+        let (moof, traf) = self.traf_refs[index];
+        &self.moofs[moof as usize].trafs[traf as usize]
+    }
+
+    pub(crate) const fn is_fragmented(&self) -> bool {
+        !self.traf_refs.is_empty()
+    }
+
     pub(crate) fn precompute_fragmented_caches(&mut self) -> Result<()> {
         let mut running_time = 0u64;
         let mut total_size = 0u64;
         self.fragment_indexes.clear();
-        for traf in &self.trafs {
+        self.fragment_indexes.reserve_exact(self.traf_refs.len());
+        for traf_index in 0..self.traf_refs.len() {
+            let traf = self.traf(traf_index);
             let start = traf
                 .tfdt
                 .as_ref()
@@ -578,7 +625,7 @@ impl Mp4Track {
     }
 
     pub fn sample_count(&self) -> u32 {
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             self.traf_sample_counts.last().copied().unwrap_or(0)
         } else {
             self.trak.mdia.minf.stbl.stsz.sample_count
@@ -670,11 +717,11 @@ impl Mp4Track {
                 sample_id,
             ));
         }
-        let index = if !self.trafs.is_empty() {
+        let index = if self.is_fragmented() {
             let (traf_index, _) = self
                 .find_traf_idx_and_sample_idx(sample_id)
                 .ok_or_else(|| Error::BoxInTrafNotFound(self.track_id(), BoxType::TrafBox))?;
-            self.trafs[traf_index]
+            self.traf(traf_index)
                 .tfhd
                 .sample_description_index
                 .unwrap_or(self.default_sample_description_index)
@@ -743,7 +790,7 @@ impl Mp4Track {
 
     pub(crate) fn source_rtp_time(&self, sample_id: u32) -> Option<SourceRtpTime> {
         let (traf, index) = self.find_traf_idx_and_sample_idx(sample_id)?;
-        self.trafs[traf].source_timing.sample(index)
+        self.traf(traf).source_timing.sample(index)
     }
 
     /// return `(traf_idx, sample_idx_in_trun)`
@@ -766,9 +813,9 @@ impl Mp4Track {
     }
 
     fn sample_size(&self, sample_id: u32) -> Result<u32> {
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
-                let traf = &self.trafs[traf_idx];
+                let traf = self.traf(traf_idx);
                 if let Some(trun) = &traf.trun
                     && let Some(size) = trun.sample_sizes.get(sample_idx)
                 {
@@ -800,7 +847,7 @@ impl Mp4Track {
     }
 
     fn total_sample_size(&self) -> u64 {
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             return self.fragmented_total_size;
         }
 
@@ -817,9 +864,9 @@ impl Mp4Track {
     }
 
     pub fn sample_offset(&self, sample_id: u32) -> Result<u64> {
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
-                let traf = &self.trafs[traf_idx];
+                let traf = self.traf(traf_idx);
                 let mut offset = self
                     .traf_base_offsets
                     .get(traf_idx)
@@ -893,9 +940,9 @@ impl Mp4Track {
         let mut sample_count: u32 = 1;
         let mut elapsed = 0;
 
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
-                let traf = &self.trafs[traf_idx];
+                let traf = self.traf(traf_idx);
                 let mut start_time = self.fragment_indexes[traf_idx].start;
 
                 let default_duration = traf
@@ -949,7 +996,7 @@ impl Mp4Track {
     }
 
     fn composition_offset(&self, sample_id: u32) -> Result<i64> {
-        let (version, bits) = if self.trafs.is_empty() {
+        let (version, bits) = if !self.is_fragmented() {
             let Some(ctts) = &self.trak.mdia.minf.stbl.ctts else {
                 return Ok(0);
             };
@@ -964,7 +1011,8 @@ impl Mp4Track {
                 .ok_or_else(|| {
                     Error::EntryInTrunNotFound(self.track_id(), BoxType::TrunBox, sample_id)
                 })?;
-            let trun = self.trafs[traf_index]
+            let trun = self
+                .traf(traf_index)
                 .trun
                 .as_ref()
                 .ok_or_else(|| Error::BoxInTrafNotFound(self.track_id(), BoxType::TrunBox))?;
@@ -985,7 +1033,7 @@ impl Mp4Track {
 
     /// Looks up one-based sample timing without reading or allocating encoded sample data.
     pub fn sample_timing(&self, sample_id: u32) -> Result<Option<Mp4SampleTiming>> {
-        if !self.trafs.is_empty() && self.trak.mdia.minf.stbl.stsz.sample_count > 0 {
+        if self.is_fragmented() && self.trak.mdia.minf.stbl.stsz.sample_count > 0 {
             return Err(Error::InvalidData(
                 "exact timing of hybrid sample-table and fragmented tracks is unsupported",
             ));
@@ -1009,9 +1057,9 @@ impl Mp4Track {
     }
 
     pub(crate) fn is_sync_sample(&self, sample_id: u32) -> bool {
-        if !self.trafs.is_empty() {
+        if self.is_fragmented() {
             if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
-                let traf = &self.trafs[traf_idx];
+                let traf = self.traf(traf_idx);
                 let mut flags = traf
                     .tfhd
                     .default_sample_flags
@@ -1059,7 +1107,7 @@ impl Mp4Track {
         let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) else {
             return Err(Error::BoxInTrafNotFound(self.track_id(), BoxType::TrafBox));
         };
-        let traf = &self.trafs[traf_idx];
+        let traf = self.traf(traf_idx);
         let base_offset = self
             .traf_base_offsets
             .get(traf_idx)
@@ -1140,14 +1188,82 @@ impl Mp4Track {
         }))
     }
 
+    /// Reads one sample. `read_payload` reads exactly the given number of payload bytes.
     pub(crate) fn read_sample_at<R: Read + Seek>(
         &self,
         reader: &mut R,
         stream_end: u64,
         reader_pos: &mut Option<u64>,
         sample_id: u32,
+        read_payload: impl FnOnce(&mut R, usize) -> std::io::Result<Bytes>,
     ) -> Result<Option<Mp4Sample>> {
-        let meta = if !self.trafs.is_empty() {
+        self.read_sample_at_with_seek(
+            reader,
+            stream_end,
+            reader_pos,
+            sample_id,
+            seek_cached,
+            read_payload,
+        )
+    }
+
+    /// Reads one sample from a buffered reader, consuming small forward gaps without `lseek`.
+    pub(crate) fn read_sample_at_buffered<R: BufRead + Seek>(
+        &self,
+        reader: &mut R,
+        stream_end: u64,
+        reader_pos: &mut Option<u64>,
+        sample_id: u32,
+        read_payload: impl FnOnce(&mut R, usize) -> std::io::Result<Bytes>,
+    ) -> Result<Option<Mp4Sample>> {
+        self.read_sample_at_with_seek(
+            reader,
+            stream_end,
+            reader_pos,
+            sample_id,
+            seek_cached_buffered,
+            read_payload,
+        )
+    }
+
+    fn read_sample_at_with_seek<R: Read + Seek>(
+        &self,
+        reader: &mut R,
+        stream_end: u64,
+        reader_pos: &mut Option<u64>,
+        sample_id: u32,
+        seek_to: impl FnOnce(&mut R, &mut Option<u64>, u64) -> Result<()>,
+        read_payload: impl FnOnce(&mut R, usize) -> std::io::Result<Bytes>,
+    ) -> Result<Option<Mp4Sample>> {
+        let Some(meta) = self.locate_sample(stream_end, sample_id)? else {
+            return Ok(None);
+        };
+        let sample_end = meta.offset + u64::from(meta.size);
+        let payload_len = usize::try_from(meta.size)
+            .map_err(|_| Error::InvalidData("sample size exceeds addressable memory"))?;
+        seek_to(reader, reader_pos, meta.offset)?;
+        // Clear cached cursor before reading so partial/failed reads force an absolute seek next time.
+        *reader_pos = None;
+        let bytes = read_payload(reader, payload_len)?;
+        assert_eq!(
+            bytes.len(),
+            payload_len,
+            "payload reader returned a wrong length"
+        );
+        *reader_pos = Some(sample_end);
+
+        Ok(Some(Mp4Sample {
+            start_time: meta.start_time,
+            duration: meta.duration,
+            rendering_offset: meta.rendering_offset,
+            is_sync: meta.is_sync,
+            bytes,
+        }))
+    }
+
+    /// Returns the location and timing of a present sample that ends inside the stream.
+    fn locate_sample(&self, stream_end: u64, sample_id: u32) -> Result<Option<SampleMeta>> {
+        let meta = if self.is_fragmented() {
             let Some(meta) = self.fragmented_sample_meta(sample_id)? else {
                 return Ok(None);
             };
@@ -1188,45 +1304,7 @@ impl Mp4Track {
                 is_sync: header.is_sync,
             }
         };
-
-        let sample_end = meta.offset + u64::from(meta.size);
-        let alloc_size = usize::try_from(meta.size)
-            .map_err(|_| Error::InvalidData("sample size exceeds addressable memory"))?;
-
-        if *reader_pos != Some(meta.offset) {
-            let sought = match *reader_pos {
-                Some(current) => {
-                    if let Ok(delta) = i64::try_from(i128::from(meta.offset) - i128::from(current))
-                    {
-                        reader.seek(SeekFrom::Current(delta))
-                    } else {
-                        reader.seek(SeekFrom::Start(meta.offset))
-                    }
-                }
-                None => reader.seek(SeekFrom::Start(meta.offset)),
-            };
-            match sought {
-                Ok(pos) => *reader_pos = Some(pos),
-                Err(error) => {
-                    *reader_pos = None;
-                    return Err(error.into());
-                }
-            }
-        }
-
-        let mut buffer = vec![0x0u8; alloc_size];
-        // Clear cached cursor before read_exact so partial/failed reads force an absolute seek next time.
-        *reader_pos = None;
-        reader.read_exact(&mut buffer)?;
-        *reader_pos = Some(sample_end);
-
-        Ok(Some(Mp4Sample {
-            start_time: meta.start_time,
-            duration: meta.duration,
-            rendering_offset: meta.rendering_offset,
-            is_sync: meta.is_sync,
-            bytes: Bytes::from(buffer),
-        }))
+        Ok(Some(meta))
     }
 
     /// Returns timing and sync metadata without reading or allocating the encoded payload.
@@ -1249,6 +1327,69 @@ impl Mp4Track {
             is_sync,
             bytes: Bytes::new(),
         }))
+    }
+}
+
+/// Forward gaps up to this size consume via `BufRead` instead of discarding `BufReader` on `seek`.
+const SMALL_SAMPLE_SKIP_BYTES: u64 = 16 * 1024;
+
+fn seek_cached_buffered<R: BufRead + Seek>(
+    reader: &mut R,
+    reader_pos: &mut Option<u64>,
+    offset: u64,
+) -> Result<()> {
+    if *reader_pos == Some(offset) {
+        return Ok(());
+    }
+    if let Some(current) = *reader_pos
+        && offset > current
+        && offset - current <= SMALL_SAMPLE_SKIP_BYTES
+    {
+        *reader_pos = None;
+        let mut remaining = (offset - current) as usize;
+        while remaining > 0 {
+            let chunk = match reader.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if chunk.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "failed to skip to sample offset",
+                )
+                .into());
+            }
+            let take = chunk.len().min(remaining);
+            reader.consume(take);
+            remaining -= take;
+        }
+        *reader_pos = Some(offset);
+        return Ok(());
+    }
+    seek_cached(reader, reader_pos, offset)
+}
+
+fn seek_cached<R: Seek>(reader: &mut R, reader_pos: &mut Option<u64>, offset: u64) -> Result<()> {
+    if *reader_pos == Some(offset) {
+        return Ok(());
+    }
+    let sought = match *reader_pos {
+        Some(current) => match i64::try_from(i128::from(offset) - i128::from(current)) {
+            Ok(delta) => reader.seek(SeekFrom::Current(delta)),
+            Err(_) => reader.seek(SeekFrom::Start(offset)),
+        },
+        None => reader.seek(SeekFrom::Start(offset)),
+    };
+    match sought {
+        Ok(pos) => {
+            *reader_pos = Some(pos);
+            Ok(())
+        }
+        Err(error) => {
+            *reader_pos = None;
+            Err(error.into())
+        }
     }
 }
 
@@ -1651,11 +1792,13 @@ mod tests {
             sample_count: 1,
             ..StszBox::default()
         };
-        let track = Mp4Track::from(&trak);
+        let track = Mp4Track::new(&trak, Arc::default());
         let mut reader = Cursor::new(vec![0u8; 16]);
         let mut pos = Some(0);
         let err = track
-            .read_sample_at(&mut reader, 16, &mut pos, 1)
+            .read_sample_at(&mut reader, 16, &mut pos, 1, |_, _| {
+                unreachable!("oversized samples must fail before the payload read")
+            })
             .unwrap_err();
         assert!(matches!(err, Error::InvalidData(_)));
     }

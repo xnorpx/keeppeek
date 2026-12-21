@@ -2331,17 +2331,20 @@ fn record_buffered_baichuan_frames(
         FlowDirection::ClientToServer => "client_to_server",
         FlowDirection::ServerToClient => "server_to_client",
     };
-    while let Ok(Some(msg)) = reader.try_parse_message() {
+    while let Ok(Some(msg)) =
+        reader.try_parse_message_with(|cap| crate::buffer_pool::take(cap).into_raw_vec())
+    {
+        let body = crate::buffer_pool::adopt(msg.body);
         let is_login = msg.header.msg_id == reo_proto::COMMAND_LOGIN;
         if !ctx.req.include_raw_auth {
-            let wire = serialize_baichuan_packet_for_pcap(&msg.header, &msg.body, is_login);
+            let wire = serialize_baichuan_packet_for_pcap(&msg.header, &body, is_login);
             ctx.write_tcp_pcap(flow, dir, &wire, comment)?;
         }
         if out.len() >= 128 {
             continue;
         }
-        let xml = (!msg.body.is_empty() && msg.body.starts_with(b"<")).then(|| {
-            let text = String::from_utf8_lossy(&msg.body).into_owned();
+        let xml = (!body.is_empty() && body.starts_with(b"<")).then(|| {
+            let text = String::from_utf8_lossy(&body).into_owned();
             if ctx.req.include_raw_auth {
                 text
             } else {
@@ -2349,7 +2352,7 @@ fn record_buffered_baichuan_frames(
             }
         });
         let b64 = (xml.is_none() && (ctx.req.include_raw_auth || !is_login))
-            .then(|| BASE64.encode(&msg.body));
+            .then(|| BASE64.encode(&body));
         out.push(ReoFrameTranscript {
             direction: direction_label.to_owned(),
             msg_id: msg.header.msg_id,
@@ -2367,7 +2370,7 @@ fn serialize_baichuan_packet_for_pcap(
     header: &PacketHeader,
     body: &[u8],
     redact_body: bool,
-) -> Vec<u8> {
+) -> crate::buffer_pool::PooledVec {
     let payload: &[u8] = if redact_body { b"[REDACTED]" } else { body };
     let mut hdr = *header;
     hdr.body_len = u32::try_from(payload.len()).unwrap_or(0);
@@ -2376,7 +2379,7 @@ fn serialize_baichuan_packet_for_pcap(
     }
     let mut hdr_buf = [0_u8; reo_proto::magic::HEADER_LEN_EXTENDED];
     let hlen = hdr.serialize(&mut hdr_buf);
-    let mut out = Vec::with_capacity(hlen + payload.len());
+    let mut out = crate::buffer_pool::take(hlen + payload.len());
     out.extend_from_slice(&hdr_buf[..hlen]);
     out.extend_from_slice(payload);
     out

@@ -101,29 +101,33 @@ fn read(row: &turso::Row) -> Result<Move> {
     })
 }
 
-const COLUMNS: &str = "id,stream,source,destination,stage,source_identity,
+macro_rules! relocation_columns {
+    () => {
+        "id,stream,source,destination,stage,source_identity,
     EXISTS(SELECT 1 FROM recording_files f WHERE f.id=legacy_recording_relocations.id AND f.path=legacy_recording_relocations.destination),
-    (SELECT file_bytes FROM recording_files f WHERE f.id=legacy_recording_relocations.id)";
+    (SELECT file_bytes FROM recording_files f WHERE f.id=legacy_recording_relocations.id)"
+    };
+}
 
-pub(super) async fn dispatch(
-    db: &turso::Connection,
-    readers: &super::readers::Registry,
-    request: Request,
-) -> Result<Option<Move>> {
-    match request {
-        Request::Next(after) => {
-            let mut rows=db.query(format!("SELECT {COLUMNS} FROM legacy_recording_relocations WHERE id>?1 ORDER BY id LIMIT 1"),[after]).await?;
-            rows.next().await?.as_ref().map(read).transpose()
-        }
-        Request::Reserve(job) => {
-            let path = |p: &Path| {
-                p.to_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| anyhow::anyhow!("invalid recording path"))
-            };
-            let source = path(&job.source)?;
-            let destination = path(&job.destination)?;
-            db.execute("INSERT INTO legacy_recording_relocations(id,stream,source,destination,stage,source_identity)
+macro_rules! published_filter {
+    () => {
+        "FROM legacy_recording_relocations WHERE id=?1 AND stage=?2
+                     AND EXISTS(SELECT 1 FROM recording_files f WHERE f.id=legacy_recording_relocations.id
+                         AND f.path=legacy_recording_relocations.destination AND f.file_identity=?3 AND f.file_bytes=?4)"
+    };
+}
+
+const NEXT_RELOCATION_SQL: &str = concat!(
+    "SELECT ",
+    relocation_columns!(),
+    " FROM legacy_recording_relocations WHERE id>?1 ORDER BY id LIMIT 1"
+);
+const RELOCATION_BY_ID_SQL: &str = concat!(
+    "SELECT ",
+    relocation_columns!(),
+    " FROM legacy_recording_relocations WHERE id=?1"
+);
+const RESERVE_RELOCATION_SQL: &str = "INSERT INTO legacy_recording_relocations(id,stream,source,destination,stage,source_identity)
                   SELECT id,stream_id,?2,?3,?4,?5 FROM recording_files
                   WHERE id=?1 AND path IN (?2,?3) AND stream_id=?6 AND finalized=1 AND cleanup_pending=0
                   AND (path=?3 OR file_identity IS NULL OR file_identity=?5)
@@ -132,15 +136,47 @@ pub(super) async fn dispatch(
                     (g.byte_offset<0 OR g.byte_len<0 OR g.byte_len>recording_files.file_bytes-g.byte_offset))
                   AND NOT EXISTS(SELECT 1 FROM recording_files WHERE id!=?1 AND path IN (?2,?3))
                   AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims WHERE active=1 AND (recording_id=?1 OR path IN (?2,?3)))
-                  ON CONFLICT(id) DO NOTHING",turso::params![job.id.as_str(),source,destination,job.staged.to_string(),job.source_identity.as_str(),job.stream.as_str(),i64::try_from(job.source_bytes)?]).await?;
-            let mut rows = db
-                .query(
-                    format!("SELECT {COLUMNS} FROM legacy_recording_relocations WHERE id=?1"),
-                    [job.id],
-                )
-                .await?;
-            let row = rows
-                .next()
+                  ON CONFLICT(id) DO NOTHING";
+const PUBLISH_RELOCATION_SQL: &str = "UPDATE recording_files SET path=(SELECT destination FROM legacy_recording_relocations WHERE id=?1), file_identity=?3
+                 WHERE id=?1 AND finalized=1 AND cleanup_pending=0 AND file_bytes=?4
+                 AND EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=?1 AND m.stage=?2 AND recording_files.path IN (m.source,m.destination))";
+const DELETE_PUBLISHED_SQL: &str = concat!("DELETE ", published_filter!());
+const CHECK_PUBLISHED_SQL: &str = concat!("SELECT 1 ", published_filter!());
+
+pub(super) async fn dispatch(
+    db: &turso::Connection,
+    readers: &super::readers::Registry,
+    request: Request,
+) -> Result<Option<Move>> {
+    match request {
+        Request::Next(after) => super::query_optional_row_cached(db, NEXT_RELOCATION_SQL, [after])
+            .await?
+            .as_ref()
+            .map(read)
+            .transpose(),
+        Request::Reserve(job) => {
+            let path = |p: &Path| {
+                p.to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("invalid recording path"))
+            };
+            let source = path(&job.source)?;
+            let destination = path(&job.destination)?;
+            super::execute_cached(
+                db,
+                RESERVE_RELOCATION_SQL,
+                turso::params![
+                    job.id.as_str(),
+                    source,
+                    destination,
+                    job.staged.to_string(),
+                    job.source_identity.as_str(),
+                    job.stream.as_str(),
+                    i64::try_from(job.source_bytes)?
+                ],
+            )
+            .await?;
+            let row = super::query_optional_row_cached(db, RELOCATION_BY_ID_SQL, [job.id])
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("recording is unavailable for relocation"))?;
             let existing = read(&row)?;
@@ -163,12 +199,12 @@ pub(super) async fn dispatch(
             super::readers::ensure_recording_idle(db, readers, &id, "").await?;
             // Only the path and filesystem identity change. Finalization recorded the
             // authoritative size and media index before relocation, and both survive restart.
-            let changed = db.execute(
-                "UPDATE recording_files SET path=(SELECT destination FROM legacy_recording_relocations WHERE id=?1), file_identity=?3
-                 WHERE id=?1 AND finalized=1 AND cleanup_pending=0 AND file_bytes=?4
-                 AND EXISTS(SELECT 1 FROM legacy_recording_relocations m WHERE m.id=?1 AND m.stage=?2 AND recording_files.path IN (m.source,m.destination))",
-                turso::params![id,stage.to_string(),destination_identity,bytes],
-            ).await?;
+            let changed = super::execute_cached(
+                db,
+                PUBLISH_RELOCATION_SQL,
+                turso::params![id, stage.to_string(), destination_identity, bytes],
+            )
+            .await?;
             ensure!(
                 changed == 1,
                 "recording changed before relocation publication"
@@ -182,16 +218,11 @@ pub(super) async fn dispatch(
             bytes,
             retire,
         } => {
-            let filter = "FROM legacy_recording_relocations WHERE id=?1 AND stage=?2
-                     AND EXISTS(SELECT 1 FROM recording_files f WHERE f.id=legacy_recording_relocations.id
-                         AND f.path=legacy_recording_relocations.destination AND f.file_identity=?3 AND f.file_bytes=?4)";
             let parameters = turso::params![id, stage.to_string(), file_identity, bytes];
             let matched = if retire {
-                db.execute(format!("DELETE {filter}"), parameters).await? == 1
+                super::execute_cached(db, DELETE_PUBLISHED_SQL, parameters).await? == 1
             } else {
-                db.query(format!("SELECT 1 {filter}"), parameters)
-                    .await?
-                    .next()
+                super::query_optional_row_cached(db, CHECK_PUBLISHED_SQL, parameters)
                     .await?
                     .is_some()
             };

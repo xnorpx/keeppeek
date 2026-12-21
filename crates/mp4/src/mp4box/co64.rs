@@ -60,11 +60,12 @@ impl<R: Read + Seek> ReadBox<&mut R> for Co64Box {
                 "co64 entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
-        for _i in 0..entry_count {
-            let chunk_offset = reader.read_u64::<BigEndian>()?;
-            entries.push(chunk_offset);
-        }
+        let mut entries = Vec::with_capacity((entry_count as usize).min(256 * 1024 / entry_size));
+        read_table_records(reader, entry_count, entry_size, |record| {
+            let high = u64::from(record_u32(record, 0));
+            entries.push(high << 32 | u64::from(record_u32(record, 1)));
+            Ok(())
+        })?;
 
         skip_bytes_to(reader, end)?;
 

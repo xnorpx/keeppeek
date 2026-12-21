@@ -338,3 +338,39 @@ fn test_framing_interleaved_short_and_extended() {
 
     assert!(rb.try_parse_message().unwrap().is_none());
 }
+
+#[test]
+fn test_framing_try_parse_message_with_reuses_allocator_buffer() {
+    let mut rb = ReadBuffer::new();
+    let body = b"pooled-body";
+    let header_bytes = make_header_bytes(
+        80,
+        body.len() as u32,
+        0,
+        make_status(BC_CLASS_LEGACY, 0),
+        None,
+    );
+    rb.extend(&header_bytes);
+    rb.extend(body);
+
+    let reused = Vec::with_capacity(64);
+    let reused_ptr = reused.as_ptr();
+    let msg = rb
+        .try_parse_message_with(|cap| {
+            assert_eq!(cap, body.len());
+            reused
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(msg.body, body);
+    assert_eq!(msg.body.as_ptr(), reused_ptr);
+
+    // Empty body skips allocator invocation.
+    let empty_hdr = make_header_bytes(2, 0, 0, make_status(BC_CLASS_LEGACY, 0), None);
+    rb.extend(&empty_hdr);
+    let empty_msg = rb
+        .try_parse_message_with(|_| panic!("allocator should not run for empty body"))
+        .unwrap()
+        .unwrap();
+    assert!(empty_msg.body.is_empty());
+}

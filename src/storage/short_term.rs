@@ -103,12 +103,19 @@ impl ShortTermBuffer {
     }
 
     pub fn drain_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
+        let mut drained = Vec::new();
+        self.drain_before_into(cutoff, &mut drained);
+        drained
+    }
+
+    /// Appends frames received strictly before `cutoff` to `out` without clearing existing entries.
+    pub fn drain_before_into(&mut self, cutoff: Instant, out: &mut Vec<RecordingFrame>) {
         let expired_count = self
             .chunks
             .iter()
             .take_while(|front| front.received_at < cutoff)
             .count();
-        self.drain_count(expired_count)
+        self.drain_count_into(expired_count, out);
     }
 
     pub(super) fn oldest_received_at(&self) -> Option<Instant> {
@@ -133,14 +140,25 @@ impl ShortTermBuffer {
     }
 
     /// Drains complete GOPs covering the expired prefix by stopping at a closing keyframe.
+    #[cfg(test)]
     pub(super) fn drain_completed_gops_before(&mut self, cutoff: Instant) -> Vec<RecordingFrame> {
+        let mut drained = Vec::new();
+        self.drain_completed_gops_before_into(cutoff, &mut drained);
+        drained
+    }
+
+    pub(super) fn drain_completed_gops_before_into(
+        &mut self,
+        cutoff: Instant,
+        out: &mut Vec<RecordingFrame>,
+    ) {
         let expired_count = self
             .chunks
             .iter()
             .take_while(|front| front.received_at < cutoff)
             .count();
         if expired_count == 0 {
-            return Vec::new();
+            return;
         }
         let closing_kf = self
             .chunks
@@ -158,11 +176,20 @@ impl ShortTermBuffer {
                     .find(|(_, frame)| frame.is_video_keyframe())
             })
             .map(|(index, _)| index);
-        closing_kf.map_or_else(Vec::new, |end_index| self.drain_count(end_index + 1))
+        if let Some(end_index) = closing_kf {
+            self.drain_count_into(end_index + 1, out);
+        }
     }
 
     /// Drains every completed GOP up to the latest closing keyframe, keeping only the trailing partial GOP.
+    #[cfg(test)]
     pub(super) fn drain_completed_gops_all(&mut self) -> Vec<RecordingFrame> {
+        let mut drained = Vec::new();
+        self.drain_completed_gops_all_into(&mut drained);
+        drained
+    }
+
+    pub(super) fn drain_completed_gops_all_into(&mut self, out: &mut Vec<RecordingFrame>) {
         let closing_kf = self
             .chunks
             .iter()
@@ -171,7 +198,9 @@ impl ShortTermBuffer {
             .rev()
             .find(|(_, frame)| frame.is_video_keyframe())
             .map(|(index, _)| index);
-        closing_kf.map_or_else(Vec::new, |end_index| self.drain_count(end_index + 1))
+        if let Some(end_index) = closing_kf {
+            self.drain_count_into(end_index + 1, out);
+        }
     }
 
     pub(super) fn discard_expired_leading_non_keyframes(&mut self, cutoff: Instant) {
@@ -220,9 +249,17 @@ impl ShortTermBuffer {
     }
 
     pub fn drain_all(&mut self) -> Vec<RecordingFrame> {
+        let mut drained = Vec::new();
+        self.drain_all_into(&mut drained);
+        drained
+    }
+
+    /// Appends all buffered frames to `out` without clearing existing entries.
+    pub fn drain_all_into(&mut self, out: &mut Vec<RecordingFrame>) {
         self.total_bytes = 0;
         self.video_keyframes = 0;
-        self.chunks.drain(..).collect()
+        out.reserve(self.chunks.len());
+        out.extend(self.chunks.drain(..));
     }
 
     pub fn len(&self) -> usize {

@@ -84,10 +84,13 @@ impl Consumer {
     }
 
     fn push(&mut self, identity: RecordingStreamIdentity, frame: RecordingFrame) {
-        self.short_term
-            .entry(identity.storage_key)
-            .or_insert_with(|| ShortTermBuffer::new(Duration::from_secs(1)))
-            .push(frame);
+        if let Some(buffer) = self.short_term.get_mut(&identity.storage_key) {
+            buffer.push(frame);
+            return;
+        }
+        let mut buffer = ShortTermBuffer::new(Duration::from_secs(1));
+        buffer.push(frame);
+        self.short_term.insert(identity.storage_key.clone(), buffer);
     }
 
     #[cfg(feature = "event-preroll-benchmark-current")]

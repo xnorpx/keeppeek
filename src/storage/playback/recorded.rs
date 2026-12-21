@@ -5,7 +5,7 @@ use crate::storage::long_term::inspection::container;
 use anyhow::{Context as _, bail, ensure};
 use std::{
     collections::BTreeMap,
-    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, Cursor, Read, Seek, SeekFrom, Write},
 };
 
 pub use crate::storage::archive::target::Work;
@@ -291,6 +291,7 @@ fn video_samples(
     let count = reader.sample_count(track.id)?;
     ensure!(count > 0, "corrected fragment has no video samples");
     let mut samples = Vec::with_capacity(usize::try_from(count)?);
+    let mut arena = bytes::BytesMut::new();
     for index in 1..=count {
         work.check()?;
         ensure!(
@@ -298,7 +299,7 @@ fn video_samples(
             "video description changes inside corrected fragment"
         );
         let mut sample = reader
-            .read_sample(track.id, index)?
+            .read_sample_into(track.id, index, &mut arena)?
             .context("missing corrected video sample")?;
         sample.start_time = u64::try_from(normalized_start(
             &sample,
@@ -323,6 +324,7 @@ fn audio_samples(
     work: &Work<'_>,
 ) -> anyhow::Result<Vec<mp4::Mp4Sample>> {
     let mut packets = BTreeMap::new();
+    let mut arena = bytes::BytesMut::new();
     for &period in context {
         work.check()?;
         let mut reader = parse(period, work)?;
@@ -332,7 +334,15 @@ fn audio_samples(
             track.config == expected.config,
             "neighbor audio codec or timescale changed"
         );
-        collect_audio(&mut reader, &track, period, options, &mut packets, work)?;
+        collect_audio(
+            &mut reader,
+            &track,
+            period,
+            options,
+            &mut packets,
+            &mut arena,
+            work,
+        )?;
     }
     let mut selected = Vec::new();
     for (start, mut sample) in packets {
@@ -367,6 +377,7 @@ fn collect_audio(
     period: Period<'_>,
     options: Options,
     packets: &mut BTreeMap<i128, mp4::Mp4Sample>,
+    arena: &mut bytes::BytesMut,
     work: &Work<'_>,
 ) -> anyhow::Result<()> {
     for index in 1..=reader.sample_count(track.id)? {
@@ -376,7 +387,7 @@ fn collect_audio(
             "audio description changes inside corrected fragment"
         );
         let sample = reader
-            .read_sample(track.id, index)?
+            .read_sample_into(track.id, index, arena)?
             .context("missing neighbor audio sample")?;
         ensure!(
             options.audio_offset_ms == 0 || sample.rendering_offset == 0,
@@ -471,6 +482,17 @@ impl Read for BoundedBytes<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.work.check().map_err(io::Error::other)?;
         self.bytes.read(bytes)
+    }
+}
+
+impl BufRead for BoundedBytes<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.work.check().map_err(io::Error::other)?;
+        self.bytes.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.bytes.consume(amt);
     }
 }
 

@@ -2,7 +2,7 @@ use anyhow::{Context, bail};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufReader, BufWriter, Read, Seek, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -98,17 +98,17 @@ struct ExportPlan {
     delivered_end_ms: i64,
 }
 
-trait ReadSeek: Read + Seek {}
-impl<T: Read + Seek> ReadSeek for T {}
+trait ReadSeek: BufRead + Seek {}
+impl<T: BufRead + Seek> ReadSeek for T {}
 
 fn open_export_source<'a>(
     recording: &ExportRecording,
     cancelled: &'a impl Fn() -> bool,
 ) -> anyhow::Result<Box<dyn ReadSeek + 'a>> {
     let Some(archive) = &recording.archive else {
-        // ponytail: Buffer MP4 header/box reads so Mp4Reader doesn't issue unbuffered syscalls per box field.
+        // ponytail: Buffer MP4 reads so box parsing and read_sample_into avoid per-field syscalls.
         return Ok(Box::new(BufReader::with_capacity(
-            64 * 1024,
+            mp4::READ_MP4_BUFFER_BYTES,
             File::open(&recording.path)?,
         )));
     };
@@ -116,7 +116,10 @@ fn open_export_source<'a>(
         deadline: Instant::now() + Duration::from_secs(3600),
         cancelled,
     };
-    Ok(Box::new(VerifiedReader::new(archive.clone(), work)?))
+    Ok(Box::new(BufReader::with_capacity(
+        mp4::READ_MP4_BUFFER_BYTES,
+        VerifiedReader::new(archive.clone(), work)?,
+    )))
 }
 
 fn read_export_mp4<'a>(
@@ -553,13 +556,14 @@ fn write_export_recordings<W: Write + Seek>(
             .iter()
             .map(|index| source_tracks[*index].clone())
             .collect::<Vec<_>>();
-        write_export_recording(
+        write_export_recording_with(
             &mut reader,
             recording,
             &selected_tracks,
             &mut writer,
             &mut progress,
             &callbacks,
+            limited_export::read_payload_buffered,
         )?;
     }
     writer.write_end()?;
@@ -728,6 +732,7 @@ fn export_tracks<R: Read + Seek>(reader: &mp4::Mp4Reader<R>) -> anyhow::Result<V
     Ok(tracks)
 }
 
+#[cfg(test)]
 fn write_export_recording<R: Read + Seek, W: Write + Seek>(
     reader: &mut mp4::Mp4Reader<R>,
     recording: &ExportRecording,
@@ -735,6 +740,32 @@ fn write_export_recording<R: Read + Seek, W: Write + Seek>(
     writer: &mut mp4::FragmentedMp4Writer<W>,
     progress: &mut ExportProgress,
     callbacks: &ExportContext<'_>,
+) -> anyhow::Result<()> {
+    write_export_recording_with(
+        reader,
+        recording,
+        tracks,
+        writer,
+        progress,
+        callbacks,
+        limited_export::read_payload,
+    )
+}
+
+fn write_export_recording_with<R: Read + Seek, W: Write + Seek>(
+    reader: &mut mp4::Mp4Reader<R>,
+    recording: &ExportRecording,
+    tracks: &[PlaybackTrack],
+    writer: &mut mp4::FragmentedMp4Writer<W>,
+    progress: &mut ExportProgress,
+    callbacks: &ExportContext<'_>,
+    mut read_sample_payload: impl FnMut(
+        &mut mp4::Mp4Reader<R>,
+        &mut bytes::BytesMut,
+        u32,
+        u32,
+        Option<u64>,
+    ) -> anyhow::Result<bytes::Bytes>,
 ) -> anyhow::Result<()> {
     let mut samples = Vec::new();
     let mut track_desc_maps: Vec<Vec<Option<u32>>> = tracks
@@ -764,6 +795,7 @@ fn write_export_recording<R: Read + Seek, W: Write + Seek>(
             left_rank.cmp(&right_rank)
         })
     });
+    let mut arena = bytes::BytesMut::new();
     for (track_id, sample_id, sample) in samples {
         if (callbacks.cancelled)() {
             bail!("export was cancelled");
@@ -785,7 +817,7 @@ fn write_export_recording<R: Read + Seek, W: Write + Seek>(
             desc_map,
             progress,
             callbacks,
-            |remaining| limited_export::read_payload(reader, track_id, sample_id, remaining),
+            |remaining| read_sample_payload(reader, &mut arena, track_id, sample_id, remaining),
         )?;
     }
     Ok(())
@@ -1186,6 +1218,7 @@ fn remux_recording(source: &Path, destination: &Path) -> anyhow::Result<()> {
     // Sort compact sample headers first, then stream payloads one-by-one so remux memory stays O(1 GOP).
     let schedule = collect_compatibility_schedule(&reader, &tracks)?;
     let mut pending_video = false;
+    let mut arena = bytes::BytesMut::new();
     for entry in schedule {
         if entry.track_type == mp4::TrackType::Video && entry.is_sync {
             if pending_video {
@@ -1194,7 +1227,7 @@ fn remux_recording(source: &Path, destination: &Path) -> anyhow::Result<()> {
             pending_video = true;
         }
         let sample = reader
-            .read_sample(entry.source_track_id, entry.sample_id)?
+            .read_sample_into(entry.source_track_id, entry.sample_id, &mut arena)?
             .with_context(|| {
                 format!(
                     "track {} sample {} is missing",

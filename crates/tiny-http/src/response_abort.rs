@@ -1,7 +1,7 @@
 use crate::connection::Connection;
 use std::{
     fmt,
-    io::{self, Write},
+    io::{self, IoSlice, Write},
     net::Shutdown,
     sync::{
         Arc, Mutex,
@@ -41,12 +41,16 @@ impl State {
     }
 }
 
+struct ResponseAbortInner {
+    fast_state: AtomicU8,
+    state: Mutex<State>,
+}
+
 /// Stops an unfinished response. Bounded writes require explicit opt-in before writing.
 /// A completed response disarms every clone, including on keep-alive connections.
 #[derive(Clone)]
 pub struct ResponseAbortHandle {
-    state: Arc<Mutex<State>>,
-    fast_state: Arc<AtomicU8>,
+    inner: Arc<ResponseAbortInner>,
 }
 
 impl fmt::Debug for ResponseAbortHandle {
@@ -58,18 +62,20 @@ impl fmt::Debug for ResponseAbortHandle {
 impl ResponseAbortHandle {
     pub(crate) fn new(connection: Connection, original_timeout: Duration) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State {
-                connection: Some(connection),
-                original_timeout,
-                bounded: false,
-                guard: None,
-                started: false,
-                timeout_armed: false,
-                aborted: false,
-                #[cfg(test)]
-                restore_error: false,
-            })),
-            fast_state: Arc::new(AtomicU8::new(FAST_STATE_UNSTARTED)),
+            inner: Arc::new(ResponseAbortInner {
+                fast_state: AtomicU8::new(FAST_STATE_UNSTARTED),
+                state: Mutex::new(State {
+                    connection: Some(connection),
+                    original_timeout,
+                    bounded: false,
+                    guard: None,
+                    started: false,
+                    timeout_armed: false,
+                    aborted: false,
+                    #[cfg(test)]
+                    restore_error: false,
+                }),
+            }),
         }
     }
 
@@ -79,14 +85,16 @@ impl ResponseAbortHandle {
     /// # Errors
     /// Returns an error after writing starts or when the response is finished or aborted.
     pub fn enable_bounded_writes(&self) -> io::Result<()> {
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         if state.started || state.aborted || state.connection.is_none() {
             return Err(io::Error::other(
                 "response can no longer enable bounded writes",
             ));
         }
         state.bounded = true;
-        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
+        self.inner
+            .fast_state
+            .store(FAST_STATE_SLOW, Ordering::Release);
         Ok(())
     }
 
@@ -99,7 +107,7 @@ impl ResponseAbortHandle {
         &self,
         guard: impl Fn() -> io::Result<()> + Send + Sync + 'static,
     ) -> io::Result<()> {
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         if state.started || state.aborted || state.connection.is_none() || state.guard.is_some() {
             return Err(io::Error::other(
                 "response can no longer install a write guard",
@@ -107,17 +115,19 @@ impl ResponseAbortHandle {
         }
         state.bounded = true;
         state.guard = Some(Arc::new(guard));
-        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
+        self.inner
+            .fast_state
+            .store(FAST_STATE_SLOW, Ordering::Release);
         Ok(())
     }
 
     fn authorize_write(&self) -> io::Result<()> {
-        if self.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
+        if self.inner.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
             return Ok(());
         }
         // A guard may synchronously abort this very response. Never call it under the state lock.
         let guard = {
-            let state = self.state.lock().map_err(|_| poisoned())?;
+            let state = self.inner.state.lock().map_err(|_| poisoned())?;
             if state.aborted || state.connection.is_none() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
@@ -132,9 +142,11 @@ impl ResponseAbortHandle {
     /// # Errors
     /// Returns socket shutdown errors or a poisoned response-state error.
     pub fn abort(&self) -> io::Result<bool> {
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         state.aborted = true;
-        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
+        self.inner
+            .fast_state
+            .store(FAST_STATE_SLOW, Ordering::Release);
         state.connection.as_ref().map_or(Ok(false), |connection| {
             shutdown_connection(connection)?;
             Ok(true)
@@ -146,30 +158,33 @@ impl ResponseAbortHandle {
     /// # Errors
     /// Returns an error when the response-state lock is poisoned.
     pub fn is_finished(&self) -> io::Result<bool> {
-        self.state
+        self.inner
+            .state
             .lock()
             .map(|state| state.connection.is_none())
             .map_err(|_| poisoned())
     }
 
     fn begin_write(&self) -> io::Result<bool> {
-        if self.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
+        if self.inner.fast_state.load(Ordering::Acquire) == FAST_STATE_OPEN {
             return Ok(false);
         }
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         if state.aborted || state.connection.is_none() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         let first = !state.started;
         state.started = true;
         if !state.bounded && state.guard.is_none() {
-            self.fast_state.store(FAST_STATE_OPEN, Ordering::Release);
+            self.inner
+                .fast_state
+                .store(FAST_STATE_OPEN, Ordering::Release);
         }
         Ok(first && state.bounded)
     }
 
     fn arm_timeout(&self) -> io::Result<()> {
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         if state.aborted {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
@@ -183,7 +198,7 @@ impl ResponseAbortHandle {
     }
 
     fn finish(&self) -> io::Result<()> {
-        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let mut state = self.inner.state.lock().map_err(|_| poisoned())?;
         let restore = if state.timeout_armed && !state.aborted {
             state.restore_original_timeout()
         } else {
@@ -196,16 +211,15 @@ impl ResponseAbortHandle {
         }
         state.connection = None;
         state.guard = None;
-        self.fast_state.store(FAST_STATE_SLOW, Ordering::Release);
+        self.inner
+            .fast_state
+            .store(FAST_STATE_SLOW, Ordering::Release);
         restore
     }
 
-    pub(crate) fn wrap(&self, writer: Box<dyn Write + Send>) -> Box<dyn Write + Send> {
-        Box::new(ResponseWriter {
-            writer,
-            handle: self.clone(),
-            dirty: false,
-        })
+    #[cfg(test)]
+    pub fn wrap<W: Write + Send + 'static>(&self, writer: W) -> Box<dyn Write + Send> {
+        Box::new(ResponseWriter::new(writer, self.clone()))
     }
 }
 
@@ -227,13 +241,29 @@ fn ignore_disconnected_shutdown(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-struct ResponseWriter {
-    writer: Box<dyn Write + Send>,
+pub struct ResponseWriter<W: Write + Send> {
+    writer: W,
     handle: ResponseAbortHandle,
     dirty: bool,
 }
 
-impl ResponseWriter {
+impl<W: Write + Send> std::fmt::Debug for ResponseWriter<W> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResponseWriter")
+            .field("dirty", &self.dirty)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: Write + Send> ResponseWriter<W> {
+    pub const fn new(writer: W, handle: ResponseAbortHandle) -> Self {
+        Self {
+            writer,
+            handle,
+            dirty: false,
+        }
+    }
     fn prepare(&mut self) -> io::Result<()> {
         let result = (|| {
             if self.handle.begin_write()? {
@@ -254,13 +284,25 @@ impl ResponseWriter {
     }
 }
 
-impl Write for ResponseWriter {
+impl<W: Write + Send> Write for ResponseWriter<W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.prepare()?;
         let result = self
             .handle
             .authorize_write()
             .and_then(|()| self.writer.write(buffer));
+        if result.is_ok() {
+            self.dirty = true;
+        }
+        self.abort_on_error(result)
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.prepare()?;
+        let result = self
+            .handle
+            .authorize_write()
+            .and_then(|()| self.writer.write_vectored(bufs));
         if result.is_ok() {
             self.dirty = true;
         }
@@ -280,7 +322,7 @@ impl Write for ResponseWriter {
     }
 }
 
-impl Drop for ResponseWriter {
+impl<W: Write + Send> Drop for ResponseWriter<W> {
     fn drop(&mut self) {
         // Skip redundant flush when explicit flush already succeeded; SequentialWriter::drop preserves turn order.
         if self.dirty {
@@ -328,10 +370,10 @@ mod tests {
 
     fn wait_started(handle: &ResponseAbortHandle) {
         let deadline = Instant::now() + Duration::from_secs(1);
-        while !handle.state.lock().unwrap().started && Instant::now() < deadline {
+        while !handle.inner.state.lock().unwrap().started && Instant::now() < deadline {
             std::thread::yield_now();
         }
-        assert!(handle.state.lock().unwrap().started);
+        assert!(handle.inner.state.lock().unwrap().started);
     }
 
     #[test]
@@ -496,7 +538,7 @@ mod tests {
         writer.write_all(b"x").unwrap();
         writer.flush().unwrap();
         assert_eq!(timeout(&observer), Some(BOUNDED_WRITE_TIMEOUT));
-        handle.state.lock().unwrap().restore_error = true;
+        handle.inner.state.lock().unwrap().restore_error = true;
         drop(writer);
         assert!(handle.is_finished().unwrap());
         assert!(!handle.abort().unwrap());
@@ -551,7 +593,9 @@ mod tests {
                 }
             })
             .unwrap();
-        let mut buffered = handle_buffered.wrap(Box::new(buffered_writers.next().unwrap()));
+        let mut seq = buffered_writers.next().unwrap();
+        seq.disable_flush_on_drop();
+        let mut buffered = handle_buffered.wrap(Box::new(seq));
         buffered.write_all(b"secret").unwrap();
         allowed.store(false, Ordering::Release);
         assert_eq!(

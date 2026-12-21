@@ -61,6 +61,16 @@ impl ReadBuffer {
 
     /// Extracts the next complete message, or returns `Ok(None)` when input is incomplete.
     pub fn try_parse_message(&mut self) -> Result<Option<RawMessage>, BcError> {
+        self.try_parse_message_with(Vec::with_capacity)
+    }
+
+    /// Extracts the next complete message using `alloc` to obtain a non-empty body buffer.
+    ///
+    /// Returns an empty `Vec` without calling `alloc` when the message body is empty.
+    pub fn try_parse_message_with(
+        &mut self,
+        alloc: impl FnOnce(usize) -> Vec<u8>,
+    ) -> Result<Option<RawMessage>, BcError> {
         if self.len() < HEADER_LEN_SHORT {
             return Ok(None);
         }
@@ -101,7 +111,14 @@ impl ReadBuffer {
         }
 
         let body_start = self.head + header_len;
-        let body = self.buf[body_start..body_start + body_len].to_vec();
+        let body = if body_len == 0 {
+            Vec::new()
+        } else {
+            let mut body = alloc(body_len);
+            body.clear();
+            body.extend_from_slice(&self.buf[body_start..body_start + body_len]);
+            body
+        };
         self.consume(total_len);
 
         Ok(Some(RawMessage { header, body }))

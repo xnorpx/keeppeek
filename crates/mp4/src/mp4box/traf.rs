@@ -1,4 +1,10 @@
-use crate::mp4box::{tfdt::TfdtBox, tfhd::TfhdBox, trun::TrunBox, *};
+use crate::mp4box::{
+    tfdt::TfdtBox,
+    tfhd::TfhdBox,
+    trun::{TrunBox, TrunSlabRanges},
+    *,
+};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -47,17 +53,22 @@ impl Mp4Box for TrafBox {
     }
 }
 
-impl<R: Read + Seek> ReadBox<&mut R> for TrafBox {
-    fn read_box(reader: &mut R, size: u64) -> Result<Self> {
+impl TrafBox {
+    /// Parses one `traf` box, writing its `trun` columns into `trun_slab`.
+    pub(crate) fn read_box_into_slab<R: Read + Seek>(
+        reader: &mut R,
+        size: u64,
+        trun_slab: &mut Vec<u32>,
+    ) -> Result<(Self, TrunSlabRanges)> {
         let end = checked_box_end(reader, size)?;
 
         let mut tfhd = None;
         let mut tfdt = None;
         let mut trun = None;
+        let mut trun_ranges = TrunSlabRanges::default();
 
         let mut current = reader.stream_position()?;
         while current < end {
-            // Get box header.
             let header = read_box_header(reader, end)?;
             let BoxHeader { name, size: s } = header;
             if checked_box_end(reader, s)? > end {
@@ -79,10 +90,11 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrafBox {
                             "multiple track runs in one traf are unsupported",
                         ));
                     }
-                    trun = Some(TrunBox::read_box(reader, s)?);
+                    let (parsed, ranges) = TrunBox::read_box_into_slab(reader, s, trun_slab)?;
+                    trun = Some(parsed);
+                    trun_ranges = ranges;
                 }
                 _ => {
-                    // XXX warn!()
                     skip_box(reader, s)?;
                 }
             }
@@ -90,18 +102,32 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrafBox {
             current = reader.stream_position()?;
         }
 
-        if tfhd.is_none() {
-            return Err(Error::BoxNotFound(BoxType::TfhdBox));
-        }
-
+        let tfhd = tfhd.ok_or(Error::BoxNotFound(BoxType::TfhdBox))?;
         skip_bytes_to(reader, end)?;
 
-        Ok(Self {
-            source_timing: Default::default(),
-            tfhd: tfhd.unwrap(),
-            tfdt,
-            trun,
-        })
+        Ok((
+            Self {
+                source_timing: Default::default(),
+                tfhd,
+                tfdt,
+                trun,
+            },
+            trun_ranges,
+        ))
+    }
+}
+
+impl<R: Read + Seek> ReadBox<&mut R> for TrafBox {
+    fn read_box(reader: &mut R, size: u64) -> Result<Self> {
+        let mut trun_slab = Vec::new();
+        let (mut traf, ranges) = Self::read_box_into_slab(reader, size, &mut trun_slab)?;
+        if !ranges.is_empty()
+            && let Some(trun) = traf.trun.as_mut()
+        {
+            let shared: Arc<[u32]> = Arc::from(trun_slab);
+            ranges.apply(trun, &shared);
+        }
+        Ok(traf)
     }
 }
 
@@ -132,7 +158,7 @@ mod tests {
         let run = TrunBox {
             flags: TrunBox::FLAG_SAMPLE_SIZE,
             sample_count: 1,
-            sample_sizes: vec![12],
+            sample_sizes: vec![12].into(),
             ..Default::default()
         };
         let traf = TrafBox {
@@ -180,9 +206,9 @@ mod tests {
                     | TrunBox::FLAG_SAMPLE_FLAGS,
                 sample_count: 2,
                 data_offset: Some(128),
-                sample_durations: vec![3_000, 3_000],
-                sample_sizes: vec![1_024, 512],
-                sample_flags: vec![0, 0x0001_0000],
+                sample_durations: vec![3_000, 3_000].into(),
+                sample_sizes: vec![1_024, 512].into(),
+                sample_flags: vec![0, 0x0001_0000].into(),
                 ..TrunBox::default()
             }),
         };

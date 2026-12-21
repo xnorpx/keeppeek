@@ -194,7 +194,7 @@ impl NegotiatedPeers {
                 },
             }));
         media
-            .flush_outbound(&mut self.server, self.channels)
+            .flush_outbound(&mut self.server, self.channels, Instant::now())
             .unwrap();
         assert!(media.outbound.is_empty());
     }

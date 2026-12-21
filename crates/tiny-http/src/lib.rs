@@ -154,7 +154,7 @@ pub struct Server {
 
 enum Message {
     Error(IoError),
-    NewRequest(Request),
+    NewRequest(Box<Request>),
 }
 
 struct ConnectionCountGuard(Arc<AtomicUsize>);
@@ -180,7 +180,7 @@ impl From<IoError> for Message {
 
 impl From<Request> for Message {
     fn from(rq: Request) -> Self {
-        Self::NewRequest(rq)
+        Self::NewRequest(Box::new(rq))
     }
 }
 
@@ -425,7 +425,7 @@ impl Server {
     pub fn recv(&self) -> IoResult<Request> {
         match self.messages.pop() {
             Some(Message::Error(err)) => Err(err),
-            Some(Message::NewRequest(rq)) => Ok(rq),
+            Some(Message::NewRequest(rq)) => Ok(*rq),
             None => Err(IoError::other("thread unblocked")),
         }
     }
@@ -434,7 +434,7 @@ impl Server {
     pub fn recv_timeout(&self, timeout: Duration) -> IoResult<Option<Request>> {
         match self.messages.pop_timeout(timeout) {
             Some(Message::Error(err)) => Err(err),
-            Some(Message::NewRequest(rq)) => Ok(Some(rq)),
+            Some(Message::NewRequest(rq)) => Ok(Some(*rq)),
             None => Ok(None),
         }
     }
@@ -443,7 +443,7 @@ impl Server {
     pub fn try_recv(&self) -> IoResult<Option<Request>> {
         match self.messages.try_pop() {
             Some(Message::Error(err)) => Err(err),
-            Some(Message::NewRequest(rq)) => Ok(Some(rq)),
+            Some(Message::NewRequest(rq)) => Ok(Some(*rq)),
             None => Ok(None),
         }
     }

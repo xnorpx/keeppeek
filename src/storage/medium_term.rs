@@ -9,7 +9,6 @@ use crate::storage::{
     segment::RecordingFrame,
 };
 use std::{
-    io::BufWriter,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -22,7 +21,7 @@ mod initialization;
 #[cfg(test)]
 mod source_timing_measurement;
 mod volume_file;
-use volume_file::WriterFile;
+use volume_file::{BufferedWriterFile, WriterFile};
 
 const VIDEO_TIMESCALE: u32 = 90_000;
 // 20 ms step keeps reordered/duplicate samples seekable and VSync-visible under CPU load
@@ -80,7 +79,7 @@ enum WriterState {
 }
 
 struct ActiveWriter {
-    writer: mp4::FragmentedMp4Writer<BufWriter<WriterFile>>,
+    writer: mp4::FragmentedMp4Writer<BufferedWriterFile>,
     video_track: u32,
     video_codec: VideoCodec,
     video_media_config: mp4::MediaConfig,
@@ -670,7 +669,7 @@ impl MediumTermWriter {
         track_configs.extend(audio_track.as_ref().map(RecordingAudioTrack::track_config));
         let reservation = self.reservation.take();
         let initialize = |file| {
-            let buffered = BufWriter::with_capacity(self.write_buffer_bytes, file);
+            let buffered = BufferedWriterFile::with_capacity(self.write_buffer_bytes, file);
             let writer =
                 mp4::FragmentedMp4Writer::write_start(buffered, &mp4_config, &track_configs)
                     .map_err(mp4_err)?;
@@ -1068,9 +1067,7 @@ impl MediumTermWriter {
                     let final_fragment = writer.write_end().map_err(mp4_err)?;
                     let mut inner = writer.into_writer();
                     std::io::Write::flush(&mut inner)?;
-                    let file = inner
-                        .into_inner()
-                        .map_err(std::io::IntoInnerError::into_error)?;
+                    let file = inner.into_inner()?;
                     if let Some(fragment) = final_fragment {
                         let start_dts = fragment_start_dts.ok_or_else(|| {
                             std::io::Error::other("final MP4 fragment has no start timestamp")

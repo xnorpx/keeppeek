@@ -150,6 +150,13 @@ pub fn apply(request: &Request, mut response: Response) -> Response {
     response
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle_lower: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle_lower.len())
+        .any(|window| window.eq_ignore_ascii_case(needle_lower))
+}
+
 // Returns true if the Content-Type of the response is a type that should be encoded.
 // Since encoding is purely an optimization, it's not a problem if the function sometimes has
 // false positives or false negatives.
@@ -159,12 +166,12 @@ fn response_is_text(response: &Response) -> bool {
             return false;
         }
 
-        let content_type = value.to_lowercase();
-        content_type.starts_with("text/")
-            || content_type.contains("javascript")
-            || content_type.contains("json")
-            || content_type.contains("xml")
-            || content_type.contains("font")
+        let bytes = value.as_bytes();
+        (bytes.len() >= 5 && bytes[..5].eq_ignore_ascii_case(b"text/"))
+            || contains_ignore_ascii_case(value, b"javascript")
+            || contains_ignore_ascii_case(value, b"json")
+            || contains_ignore_ascii_case(value, b"xml")
+            || contains_ignore_ascii_case(value, b"font")
     })
 }
 
@@ -179,6 +186,10 @@ fn gzip(response: &mut Response) {
         .headers
         .push(("Content-Encoding".into(), "gzip".into()));
     let previous_body = mem::replace(&mut response.data, ResponseBody::empty());
+    if let Some(bytes) = previous_body.as_bytes() {
+        response.data = ResponseBody::from_data(deflate_bytes_gzip(bytes));
+        return;
+    }
     let (mut raw_data, size) = previous_body.into_reader_and_size();
     let mut src = size.map_or_else(Vec::new, Vec::with_capacity);
     io::copy(&mut raw_data, &mut src).expect("Failed reading response body while gzipping");

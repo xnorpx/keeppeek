@@ -67,14 +67,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for SttsBox {
                 "stts entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
-        for _i in 0..entry_count {
-            let entry = SttsEntry {
-                sample_count: reader.read_u32::<BigEndian>()?,
-                sample_delta: reader.read_u32::<BigEndian>()?,
-            };
-            entries.push(entry);
-        }
+        let mut entries = Vec::with_capacity((entry_count as usize).min(256 * 1024 / entry_size));
+        read_table_records(reader, entry_count, entry_size, |record| {
+            entries.push(SttsEntry {
+                sample_count: record_u32(record, 0),
+                sample_delta: record_u32(record, 1),
+            });
+            Ok(())
+        })?;
 
         skip_bytes_to(reader, end)?;
 

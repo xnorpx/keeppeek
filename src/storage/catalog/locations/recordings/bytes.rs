@@ -424,20 +424,18 @@ async fn install_triggers(connection: &turso::Connection) -> Result<()> {
 }
 
 pub(super) async fn read(connection: &turso::Connection) -> Result<Option<u64>> {
-    let mut rows = match connection
-        .query(
-            "SELECT total_bytes FROM recording_legacy_byte_total WHERE singleton=1",
-            (),
-        )
-        .await
+    let row = match super::super::super::query_optional_row_cached(
+        connection,
+        "SELECT total_bytes FROM recording_legacy_byte_total WHERE singleton=1",
+        (),
+    )
+    .await
     {
-        Ok(rows) => rows,
+        Ok(row) => row,
         Err(error) if error.to_string().contains("no such table") => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
-    let total = rows
-        .next()
-        .await?
+    let total = row
         .context("recording byte total missing")?
         .get::<Option<i64>>(0)?;
     total
@@ -474,12 +472,12 @@ pub(super) async fn store_unowned(connection: &turso::Connection, total: u64) ->
     let Ok(total) = i64::try_from(total) else {
         return Ok(());
     };
-    connection
-        .execute(
-            "UPDATE recording_unowned_byte_total SET total_bytes=?1
-             WHERE singleton=1 AND total_bytes IS NULL",
-            [total],
-        )
-        .await?;
+    super::super::super::execute_cached(
+        connection,
+        "UPDATE recording_unowned_byte_total SET total_bytes=?1
+         WHERE singleton=1 AND total_bytes IS NULL",
+        [total],
+    )
+    .await?;
     Ok(())
 }

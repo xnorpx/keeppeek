@@ -24,7 +24,9 @@ use url::Url;
 const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SESSION_TIMEOUT_SECS: u32 = 60;
 const DEFAULT_USER_AGENT: &str = concat!("retina_", env!("CARGO_PKG_VERSION"));
-const MAX_PENDING_UDP_DATAGRAMS: usize = 64;
+// Holds a full 4K IDR burst that arrives over UDP before TCP delivers `PLAY 200 OK`.
+const MAX_PENDING_UDP_DATAGRAMS: usize = 512;
+const MAX_PENDING_UDP_BYTES: usize = 2 * 1024 * 1024;
 const RTSP_FRAMER_INPUT_CHUNK_SIZE: usize = 4096;
 const RTSP_FRAMER_SLAB_BYTES: usize = 65_536;
 
@@ -495,7 +497,9 @@ pub struct RtspClient {
     session: Option<super::parse::SessionHeader>,
     connection_context: Option<crate::ConnectionContext>,
     requested_auth: Option<http_auth::PasswordClient>,
+    udp_slab: BytesMut,
     pending_udp: VecDeque<PendingUdpDatagram>,
+    pending_udp_bytes: usize,
     outputs: VecDeque<Output>,
 }
 
@@ -530,7 +534,9 @@ impl RtspClient {
             session: None,
             connection_context: None,
             requested_auth: None,
+            udp_slab: BytesMut::new(),
             pending_udp: VecDeque::new(),
+            pending_udp_bytes: 0,
             outputs: VecDeque::new(),
         }
     }
@@ -620,7 +626,9 @@ impl RtspClient {
                 self.session = None;
                 self.connection_context = None;
                 self.requested_auth = None;
+                self.udp_slab.clear();
                 self.pending_udp.clear();
+                self.pending_udp_bytes = 0;
                 self.phase = Phase::Connecting { connection, url };
                 self.outputs
                     .push_back(Output::OpenTcp { connection, target });
@@ -805,8 +813,9 @@ impl RtspClient {
 
         // Detach framer briefly so push_with streams directly into handle_framed_message without a Vec.
         let mut framer = std::mem::take(&mut self.framer);
+        let mut cached_pkt_ctx = None;
         let result = framer.push_with(data, |framed| {
-            self.handle_framed_message(time, connection, framed)
+            self.handle_framed_message(time, connection, framed, &mut cached_pkt_ctx)
         });
         self.framer = framer;
         result
@@ -817,6 +826,7 @@ impl RtspClient {
         time: Time,
         connection: TcpConnectionId,
         framed: FramedMessage,
+        cached_pkt_ctx: &mut Option<crate::PacketContext>,
     ) -> Result<(), CoreError> {
         match &self.phase {
             Phase::AwaitingDescribeResponse {
@@ -900,7 +910,7 @@ impl RtspClient {
                 if connection != *expected_connection {
                     return Err(unexpected_connection(*expected_connection, connection));
                 }
-                self.handle_playing_message(time, connection, framed)
+                self.handle_playing_message(time, connection, framed, cached_pkt_ctx)
             }
             _ => Err(CoreError::InvalidState(
                 "received a complete RTSP message in the current state".to_string(),
@@ -1025,6 +1035,7 @@ impl RtspClient {
         time: Time,
         connection: TcpConnectionId,
         framed: FramedMessage,
+        cached_pkt_ctx: &mut Option<crate::PacketContext>,
     ) -> Result<(), CoreError> {
         match framed.message {
             msg::Message::Data(data) => {
@@ -1037,7 +1048,7 @@ impl RtspClient {
                     }));
                     return Ok(());
                 }
-                self.decode_interleaved_rtp(time, data.channel_id, framed.body)?;
+                self.decode_interleaved_rtp(time, data.channel_id, framed.body, cached_pkt_ctx)?;
                 self.note_playing_media();
             }
             msg::Message::Response(response) => {
@@ -1190,6 +1201,7 @@ impl RtspClient {
 
     fn fail_playing_connection(&mut self, connection: TcpConnectionId) {
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         self.phase = Phase::Failed;
         self.outputs.push_back(Output::CloseTcp { connection });
     }
@@ -1199,6 +1211,7 @@ impl RtspClient {
         time: Time,
         channel_id: u8,
         body: Bytes,
+        cached_pkt_ctx: &mut Option<crate::PacketContext>,
     ) -> Result<(), CoreError> {
         let mapping = self.channels.lookup(channel_id).ok_or_else(|| {
             CoreError::InvalidState("interleaved channel mapping disappeared".to_string())
@@ -1206,9 +1219,16 @@ impl RtspClient {
         let connection_context = self.connection_context.ok_or_else(|| {
             CoreError::InvalidState("received media without a TCP connection context".to_string())
         })?;
-        let message_context = crate::RtspMessageContext::at(0, time.monotonic, time.wall)
-            .map_err(|error| CoreError::InvalidTime(error.to_string()))?;
-        let packet_context = crate::PacketContext::tcp(message_context);
+        let packet_context = match *cached_pkt_ctx {
+            Some(ctx) => ctx,
+            None => {
+                let message_context = crate::RtspMessageContext::at(0, time.monotonic, time.wall)
+                    .map_err(|error| CoreError::InvalidTime(error.to_string()))?;
+                let ctx = crate::PacketContext::tcp(message_context);
+                *cached_pkt_ctx = Some(ctx);
+                ctx
+            }
+        };
         let session_options = super::SessionOptions::default();
         let presentation = self.presentation.as_mut().ok_or_else(|| {
             CoreError::InvalidState("received media without a parsed presentation".to_string())
@@ -1290,6 +1310,23 @@ impl RtspClient {
         }
     }
 
+    /// Copies one UDP datagram into the shared 64 KiB slab to avoid per-packet heap allocations.
+    fn copy_udp_datagram(&mut self, data: &[u8]) -> Bytes {
+        if data.is_empty() {
+            return Bytes::new();
+        }
+        debug_assert!(
+            self.udp_slab.is_empty(),
+            "udp_slab must stay drained between datagram copies"
+        );
+        if self.udp_slab.capacity() < data.len() {
+            self.udp_slab
+                .reserve(data.len().max(RTSP_FRAMER_SLAB_BYTES));
+        }
+        self.udp_slab.extend_from_slice(data);
+        self.udp_slab.split().freeze()
+    }
+
     fn handle_udp_data(
         &mut self,
         time: Time,
@@ -1298,12 +1335,16 @@ impl RtspClient {
         data: &[u8],
     ) -> Result<(), CoreError> {
         if matches!(&self.phase, Phase::AwaitingPlayResponse { .. }) {
-            if self.pending_udp.len() < MAX_PENDING_UDP_DATAGRAMS {
+            if self.pending_udp.len() < MAX_PENDING_UDP_DATAGRAMS
+                && self.pending_udp_bytes.saturating_add(data.len()) <= MAX_PENDING_UDP_BYTES
+            {
+                let payload = self.copy_udp_datagram(data);
+                self.pending_udp_bytes += payload.len();
                 self.pending_udp.push_back(PendingUdpDatagram {
                     time,
                     stream: stream_id,
                     kind,
-                    data: Bytes::copy_from_slice(data),
+                    data: payload,
                 });
             }
             return Ok(());
@@ -1311,7 +1352,8 @@ impl RtspClient {
         if !matches!(&self.phase, Phase::Playing { .. }) {
             return Ok(());
         }
-        self.handle_playing_udp_data(time, stream_id, kind, Bytes::copy_from_slice(data))?;
+        let payload = self.copy_udp_datagram(data);
+        self.handle_playing_udp_data(time, stream_id, kind, payload)?;
         self.note_playing_media();
         Ok(())
     }
@@ -1405,6 +1447,7 @@ impl RtspClient {
 
     fn drain_pending_udp(&mut self) -> Result<(), CoreError> {
         while let Some(datagram) = self.pending_udp.pop_front() {
+            self.pending_udp_bytes = self.pending_udp_bytes.saturating_sub(datagram.data.len());
             self.handle_playing_udp_data(
                 datagram.time,
                 datagram.stream,
@@ -1691,6 +1734,7 @@ impl RtspClient {
                 response.status_code
             );
             self.pending_udp.clear();
+            self.pending_udp_bytes = 0;
             self.phase = Phase::Failed;
             self.outputs.push_back(Output::CloseTcp { connection });
             self.outputs.push_back(Output::Event(Event::PlayResponse {
@@ -1794,6 +1838,7 @@ impl RtspClient {
                 connection.get()
             );
             self.pending_udp.clear();
+            self.pending_udp_bytes = 0;
             self.phase = Phase::Failed;
             self.outputs.push_back(Output::CloseTcp { connection });
             return Err(CoreError::UnexpectedResponse(format!(
@@ -1899,6 +1944,7 @@ impl RtspClient {
         }
 
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         log::debug!("rtsp tcp closed conn={}", connection.get());
         self.phase = Phase::Closed;
         self.outputs
@@ -1969,6 +2015,7 @@ impl RtspClient {
                 let connection = *connection;
                 let cseq = *cseq;
                 self.pending_udp.clear();
+                self.pending_udp_bytes = 0;
                 log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
                 self.phase = Phase::Failed;
                 self.outputs
@@ -2004,6 +2051,7 @@ impl RtspClient {
             return;
         }
         self.pending_udp.clear();
+        self.pending_udp_bytes = 0;
         log::debug!("rtsp request timeout conn={} cseq={cseq}", connection.get());
         self.phase = Phase::Failed;
         self.outputs
@@ -2174,7 +2222,7 @@ fn encode_request(
         },
         body: Bytes::new(),
     };
-    let mut wire = Cursor::new(Vec::new());
+    let mut wire = Cursor::new(Vec::with_capacity(256));
     request
         .write(&mut wire)
         .map_err(|error| CoreError::Encoding(error.to_string()))?;
@@ -3542,6 +3590,93 @@ mod tests {
     }
 
     #[test]
+    fn play_queues_large_idr_udp_burst_before_response() {
+        let (mut client, connection, start) = described_client();
+        client
+            .handle_input(Input::Command {
+                time: time(start, Duration::from_millis(4)),
+                command: Command::SetupUdp {
+                    stream: 0,
+                    client_port: 50_000,
+                },
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, Duration::from_millis(5)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_millis(6)),
+                connection,
+                data: b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: 708345999;timeout=60\r\nTransport: RTP/AVP/UDP;unicast;source=192.168.5.106;server_port=60000-60001;ssrc=4cacc3d1\r\n\r\n",
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        let _ = client.poll_output();
+
+        client
+            .handle_input(Input::Command {
+                time: time(start, Duration::from_millis(7)),
+                command: Command::Play,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+        client
+            .handle_input(Input::TcpWriteCompleted {
+                time: time(start, Duration::from_millis(8)),
+                connection,
+            })
+            .unwrap();
+        let _ = client.poll_output();
+
+        // Simulate a 100-packet 4K IDR FU-A burst arriving before PLAY 200 OK.
+        let fragment_count = 100u16;
+        for idx in 0..fragment_count {
+            let is_first = idx == 0;
+            let is_last = idx + 1 == fragment_count;
+            let marker = if is_last { 0x80 } else { 0x00 };
+            let fu_hdr =
+                (if is_first { 0x80 } else { 0x00 }) | (if is_last { 0x40 } else { 0x00 }) | 0x05;
+            let mut packet = vec![0x80, marker | 96];
+            packet.extend_from_slice(&24_104_u16.wrapping_add(idx).to_be_bytes());
+            packet.extend_from_slice(&1_270_711_678_u32.to_be_bytes());
+            packet.extend_from_slice(&0x4cac_c3d1_u32.to_be_bytes());
+            packet.extend_from_slice(&[0x7c, fu_hdr, 0x88, 0x84, 0x21]);
+            client
+                .handle_input(Input::UdpData {
+                    time: time(start, Duration::from_millis(9)),
+                    stream: 0,
+                    kind: UdpPacketKind::Rtp,
+                    data: &packet,
+                })
+                .unwrap();
+        }
+        assert_eq!(client.pending_udp.len(), usize::from(fragment_count));
+
+        client
+            .handle_input(Input::TcpData {
+                time: time(start, Duration::from_millis(10)),
+                connection,
+                data: PLAY_RESPONSE,
+            })
+            .unwrap();
+        assert!(matches!(
+            client.poll_output(),
+            Output::Event(Event::PlayResponse { connection: actual, .. }) if actual == connection
+        ));
+        assert!(matches!(
+            client.poll_output(),
+            Output::Event(Event::CodecItem(crate::codec::CodecItem::VideoFrame(_)))
+        ));
+        assert!(client.pending_udp.is_empty());
+    }
+
+    #[test]
     fn play_rejects_a_presentation_without_configured_streams() {
         let (mut client, _connection, start) = described_client();
         let error = client
@@ -4375,5 +4510,37 @@ mod tests {
             client.poll_output(),
             Output::CloseTcp { connection: actual } if actual == connection
         ));
+    }
+
+    #[test]
+    fn copy_udp_datagram_reuses_shared_slab_and_handles_empty_payload() {
+        let mut client = RtspClient::default();
+        assert!(client.copy_udp_datagram(&[]).is_empty());
+
+        let first = client.copy_udp_datagram(&[0xAAu8; 1_200]);
+        let second = client.copy_udp_datagram(&[0xBBu8; 1_200]);
+        assert_eq!(first.len(), 1_200);
+        assert_eq!(second.len(), 1_200);
+        let first_end = first.as_ptr() as usize + first.len();
+        assert_eq!(
+            second.as_ptr() as usize,
+            first_end,
+            "consecutive UDP datagrams should share one contiguous slab"
+        );
+        let slab_start = first.as_ptr() as usize;
+        drop(first);
+        drop(second);
+
+        // Once slices drop, exhausting remaining slab capacity reclaims the slab in place.
+        let mut last_ptr = 0usize;
+        for _ in 0..64 {
+            let pkt = client.copy_udp_datagram(&[0xCCu8; 1_200]);
+            last_ptr = pkt.as_ptr() as usize;
+            drop(pkt);
+        }
+        assert!(
+            last_ptr >= slab_start && last_ptr < slab_start + RTSP_FRAMER_SLAB_BYTES,
+            "reclaimed slab pointer should stay within the original 64 KiB slab"
+        );
     }
 }

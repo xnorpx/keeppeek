@@ -2,6 +2,7 @@
 
 use crate::storage::{VideoCodec, nal};
 use std::fmt::Debug;
+use std::ops::Range;
 use std::sync::Arc;
 use str0m::rtp::{ExtensionSerializer, ExtensionValues};
 
@@ -109,30 +110,16 @@ pub fn packetize_avcc(codec: VideoCodec, avcc: &[u8], max_payload: usize) -> Vec
     );
     let est_packets = avcc.len() / max_payload.saturating_sub(3).max(1) + 4;
     let mut packets = Vec::with_capacity(est_packets);
-    let mut stack_scratch = [0u8; MAX_RTP_VIDEO_PAYLOAD_BYTES];
-    let mut heap_scratch = if max_payload > MAX_RTP_VIDEO_PAYLOAD_BYTES {
-        vec![0u8; max_payload]
-    } else {
-        Vec::new()
-    };
-    let scratch: &mut [u8] = if max_payload <= MAX_RTP_VIDEO_PAYLOAD_BYTES {
-        &mut stack_scratch[..max_payload]
-    } else {
-        &mut heap_scratch[..max_payload]
-    };
-
     nal::for_each_avcc_nalu(avcc, |nal| {
-        if nal.is_empty() {
-            return;
-        }
+        assert!(!nal.is_empty(), "AVCC walker yields only non-empty NALs");
         if nal.len() <= max_payload {
             packets.push(Arc::<[u8]>::from(nal));
             return;
         }
-        match codec {
-            VideoCodec::H264 => fragment_h264_fua_arc(nal, max_payload, scratch, &mut packets),
-            VideoCodec::H265 => fragment_h265_fu_arc(nal, max_payload, scratch, &mut packets),
-        }
+        let nal_range = avcc
+            .subslice_range(nal)
+            .expect("AVCC walker yields subslices of its input");
+        fragment_fu_arc(codec, avcc, nal_range.into(), max_payload, &mut packets);
     });
     packets
 }
@@ -212,57 +199,45 @@ fn annexb_nals(annexb: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-fn fragment_h264_fua_arc(
-    nal: &[u8],
+/// Splits `avcc[nal_range]` into RFC 6184 FU-A (H.264) or RFC 7798 FU (H.265) payloads.
+///
+/// Each payload copies its prefix slot and body chunk from `avcc` in one pass and then
+/// overwrites the prefix slot. The AVCC length prefix fills the slot of the first chunk. The
+/// previous chunk fills the slot of each later chunk.
+fn fragment_fu_arc(
+    codec: VideoCodec,
+    avcc: &[u8],
+    nal_range: Range<usize>,
     max_payload: usize,
-    scratch: &mut [u8],
     out: &mut Vec<Arc<[u8]>>,
 ) {
-    if nal.len() < 2 {
-        return;
-    }
-    let header = nal[0];
-    let fu_indicator = (header & 0xE0) | 28;
-    let nal_type = header & 0x1F;
-    let body = &nal[1..];
-    let chunk_size = max_payload - 2;
-    let total_chunks = body.len().div_ceil(chunk_size);
-    for (idx, chunk) in body.chunks(chunk_size).enumerate() {
-        let start = u8::from(idx == 0) << 7;
-        let end = u8::from(idx + 1 == total_chunks) << 6;
-        let pkt_len = 2 + chunk.len();
-        scratch[0] = fu_indicator;
-        scratch[1] = start | end | nal_type;
-        scratch[2..pkt_len].copy_from_slice(chunk);
-        out.push(Arc::<[u8]>::from(&scratch[..pkt_len]));
-    }
-}
-
-fn fragment_h265_fu_arc(
-    nal: &[u8],
-    max_payload: usize,
-    scratch: &mut [u8],
-    out: &mut Vec<Arc<[u8]>>,
-) {
-    if nal.len() < 3 {
-        return;
-    }
-    let header_0 = nal[0];
-    let header_1 = nal[1];
-    let payload_hdr_0 = (header_0 & 0x81) | (49 << 1);
-    let nal_type = (header_0 >> 1) & 0x3F;
-    let body = &nal[2..];
-    let chunk_size = max_payload - 3;
-    let total_chunks = body.len().div_ceil(chunk_size);
-    for (idx, chunk) in body.chunks(chunk_size).enumerate() {
-        let start = u8::from(idx == 0) << 7;
-        let end = u8::from(idx + 1 == total_chunks) << 6;
-        let pkt_len = 3 + chunk.len();
-        scratch[0] = payload_hdr_0;
-        scratch[1] = header_1;
-        scratch[2] = start | end | nal_type;
-        scratch[3..pkt_len].copy_from_slice(chunk);
-        out.push(Arc::<[u8]>::from(&scratch[..pkt_len]));
+    let nal = &avcc[nal_range.start..nal_range.end];
+    // Payload prefix: payload header (1 byte for H.264, 2 for H.265), then the FU header.
+    let (prefix, prefix_len) = match codec {
+        VideoCodec::H264 => ([(nal[0] & 0xE0) | 28, nal[0] & 0x1F, 0], 2),
+        VideoCodec::H265 => (
+            [(nal[0] & 0x81) | (49 << 1), nal[1], (nal[0] >> 1) & 0x3F],
+            3,
+        ),
+    };
+    assert!(nal.len() > max_payload && max_payload > prefix_len);
+    assert!(
+        nal_range.start >= prefix_len,
+        "AVCC length prefix must precede the NAL"
+    );
+    let chunk_size = max_payload - prefix_len;
+    let body_start = nal_range.start + prefix_len - 1;
+    let mut chunk_start = body_start;
+    while chunk_start < nal_range.end {
+        let chunk_end = nal_range.end.min(chunk_start + chunk_size);
+        let mut packet = Arc::<[u8]>::from(&avcc[chunk_start - prefix_len..chunk_end]);
+        let payload = Arc::get_mut(&mut packet).expect("new Arc has one owner");
+        payload[..prefix_len].copy_from_slice(&prefix[..prefix_len]);
+        payload[prefix_len - 1] |= (u8::from(chunk_start == body_start) << 7)
+            | (u8::from(chunk_end == nal_range.end) << 6);
+        assert!(payload.len() <= max_payload);
+        out.push(packet);
+        chunk_start = chunk_end;
     }
 }
 
@@ -480,5 +455,27 @@ mod tests {
             .map(|pkt| pkt.to_vec())
             .collect();
         assert_eq!(actual_h265, expected_h265);
+    }
+
+    #[test]
+    fn packetize_avcc_fragments_leading_nal_at_every_chunk_boundary() {
+        for (codec, header) in [
+            (VideoCodec::H264, &[0x65][..]),
+            (VideoCodec::H265, &[0x26, 0x01][..]),
+        ] {
+            for body_len in 18..=30 {
+                let mut nalu = header.to_vec();
+                nalu.extend((0..body_len).map(|i| (i * 11 + 3) as u8));
+                let mut avcc = (nalu.len() as u32).to_be_bytes().to_vec();
+                avcc.extend_from_slice(&nalu);
+                let expected = packetize_annexb(codec, &nal::avcc_to_annexb(&avcc), 10);
+                let actual: Vec<Vec<u8>> = packetize_avcc(codec, &avcc, 10)
+                    .iter()
+                    .map(|pkt| pkt.to_vec())
+                    .collect();
+                assert!(actual.len() >= 3);
+                assert_eq!(actual, expected, "{codec:?} body_len={body_len}");
+            }
+        }
     }
 }

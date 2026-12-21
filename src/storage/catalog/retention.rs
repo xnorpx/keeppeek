@@ -314,36 +314,30 @@ async fn commit_snapshot(
 }
 
 async fn event_revision(connection: &turso::Connection) -> Result<u64> {
-    let mut rows = connection
-        .query(
-            "SELECT revision FROM recording_retention_event_state WHERE id = 1",
-            (),
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .context("retention event revision is missing")?;
+    let row = super::query_optional_row_cached(
+        connection,
+        "SELECT revision FROM recording_retention_event_state WHERE id = 1",
+        (),
+    )
+    .await?
+    .context("retention event revision is missing")?;
     super::to_u64(row.get(0)?, "retention event revision")
 }
 
 async fn recording_snapshot(connection: &turso::Connection, id: &str) -> Result<Snapshot> {
-    let mut rows = connection
-        .query(
-            "SELECT substr(source_id, 1, 257), substr(logical_stream_id, 1, 257),
+    let row = super::query_optional_row_cached(
+        connection,
+        "SELECT substr(source_id, 1, 257), substr(logical_stream_id, 1, 257),
                 started_at_ms, ended_at_ms, protected
          FROM recording_files WHERE id = ?1 AND finalized = 1 AND cleanup_pending = 0
            AND NOT EXISTS (SELECT 1 FROM recording_maintenance_claims
                            WHERE recording_id = ?1 AND active = 1)
            AND NOT EXISTS (SELECT 1 FROM storage_recording_retirements
                            WHERE recording_id = ?1 AND complete = 0)",
-            turso::params![id],
-        )
-        .await?;
-    let row = rows
-        .next()
-        .await?
-        .context("retention requires an unclaimed finalized recording")?;
+        turso::params![id],
+    )
+    .await?
+    .context("retention requires an unclaimed finalized recording")?;
     let camera_id: String = row
         .get::<Option<String>>(0)?
         .context("recording camera identity is missing")?;
@@ -371,16 +365,16 @@ async fn matching_events(
 }
 
 async fn read_previous(connection: &turso::Connection, id: &str) -> Result<Option<Previous>> {
-    let mut rows = connection
-        .query(
-            "SELECT policy_revision, event_revision, deadline_ms,
+    let Some(row) = super::query_optional_row_cached(
+        connection,
+        "SELECT policy_revision, event_revision, deadline_ms,
                 substr(matching_rules_json, 1, 4097), substr(reason_json, 1, 65),
                 substr(policy_fingerprint, 1, 33)
          FROM recording_retention_decisions WHERE recording_id = ?1",
-            turso::params![id],
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
+        turso::params![id],
+    )
+    .await?
+    else {
         return Ok(None);
     };
     let matching_json: String = row.get(3)?;
@@ -425,7 +419,8 @@ async fn write_decision(
     decision: &StoredDecision,
     fingerprint: &[u8],
 ) -> Result<()> {
-    connection.execute(
+    super::execute_cached(
+        connection,
         "INSERT INTO recording_retention_decisions
              (recording_id, policy_revision, policy_fingerprint, event_revision,
               deadline_ms, matching_rules_json, reason_json)
@@ -434,10 +429,17 @@ async fn write_decision(
              policy_fingerprint = excluded.policy_fingerprint, event_revision = excluded.event_revision,
              deadline_ms = excluded.deadline_ms, matching_rules_json = excluded.matching_rules_json,
              reason_json = excluded.reason_json",
-        turso::params![decision.recording_id.as_str(), super::to_i64(decision.policy_revision, "retention policy revision")?, fingerprint,
-            super::to_i64(decision.event_revision, "retention event revision")?, decision.deadline_ms,
-            serde_json::to_string(&decision.matching_rules)?, serde_json::to_string(&decision.reason)?],
-    ).await?;
+        turso::params![
+            decision.recording_id.as_str(),
+            super::to_i64(decision.policy_revision, "retention policy revision")?,
+            fingerprint,
+            super::to_i64(decision.event_revision, "retention event revision")?,
+            decision.deadline_ms,
+            serde_json::to_string(&decision.matching_rules)?,
+            serde_json::to_string(&decision.reason)?
+        ],
+    )
+    .await?;
     Ok(())
 }
 
