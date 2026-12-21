@@ -31,12 +31,6 @@ export const PUBLIC_DEMO_CAMERAS: readonly PublicDemoCamera[] = [
 		location: 'Slovakia'
 	},
 	{
-		name: 'UC San Diego',
-		ip: '132.239.12.145',
-		rtspUrl: 'rtsp://132.239.12.145/axis-media/media.amp',
-		location: 'USA'
-	},
-	{
 		name: 'Western Cape',
 		ip: '196.21.92.82',
 		rtspUrl: 'rtsp://196.21.92.82/axis-media/media.amp',
