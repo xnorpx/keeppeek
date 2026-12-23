@@ -24,8 +24,9 @@
 		"typescript": "6.0.3",
 		"vite": "6.4.6"
 	},
-	"//": "ponytail: Loki only uses tempy.file(); 0.6.0 avoids del and vulnerable braces (GHSA-vfj7-8cjw-p6xm). Remove this override when Loki's dependency chain is fixed.",
+	"//": "ponytail: tempy@0.6.0 avoids vulnerable braces (GHSA-vfj7-8cjw-p6xm) for Loki; domutils@4.1.2 patches GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr in Storybook's sveltedoc-parser. Remove overrides when upstream chains update.",
 	"overrides": {
+		"domutils": "4.1.2",
 		"tempy": "0.6.0"
 	}
 }
