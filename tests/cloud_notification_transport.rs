@@ -934,7 +934,7 @@ impl SignalTransport for NotifyOnSendTransport {
 }
 
 #[test]
-fn condvar_wakeup_delivers_staged_signal_under_50ms() {
+fn condvar_wakeup_delivers_staged_signal_before_idle_poll() {
     let dir = std::env::temp_dir().join(format!("keeppeek-cloud-wake-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let config_path = dir.join("config.toml");
@@ -976,11 +976,12 @@ fn condvar_wakeup_delivers_staged_signal_under_50ms() {
     let staged_at = std::time::Instant::now();
     assert!(runtime.stage_logical_event("wake-1", "rule-1", "evt-1", "cam-1", 1, now_ms));
     let delivered_at = rx
-        .recv_timeout(Duration::from_millis(500))
-        .expect("worker must wake immediately after staging");
+        .recv_timeout(Duration::from_secs(2))
+        .expect("worker must wake before the 5s idle poll after staging");
+    // CLOUD_WORKER_MAX_WAIT is 5s; < 1s proves Condvar wakeup while tolerating Windows CI I/O jitter.
     assert!(
-        delivered_at.duration_since(staged_at) < Duration::from_millis(50),
-        "expected Condvar wakeup < 50ms, got {:?}",
+        delivered_at.duration_since(staged_at) < Duration::from_secs(1),
+        "expected Condvar wakeup < 1s, got {:?}",
         delivered_at.duration_since(staged_at)
     );
     worker.shutdown();
@@ -1096,15 +1097,22 @@ fn nvr_http_pairing_worker_condvar_expiry_and_rotation_e2e() {
     std::thread::sleep(Duration::from_millis(80));
     let staged_at = std::time::Instant::now();
     assert!(runtime.stage_logical_event("e2e-1", "rule-1", "evt-1", "cam-1", 1, now_ms));
-    let deadline = staged_at + Duration::from_millis(500);
+    let deadline = staged_at + Duration::from_secs(2);
     while transport.delivered_at.lock().unwrap().is_empty() && std::time::Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let first_delivery = transport.delivered_at.lock().unwrap()[0];
+    let delivered_at = transport.delivered_at.lock().unwrap();
     assert!(
-        first_delivery.duration_since(staged_at) < Duration::from_millis(50),
-        "expected E2E wakeup + loopback HTTP delivery < 50ms, got {:?}",
+        !delivered_at.is_empty(),
+        "worker did not deliver staged signal before 2s deadline"
+    );
+    let first_delivery = delivered_at[0];
+    drop(delivered_at);
+    // CLOUD_WORKER_MAX_WAIT is 5s; < 1s proves Condvar wakeup while tolerating Windows CI loopback jitter.
+    assert!(
+        first_delivery.duration_since(staged_at) < Duration::from_secs(1),
+        "expected E2E wakeup + loopback HTTP delivery < 1s, got {:?}",
         first_delivery.duration_since(staged_at)
     );
     worker.shutdown();
