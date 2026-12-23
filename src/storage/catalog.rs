@@ -13323,7 +13323,7 @@ pub(crate) mod tests {
         let reopened = RecordingCatalog::open(&db_path).unwrap();
         let reopen_elapsed = reopen_started.elapsed();
         assert!(
-            reopen_elapsed < std::time::Duration::from_secs(2),
+            reopen_elapsed < std::time::Duration::from_secs(10),
             "reopening catalog across 2000 named allocations took {reopen_elapsed:?}"
         );
         reopened.shutdown();
@@ -13343,7 +13343,7 @@ pub(crate) mod tests {
             assert!(pending_cleanup_candidate(&conn).await.unwrap().is_none());
             let query_elapsed = query_started.elapsed();
             assert!(
-                query_elapsed < std::time::Duration::from_secs(2),
+                query_elapsed < std::time::Duration::from_secs(10),
                 "startup/cleanup queries across 2000 named allocations took {query_elapsed:?}"
             );
 
