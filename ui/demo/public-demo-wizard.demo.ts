@@ -251,6 +251,7 @@ async function runPublicDemoSelectionFlow(
 
 	if (decision.mode === 'offline-fallback') {
 		await addDeterministicLocalMirrorCamera(page, director);
+		await expect(page.locator('[data-fleet-row]').first()).toBeVisible({ timeout: 30_000 });
 		return waitForHealthyFleetRows(page, decision, demoStartAt, beats['open-live-wall'] ?? 58_000);
 	}
 
