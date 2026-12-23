@@ -239,11 +239,7 @@ async function runPublicDemoSelectionFlow(
 	await waitUntilDemoTimestamp(page, demoStartAt, scrollBeatMs);
 	await director.smoothScroll('#free-demo-cameras', 'smooth');
 	await director.focusCamera('#free-demo-cameras', 1.45, 520);
-	await director.showLowerThird(
-		'FREE PUBLIC DEMO CAMERAS',
-		'Slovakia · Western Cape · France',
-		6_500
-	);
+	await director.showLowerThird('FREE PUBLIC DEMO CAMERAS', 'Slovakia · France', 6_500);
 
 	// Toggle one demo card off and back on so viewers see per-stream selection control.
 	const toggleTarget = page.locator('#free-demo-cameras [role="group"] button').first();

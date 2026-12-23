@@ -39,7 +39,7 @@ Add these non-sensitive environment variables (`vars.*`):
 - `AZURE_DEMO_CONTAINER` — `demo-videos`
 - `AZURE_DEMO_PREFIX` — `demos`
 - `AZURE_DEMO_BASE_URL` — `https://keeppeekdemos.blob.core.windows.net/demo-videos/demos`
-- `AZURE_SPEECH_REGION` — `eastus`, `westeurope`, or `southeastasia` (regions where DragonHD voices are GA)
+- `AZURE_SPEECH_REGION` — `eastus`, `eastus2`, `westeurope`, or `southeastasia` (regions where DragonHD voices are GA)
 
 Narration uses **Azure AI Speech DragonHD — Andrew (`en-US-Andrew:DragonHDLatestNeural`)** via
 `microsoft-cognitiveservices-speech-sdk` on consumption (`S0`) pricing with local API-key

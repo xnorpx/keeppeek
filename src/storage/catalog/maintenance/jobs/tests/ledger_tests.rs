@@ -1,6 +1,6 @@
 use super::{
-    Action, Failure, NOW_MS, Scope, Snapshot, State, assert_failure, confirmation, fixture,
-    prepare, read, run,
+    Action, Failure, NOW_MS, Scope, Snapshot, State, TEST_DEADLINE, assert_failure, confirmation,
+    fixture, prepare, read, run,
 };
 use crate::storage::catalog::BUSY_TIMEOUT;
 use crate::storage::catalog::maintenance::{MAX_RECORDINGS, jobs::ObjectState, snapshot};
@@ -193,7 +193,7 @@ async fn selection(connection: &turso::Connection, count: usize) -> Snapshot {
             start_ms: 1_000,
             end_ms: i64::try_from(count + 1).unwrap() * 1_000,
         },
-        Instant::now() + BUSY_TIMEOUT,
+        Instant::now() + TEST_DEADLINE,
     )
     .await
     .unwrap()

@@ -31,12 +31,6 @@ export const PUBLIC_DEMO_CAMERAS: readonly PublicDemoCamera[] = [
 		location: 'Slovakia'
 	},
 	{
-		name: 'Western Cape',
-		ip: '196.21.92.82',
-		rtspUrl: 'rtsp://196.21.92.82/axis-media/media.amp',
-		location: 'South Africa'
-	},
-	{
 		name: 'Vaison-La-Romaine',
 		ip: '176.139.87.16',
 		rtspUrl: 'rtsp://176.139.87.16/axis-media/media.amp',

@@ -8,7 +8,7 @@ import {
 
 describe('public demo cameras', () => {
 	test('defines unique IPv4 addresses and rtsp URLs for every demo camera', () => {
-		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(3);
+		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(2);
 		const ips = new Set<string>();
 		for (const camera of PUBLIC_DEMO_CAMERAS) {
 			expect(camera.name.trim().length).toBeGreaterThan(0);
@@ -31,6 +31,13 @@ describe('public demo cameras', () => {
 		const progressSteps: number[] = [];
 		const first = PUBLIC_DEMO_CAMERAS[0]!;
 		const second = PUBLIC_DEMO_CAMERAS[1]!;
+		const third = {
+			name: 'Synthetic Demo',
+			ip: '192.0.2.50',
+			rtspUrl: 'rtsp://192.0.2.50/stream',
+			location: 'Test'
+		};
+		const cameras = [first, second, third];
 
 		const result = await addPublicDemoCameras(
 			new Set([first.ip]),
@@ -40,22 +47,30 @@ describe('public demo cameras', () => {
 				}
 				savedIps.push(ip);
 			},
-			(progress) => progressSteps.push(progress.completed)
+			(progress) => progressSteps.push(progress.completed),
+			cameras
 		);
 
 		expect(result.skipped).toEqual([first.name]);
 		expect(result.failed).toEqual([{ name: second.name, error: 'simulated failure' }]);
-		expect(result.added.length).toBe(PUBLIC_DEMO_CAMERAS.length - 2);
-		expect(savedIps).not.toContain(first.ip);
-		expect(savedIps).not.toContain(second.ip);
-		expect(progressSteps.at(-1)).toBe(PUBLIC_DEMO_CAMERAS.length);
+		expect(result.added).toEqual([third.name]);
+		expect(savedIps).toEqual([third.ip]);
+		expect(progressSteps.at(-1)).toBe(cameras.length);
+		expect(formatPublicDemoSummary(result)).toContain('Added 1 free demo camera');
 		expect(formatPublicDemoSummary(result)).toContain('already configured');
 		expect(formatPublicDemoSummary(result)).toContain('1 failed');
 	});
 
-	test('adds only the selected subset when custom cameras are passed', async () => {
+	test('adds all built-in demo cameras by default and supports custom subsets', async () => {
+		const defaultSavedIps: string[] = [];
+		const defaultResult = await addPublicDemoCameras(new Set(), async (ip) => {
+			defaultSavedIps.push(ip);
+		});
+		expect(defaultResult.added).toEqual(PUBLIC_DEMO_CAMERAS.map((camera) => camera.name));
+		expect(defaultSavedIps).toEqual(PUBLIC_DEMO_CAMERAS.map((camera) => camera.ip));
+
 		const savedIps: string[] = [];
-		const picked = PUBLIC_DEMO_CAMERAS.slice(0, 2);
+		const picked = PUBLIC_DEMO_CAMERAS.slice(0, 1);
 
 		const result = await addPublicDemoCameras(
 			new Set(),

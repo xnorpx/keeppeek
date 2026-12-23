@@ -107,7 +107,7 @@ jobs:
           test -n "$AZURE_SPEECH_REGION"
           test -n "$AZURE_SPEECH_RESOURCE_ID"
           case "$AZURE_SPEECH_REGION" in
-            eastus|westeurope|southeastasia) ;;
+            eastus|eastus2|westeurope|southeastasia) ;;
             *) echo "Unsupported DragonHD Speech region: $AZURE_SPEECH_REGION" >&2; exit 1 ;;
           esac
           AZURE_SPEECH_AUTH_TOKEN="$(az account get-access-token \
