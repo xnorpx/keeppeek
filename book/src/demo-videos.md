@@ -14,7 +14,7 @@ Watch the real-speed KeepPeek tour covering zero-transcode MP4 recording in Rust
 
 ### Try KeepPeek in 60 Seconds: Public RTSP Streams & Camera Wizard
 
-Go from an empty KeepPeek server to a live multi-camera WebRTC wall in under a minute with no local hardware. Tour LAN subnet discovery, the embedded CCTV Database catalog, and manual RTSP keyframe testing in `/cameras/new`. Add three H.264 streams from **Free public demo cameras** (`Strbske Pleso`, `Western Cape`, and `Vaison-La-Romaine`). Inspect live WebRTC telemetry on the Dashboard.
+Go from an empty KeepPeek server to a live multi-camera WebRTC wall in under a minute with no local hardware. Tour LAN subnet discovery, the embedded CCTV Database catalog, and manual RTSP keyframe testing in `/cameras/new`. Add two H.264 streams from **Free public demo cameras** (`Strbske Pleso` and `Vaison-La-Romaine`). Inspect live WebRTC telemetry on the Dashboard.
 
 <video controls crossorigin="anonymous" preload="metadata" playsinline poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.jpg" style="width: 100%; height: auto">
   <source src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4" type="video/mp4">

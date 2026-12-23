@@ -5,7 +5,12 @@ import * as sdk from 'microsoft-cognitiveservices-speech-sdk';
 import { DEFAULT_AZURE_SPEECH_VOICE, extractScriptBeatIds } from '../../storybook/demo';
 
 export const AZURE_SPEECH_DRAGON_HD_ANDREW_VOICE = DEFAULT_AZURE_SPEECH_VOICE;
-export const AZURE_SPEECH_SUPPORTED_REGIONS = ['eastus', 'westeurope', 'southeastasia'] as const;
+export const AZURE_SPEECH_SUPPORTED_REGIONS = [
+	'eastus',
+	'eastus2',
+	'westeurope',
+	'southeastasia'
+] as const;
 export const AZURE_SPEECH_TICKS_PER_MS = 10_000;
 export const AZURE_SPEECH_SAMPLE_RATE_HZ = 48_000;
 

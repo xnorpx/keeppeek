@@ -2,10 +2,11 @@ use super::{
     Action, CANCEL_RETENTION_MS, Failure, Intent, Job, MAX_JOBS, MAX_PLANS, Moment, Nonce,
     PLAN_TTL_MS, Reason, Request, Scope, Snapshot, State, execute_with_clock,
 };
-use crate::storage::catalog::{BUSY_TIMEOUT, initialize_schema};
-use std::time::Instant;
+use crate::storage::catalog::initialize_schema;
+use std::time::{Duration, Instant};
 
 const NOW_MS: i64 = 1_800_000_000_000;
+const TEST_DEADLINE: Duration = Duration::from_secs(30);
 
 mod ledger_tests;
 
@@ -500,7 +501,7 @@ async fn inspect(connection: &turso::Connection) -> Snapshot {
             stream_id: "sub".to_owned(),
             recording_id: "recording".to_owned(),
         },
-        Instant::now() + BUSY_TIMEOUT,
+        Instant::now() + TEST_DEADLINE,
     )
     .await
     .unwrap()
@@ -547,7 +548,7 @@ fn request(action: Action, snapshot: Option<Snapshot>) -> Request {
         actor: "admin".to_owned(),
         action,
         snapshot,
-        deadline: Instant::now() + BUSY_TIMEOUT,
+        deadline: Instant::now() + TEST_DEADLINE,
     }
 }
 

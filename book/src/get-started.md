@@ -1,6 +1,6 @@
 # Get started
 
-Install KeepPeek on Linux, macOS, or Windows, verify local recording storage, and open a live camera wall. Connect local IP cameras right away, or try three built-in free public demo cameras in 60 seconds with no camera hardware. First-run setup requires **Administrator** access, which trusted local networks grant by default.
+Install KeepPeek on Linux, macOS, or Windows, verify local recording storage, and open a live camera wall. Connect local IP cameras right away, or try two built-in free public demo cameras in 60 seconds with no camera hardware. First-run setup requires **Administrator** access, which trusted local networks grant by default.
 
 > **Pre-1.0.0:** KeepPeek is pre-`1.0.0`, so the API and configuration can introduce breaking changes in minor releases. Review [Release readiness and known limitations](./release-readiness.md) before deploying.
 
@@ -122,16 +122,15 @@ This walkthrough verifies first-run storage proof, browser time zone, and the on
 
 ![KeepPeek Add Camera wizard and Free public demo cameras](./images/screens/06-camera-wizard-catalog.png)
 
-Test live WebRTC playback, multi-camera walls, and digital zoom before connecting physical IP cameras. **Add camera** (`/cameras/new`) includes three curated, unauthenticated public H.264 RTSP demo streams:
+Test live WebRTC playback, multi-camera walls, and digital zoom before connecting physical IP cameras. **Add camera** (`/cameras/new`) includes two curated, unauthenticated public H.264 RTSP demo streams:
 
-| Demo camera           | Region       | Transport & recording preset                                                          |
-| --------------------- | ------------ | ------------------------------------------------------------------------------------- |
-| **Strbske Pleso**     | Slovakia     | Retina RTSP over TCP, `main`-only (`sub_rtsp_url` unset), `event-only` (`30 s` clips) |
-| **Western Cape**      | South Africa | Retina RTSP over TCP, `main`-only (`sub_rtsp_url` unset), `event-only` (`30 s` clips) |
-| **Vaison-La-Romaine** | France       | Retina RTSP over TCP, `main`-only (`sub_rtsp_url` unset), `event-only` (`30 s` clips) |
+| Demo camera           | Region   | Transport & recording preset                                                          |
+| --------------------- | -------- | ------------------------------------------------------------------------------------- |
+| **Strbske Pleso**     | Slovakia | Retina RTSP over TCP, `main`-only (`sub_rtsp_url` unset), `event-only` (`30 s` clips) |
+| **Vaison-La-Romaine** | France   | Retina RTSP over TCP, `main`-only (`sub_rtsp_url` unset), `event-only` (`30 s` clips) |
 
 1. Open **Cameras → Add camera** (`/cameras/new`).
-2. Select **Add 3 free demo cameras** in the header bar. Alternatively, scroll to **Free public demo cameras**, toggle individual streams (**Select all** / **Clear**), and select **Add selected (N)**.
+2. Select **Add 2 free demo cameras** in the header bar. Alternatively, scroll to **Free public demo cameras**, toggle individual streams (**Select all** / **Clear**), and select **Add selected (N)**.
 3. KeepPeek saves each camera as `main`-only (`sub_rtsp_url` unset) with `recording_mode = "event-only"`, `event_recording_duration_secs = 30`, and `record_generic_motion_events = false`. Each camera opens one RTSP session. KeepPeek skips already configured IPs and opens `/cameras`. Switch to **Dashboard** (`/`) to watch the live multi-camera WebRTC wall.
 
 > **Public stream caveat:** External internet RTSP feeds can occasionally go offline or throttle clients. Remove demo cameras from `/cameras` once you are ready to onboard your own hardware.
