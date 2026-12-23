@@ -652,7 +652,12 @@
 		saving = true;
 		error = null;
 		try {
-			saved = await controlClient.updateCamera(draft.ip, update);
+			const result = await controlClient.updateCamera(draft.ip, update);
+			// Reconnect the control session so cached initialCapabilities includes the new camera.
+			if (typeof controlClient.close === 'function') {
+				await controlClient.close().catch(() => undefined);
+			}
+			saved = result;
 			draft = { ...draft, password: '' };
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Camera settings were not saved.';
