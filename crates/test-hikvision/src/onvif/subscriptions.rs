@@ -255,14 +255,16 @@ pub(super) fn address(config: &Builder, address: SocketAddr, id: u64) -> anyhow:
         template.len() <= 1024 && !template.chars().any(char::is_control),
         "invalid fake ONVIF address template"
     );
+    let default_origin;
+    let origin = match config.advertise_origin.as_deref() {
+        Some(origin) => origin,
+        None => {
+            default_origin = format!("http://{address}");
+            &default_origin
+        }
+    };
     let expanded = template
-        .replace(
-            "{origin}",
-            config
-                .advertise_origin
-                .as_deref()
-                .unwrap_or(&format!("http://{address}")),
-        )
+        .replace("{origin}", origin)
         .replace("{port}", &address.port().to_string())
         .replace("{id}", &id.to_string());
     anyhow::ensure!(

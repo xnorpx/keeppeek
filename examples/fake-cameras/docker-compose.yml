@@ -230,7 +230,7 @@ services:
     environment:
       KEEPPEEK_URL: http://keeppeek:8081
       KEEPPEEK_SOURCE_ID: ${KEEPPEEK_SOURCE_ID:-dahua_street}
-      KEEPPEEK_ACCESS_KEY: ${KEEPPEEK_ACCESS_KEY:?Set KEEPPEEK_ACCESS_KEY before starting python-detector}
+      KEEPPEEK_ACCESS_KEY: ${KEEPPEEK_ACCESS_KEY:-}
     depends_on:
       keeppeek:
         condition: service_started
