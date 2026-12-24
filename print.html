@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-174a5b28.js";
+            window.path_to_searchindex_js = "searchindex-55fde111.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -564,6 +564,19 @@ sc.exe qc KeepPeekService
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the free public demo cameras walkthrough</a>.
 </video>
+<h2 id="run-the-local-five-camera-docker-sandbox"><a class="header" href="#run-the-local-five-camera-docker-sandbox">Run the local five-camera Docker sandbox</a></h2>
+<p>Test mixed camera protocols, native <code>person</code> and <code>vehicle</code> events, and optional AI inference locally with zero camera hardware. The prebuilt <code>ghcr.io/xnorpx/keeppeek-fake-cameras</code> container emulates Dahua CGI, Hikvision ISAPI, Reolink Baichuan (<code>reo-proto</code>), Generic RTSP/ONVIF, and TP-Link Tapo cameras using pinned Intel CC-BY-4.0 H.264 clips.</p>
+<ol>
+<li>Change to <code>examples/fake-cameras</code> and start the Docker Compose stack:</li>
+</ol>
+<pre><code class="language-sh">cd examples/fake-cameras
+docker compose up
+</code></pre>
+<ol start="2">
+<li>Open <code>http://localhost:8081</code> to view all five live streams and native events.</li>
+<li>Add a KeepPeek+ GPU profile (for example <code>--profile keeppeek-plus-nvidia</code>) or <code>--profile python-detector</code> to test external object detection end to end.</li>
+</ol>
+<p>See <a href="https://github.com/xnorpx/keeppeek/blob/main/examples/fake-cameras/README.md"><code>examples/fake-cameras/README.md</code></a> for credentials, ports, GPU profiles, and single-process <code>--protocol fleet</code> mode.</p>
 <h2 id="configuration-secrets-and-recovery-backup"><a class="header" href="#configuration-secrets-and-recovery-backup">Configuration, secrets, and recovery backup</a></h2>
 <p>First startup creates <code>config.toml</code> and owner-only companion <code>secrets.toml</code> in the installation’s default directory. Passing <code>-c &lt;path&gt;</code> or <code>--config &lt;path&gt;</code> selects a custom <code>config.toml</code> and looks for <code>secrets.toml</code> beside it. Omitted storage paths still fall back to the OS default KeepPeek directory.</p>
 <p>Never commit <code>secrets.toml</code> to source control or attach it to logs, screenshots, or support bundles. See <a href="#passwords-and-secret-references">Passwords and secret references</a> for <code>{secret:KEY}</code> syntax, precedence, and configuration schemas. Explore the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a> for starter packs (<code>01-home-starter</code>, <code>02-mixed-vendor-fleet</code>, <code>03-battery-push-ingest</code>, and <code>04-small-business-rbac</code>).</p>
@@ -6444,7 +6457,7 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tr><td><strong>CCTV Camera Database</strong> (<code>v2.8.0</code>)</td><td><a href="https://github.com/ch-bas/cctv-camera-database"><code>ch-bas/cctv-camera-database</code></a></td><td>Upstream release archive (verified by SHA-256 in <code>build_support/build.rs</code>)</td><td>Embedded offline camera model catalog for guided camera setup.</td></tr>
 <tr><td><strong><em>Big Buck Bunny</em></strong></td><td>© 2008 Blender Foundation</td><td><a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></td><td>48-second 4K H.264 excerpt (<code>crates/test-camera/testdata/</code>) for the nine-camera demo and benchmarks.</td></tr>
 <tr><td><strong><em>4K resolution sample</em></strong></td><td>Jihei (2011), Wikimedia Commons</td><td><a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a></td><td>1-second H.264/H.265 derivatives (<code>crates/test-camera/testdata/cc-4k-*.mp4</code>) for backend tests.</td></tr>
-<tr><td><strong>Intel IoT DevKit sample videos</strong> (<code>person-bicycle-car-detection.mp4</code>)</td><td><a href="https://github.com/intel-iot-devkit/sample-videos"><code>intel-iot-devkit/sample-videos</code></a></td><td><a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a></td><td>Fetched at a pinned commit in CI (not committed, see <a href="https://github.com/xnorpx/keeppeek/blob/main/data/README.md"><code>data/README.md</code></a>) for real-model object-detection tests.</td></tr>
+<tr><td><strong>Intel IoT DevKit sample videos</strong> (five H.264 surveillance clips)</td><td><a href="https://github.com/intel-iot-devkit/sample-videos"><code>intel-iot-devkit/sample-videos</code></a></td><td><a href="https://creativecommons.org/licenses/by/4.0/">CC-BY-4.0</a></td><td>Fetched at a pinned commit in CI and <code>Dockerfile.fake-cameras</code> (not committed, see <a href="https://github.com/xnorpx/keeppeek/blob/main/data/README.md"><code>data/README.md</code></a>) for real-model tests and the <code>keeppeek-fake-cameras</code> container.</td></tr>
 </tbody>
 </table>
 </div>
