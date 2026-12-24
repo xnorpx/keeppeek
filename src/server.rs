@@ -11782,7 +11782,7 @@ fn recording_capacity_estimate<'a>(
         known_streams,
         unknown_streams,
         estimated_retention_days: (long_term_max_bytes != 0 && bytes_per_day != 0)
-            .then(|| long_term_max_bytes as f64 / bytes_per_day as f64),
+            .then_some(long_term_max_bytes as f64 / bytes_per_day as f64),
     }
 }
 

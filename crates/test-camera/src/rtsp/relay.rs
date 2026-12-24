@@ -581,7 +581,6 @@ impl Progress {
                     self.offset = 0;
                     self.ready_at = Instant::now() + METADATA_INTERVAL;
                 }
-                Ok(())
             }
             MetadataSource::Live { hub, .. } => {
                 for doc in hub.drain_since(&mut self.live_cursor) {
@@ -603,9 +602,9 @@ impl Progress {
                     self.offset = 0;
                     self.live_timestamp = self.live_timestamp.wrapping_add(METADATA_TIMESTAMP_STEP);
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     fn write_fragments(

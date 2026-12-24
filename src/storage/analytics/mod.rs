@@ -635,7 +635,7 @@ impl ActivityMeasures {
     pub fn finalize(&mut self) {
         self.distinct_event_count = self.event_count;
         self.average_duration_ms = (self.interval_event_count > 0)
-            .then(|| self.total_duration_ms as f64 / self.interval_event_count as f64);
+            .then_some(self.total_duration_ms as f64 / self.interval_event_count as f64);
         if self.event_count > 0 {
             let denom = self.event_count as f64;
             self.percent_with_image = Some((self.with_image_count as f64 * 100.0) / denom);

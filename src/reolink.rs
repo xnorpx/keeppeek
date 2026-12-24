@@ -1163,9 +1163,8 @@ impl ReolinkLoop {
 
     fn storage_label(&self) -> String {
         self.camera_name
-            .as_deref()
-            .unwrap_or(&self.camera_ip.to_string())
-            .to_owned()
+            .clone()
+            .unwrap_or_else(|| self.camera_ip.to_string())
     }
 
     fn finish_idle_sleep(

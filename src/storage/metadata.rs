@@ -265,6 +265,51 @@ impl TimelineEvent {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CameraMetadata {
+    pub camera_id: String,
+
+    #[serde(default)]
+    pub zones: Vec<Zone>,
+
+    #[serde(default)]
+    pub static_objects: Vec<StaticObject>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Zone {
+    pub name: String,
+    pub polygon: Vec<[f32; 2]>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StaticObject {
+    pub name: String,
+    pub bbox: [f32; 4],
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Event {
+    pub event_type: String,
+    pub confidence: u8,
+    pub bbox: [f32; 4],
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u16>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone_id: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Keyframe {
+    pub timestamp: u64,
+    pub file_offset: u64,
+
+    #[serde(default)]
+    pub events: Vec<Event>,
+}
+
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
@@ -387,49 +432,4 @@ mod presentation_tests {
             assert!(rejected.bytes().all(|byte| byte.is_ascii_graphic()));
         }
     }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct CameraMetadata {
-    pub camera_id: String,
-
-    #[serde(default)]
-    pub zones: Vec<Zone>,
-
-    #[serde(default)]
-    pub static_objects: Vec<StaticObject>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Zone {
-    pub name: String,
-    pub polygon: Vec<[f32; 2]>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct StaticObject {
-    pub name: String,
-    pub bbox: [f32; 4],
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Event {
-    pub event_type: String,
-    pub confidence: u8,
-    pub bbox: [f32; 4],
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration: Option<u16>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub zone_id: Option<u16>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Keyframe {
-    pub timestamp: u64,
-    pub file_offset: u64,
-
-    #[serde(default)]
-    pub events: Vec<Event>,
 }

@@ -1109,9 +1109,8 @@ pub struct RtspLoop {
 impl RtspLoop {
     fn storage_label(&self) -> String {
         self.camera_name
-            .as_deref()
-            .unwrap_or(&self.camera_ip.to_string())
-            .to_owned()
+            .clone()
+            .unwrap_or_else(|| self.camera_ip.to_string())
     }
 
     pub fn run(self) {
