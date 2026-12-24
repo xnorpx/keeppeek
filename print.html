@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3a9ab45d.js";
+            window.path_to_searchindex_js = "searchindex-174a5b28.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -3093,33 +3093,35 @@ motion_enabled = true
   <track src="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.vtt" kind="captions" srclang="en" label="English">
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup walkthrough</a>.
 </video>
-<p>KeepPeek ships two canonical agent skills:</p>
+<p>KeepPeek ships three canonical agent skills:</p>
 <ul>
 <li><code>skills/keeppeek-mcp/SKILL.md</code>: Guides assistants to find <code>config.toml</code> and <code>secrets.toml</code>, collect missing secrets out-of-band via <code>request_secret_entry</code> or <code>keeppeek secret</code>, and probe cameras with <code>{secret:KEY}</code> references. Also enforces <code>plan_configuration_change</code>, dry-run hardware previews, privacy rules, and role limits.</li>
 <li><code>skills/keeppeek-camera-debug/SKILL.md</code>: Guides developers through opt-in packet/bitstream debugging and offline replay fixtures. See <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md">MCP camera protocol debugging and local supervisor development</a>.</li>
+<li><code>skills/keeppeek-camera-share/SKILL.md</code>: Exports sanitized camera compatibility reports and <code>config.toml</code> snippets through read-only MCP tools and optionally publishes Hardware discussions to <code>xnorpx/keeppeek</code> with <code>working</code>, <code>partial</code>, or <code>not working</code> labels.</li>
 </ul>
 <p>List, print, or export bundled skills from any installed KeepPeek binary:</p>
 <pre><code class="language-sh">keeppeek mcp skill --list
 keeppeek mcp skill
 keeppeek mcp skill --output ./skills/keeppeek-mcp
 keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
+keeppeek mcp skill camera-share --output ./skills/keeppeek-camera-share
 </code></pre>
-<p>Release artifacts and container images also ship both <code>SKILL.md</code> files directly:</p>
+<p>Release artifacts and container images also ship all bundled <code>SKILL.md</code> files directly:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Package</th><th>Shipped skill paths</th></tr>
 </thead>
 <tbody>
-<tr><td>Linux <code>.tar.gz</code> archive</td><td><code>keeppeek-&lt;version&gt;-&lt;platform&gt;/skills/keeppeek-mcp/SKILL.md</code>, <code>keeppeek-&lt;version&gt;-&lt;platform&gt;/skills/keeppeek-camera-debug/SKILL.md</code></td></tr>
-<tr><td>Windows <code>.zip</code> archive</td><td><code>keeppeek-&lt;version&gt;-&lt;platform&gt;\skills\keeppeek-mcp\SKILL.md</code>, <code>keeppeek-&lt;version&gt;-&lt;platform&gt;\skills\keeppeek-camera-debug\SKILL.md</code></td></tr>
-<tr><td>macOS <code>.dmg</code> (<code>KeepPeek.app</code>)</td><td><code>KeepPeek.app/Contents/Resources/skills/keeppeek-mcp/SKILL.md</code>, <code>KeepPeek.app/Contents/Resources/skills/keeppeek-camera-debug/SKILL.md</code></td></tr>
-<tr><td>Container image</td><td><code>/usr/local/share/keeppeek/skills/keeppeek-mcp/SKILL.md</code>, <code>/usr/local/share/keeppeek/skills/keeppeek-camera-debug/SKILL.md</code></td></tr>
+<tr><td>Linux <code>.tar.gz</code> archive</td><td><code>keeppeek-&lt;version&gt;-&lt;platform&gt;/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md</code></td></tr>
+<tr><td>Windows <code>.zip</code> archive</td><td><code>keeppeek-&lt;version&gt;-&lt;platform&gt;\skills\{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}\SKILL.md</code></td></tr>
+<tr><td>macOS <code>.dmg</code> (<code>KeepPeek.app</code>)</td><td><code>KeepPeek.app/Contents/Resources/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md</code></td></tr>
+<tr><td>Container image</td><td><code>/usr/local/share/keeppeek/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md</code></td></tr>
 </tbody>
 </table>
 </div>
 <p>Copy the exported skill folder into your assistant’s skills directory, or point the assistant at the exported <code>SKILL.md</code> file.</p>
-<p>Both canonical skills live in <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills"><code>.agents/skills/</code></a> under the MIT License (<code>LICENSE</code> in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use <a href="https://github.com/xnorpx/keeppeek-agent-plugin"><code>xnorpx/keeppeek-agent-plugin</code></a>. That repository syncs both skills from <code>xnorpx/keeppeek</code> daily.</p>
+<p>All bundled canonical skills live in <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills"><code>.agents/skills/</code></a> under the MIT License (<code>LICENSE</code> in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use <a href="https://github.com/xnorpx/keeppeek-agent-plugin"><code>xnorpx/keeppeek-agent-plugin</code></a>. That repository syncs bundled MIT skills from <code>xnorpx/keeppeek</code> daily.</p>
 <h2 id="enable-and-configure-mcp"><a class="header" href="#enable-and-configure-mcp">Enable and configure <code>[mcp]</code></a></h2>
 <p>All MCP server settings live in <code>config.toml</code> under <code>[mcp]</code>. Every flag that opens network access, writes config, writes camera hardware settings, captures snapshots, or captures raw traffic defaults to <code>false</code>.</p>
 <p>A <strong>human Administrator</strong> can enable or disable MCP and toggle <code>allow_data_management</code> or <code>allow_destructive_data_writes</code> live in <strong>Settings → Integrations → MCP server</strong>. This requires trusted local network access or an interactive OIDC/identity-proxy browser session, plus explicit confirmation when raising access. Remote Bearer-key sessions cannot enable MCP, raise data-access flags, or silence warnings.</p>
@@ -6382,12 +6384,12 @@ KeepPeek media gateway:       camera -&gt; KeepPeek encoded forwarding -&gt; det
 <tbody>
 <tr><td>Server, first-party UI, reference examples (<code>examples/</code>), and AGPL workspace crates (<code>crates/reo-proto</code>, <code>crates/g711</code>, <code>crates/audio-transcode</code>, <code>crates/hap-video</code>, <code>crates/keeppeek-supervisor</code>, <code>crates/chrono-compat</code>, and <code>crates/test-*</code>)</td><td><code>AGPL-3.0-only</code></td><td>Keeps the shared NVR core open, including modified network deployments, with no camera-count cap.</td></tr>
 <tr><td>Public HTTP, WebRTC, protobuf, and SDP contracts under <a href="https://github.com/xnorpx/keeppeek/tree/main/api"><code>api/</code></a>, plus bindings generated solely from them</td><td><code>MIT</code></td><td>Lets independent clients and services implement the protocol under any open or commercial license.</td></tr>
-<tr><td>Bundled agent skills <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-mcp"><code>keeppeek-mcp</code></a> and <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-camera-debug"><code>keeppeek-camera-debug</code></a></td><td><code>MIT</code></td><td>Lets third-party AI clients and plugin marketplaces redistribute KeepPeek skills directly.</td></tr>
+<tr><td>Bundled agent skills <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-mcp"><code>keeppeek-mcp</code></a>, <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-camera-debug"><code>keeppeek-camera-debug</code></a>, and <a href="https://github.com/xnorpx/keeppeek/tree/main/.agents/skills/keeppeek-camera-share"><code>keeppeek-camera-share</code></a></td><td><code>MIT</code></td><td>Lets third-party AI clients and plugin marketplaces redistribute KeepPeek skills directly.</td></tr>
 <tr><td>Permissive protocol libraries (<code>crates/isapi</code>, <code>crates/dahua</code>, <code>crates/tapo</code>) and local upstream forks (<code>crates/retina</code>, <code>crates/onvif</code>, <code>crates/mp4</code>, <code>crates/rouille</code>, <code>crates/tiny-http</code>, <code>crates/chunked-transfer</code>, <code>crates/aac-lc</code>, <code>crates/opus-rs</code>)</td><td>Upstream <code>MIT</code> / <code>Apache-2.0</code> / <code>MPL-2.0</code> / <code>BSD-3-Clause</code></td><td>Preserves original upstream authorship and licenses in each crate.</td></tr>
 </tbody>
 </table>
 </div>
-<p>See the root <a href="https://github.com/xnorpx/keeppeek/blob/main/LICENSE"><code>LICENSE</code></a> for complete <code>AGPL-3.0-only</code> terms, <a href="https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE"><code>api/LICENSE</code></a> for <code>api/</code> MIT terms, and the <code>LICENSE</code> file in each bundled skill directory (<a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-mcp/LICENSE"><code>keeppeek-mcp</code></a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-camera-debug/LICENSE"><code>keeppeek-camera-debug</code></a>).</p>
+<p>See the root <a href="https://github.com/xnorpx/keeppeek/blob/main/LICENSE"><code>LICENSE</code></a> for complete <code>AGPL-3.0-only</code> terms, <a href="https://github.com/xnorpx/keeppeek/blob/main/api/LICENSE"><code>api/LICENSE</code></a> for <code>api/</code> MIT terms, and the <code>LICENSE</code> file in each bundled skill directory (<a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-mcp/LICENSE"><code>keeppeek-mcp</code></a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-camera-debug/LICENSE"><code>keeppeek-camera-debug</code></a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/.agents/skills/keeppeek-camera-share/LICENSE"><code>keeppeek-camera-share</code></a>).</p>
 <h3 id="protocol-plugin-boundary-free-and-paid-services"><a class="header" href="#protocol-plugin-boundary-free-and-paid-services">Protocol-plugin boundary (free and paid services)</a></h3>
 <p>Because the recorder is a network service, <code>AGPL-3.0-only</code> ensures operators and users keep source access to the server running for them. Licensing <code>api/</code> and its generated bindings under <code>MIT</code> establishes a <strong>protocol-plugin model</strong> instead of an in-process plugin ABI:</p>
 <ul>
