@@ -124,29 +124,43 @@ If `gh` is authenticated and the user approved posting:
          discussionCategories(first: 25) { nodes { id slug name } }
          labels(first: 50) { nodes { id name } }
          discussions(first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
-           nodes { number title url category { slug } }
+           nodes { id number title url category { slug } }
          }
        }
      }
    '
    ```
 
-   If a Hardware discussion already exists for the exact model, ask whether to add a reply comment (`addDiscussionComment`) or open a new discussion for a different protocol.
+2. Choose whether to **create a new discussion** or **append a comment to an existing model discussion**:
+   - If no Hardware discussion exists for `<Vendor> <Model>`, create a new discussion in the `hardware` category (`createDiscussion`):
 
-2. Create the discussion in the `hardware` category (`createDiscussion`) using the resolved `repositoryId` and `categoryId`:
+     ```sh
+     gh api graphql \
+       -f query='mutation($repoId: ID!, $catId: ID!, $title: String!, $body: String!) {
+         createDiscussion(input: {repositoryId: $repoId, categoryId: $catId, title: $title, body: $body}) {
+           discussion { id url }
+         }
+       }' \
+       -f repoId="$REPO_ID" \
+       -f catId="$HARDWARE_CATEGORY_ID" \
+       -f title="$TITLE" \
+       -f body="$BODY"
+     ```
 
-   ```sh
-   gh api graphql \
-     -f query='mutation($repoId: ID!, $catId: ID!, $title: String!, $body: String!) {
-       createDiscussion(input: {repositoryId: $repoId, categoryId: $catId, title: $title, body: $body}) {
-         discussion { id url }
-       }
-     }' \
-     -f repoId="$REPO_ID" \
-     -f catId="$HARDWARE_CATEGORY_ID" \
-     -f title="$TITLE" \
-     -f body="$BODY"
-   ```
+   - If a Hardware discussion already exists for `<Vendor> <Model>`, ask whether to append a comment to that existing discussion (`addDiscussionComment`) with the same canonical template (for example, a newer firmware, alternate protocol, or second confirmation):
+
+     ```sh
+     gh api graphql \
+       -f query='mutation($discussionId: ID!, $body: String!) {
+         addDiscussionComment(input: {discussionId: $discussionId, body: $body}) {
+           comment { id url }
+         }
+       }' \
+       -f discussionId="$EXISTING_DISCUSSION_ID" \
+       -f body="$BODY"
+     ```
+
+   Both new discussions and appended comments use the same template and are indexed by `keeppeek.app/cameras`.
 
 3. Apply the matching repository label (`working`, `partial`, or `not working`) when the user has permission to label discussions:
 
