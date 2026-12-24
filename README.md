@@ -128,16 +128,16 @@ codec details.
 
 ## At a glance
 
-| Area                   | Typical cloud or legacy NVR                       | KeepPeek                                                                          |
-| ---------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------- |
-| **Camera setup**       | Manual RTSP URL hunting and YAML edits            | Guided wizard, 60s demo cameras, and built-in MCP server (no secrets in chat)     |
-| **Reolink cameras**    | RTSP/ONVIF workarounds and missing AI alarms      | Custom Rust Baichuan protocol (TCP/UDP), native AI events, PTZ, and browser Talk  |
-| **Apple HomeKit**      | Separate bridge container, FFmpeg, or cloud relay | Built-in pure-Rust HAP, mDNS, SRTP, and Opus on Linux, Docker, macOS, and Windows |
-| **Home Assistant**     | Proxied streams through the hub                   | Direct browser-to-KeepPeek WebRTC card (`custom:keeppeek-card`) via HACS          |
-| **Recording format**   | Proprietary container or CPU re-encoding          | Camera-native H.264/H.265 in standard fragmented MP4                              |
-| **Viewer client**      | Dedicated desktop app or vendor portal            | Embedded Svelte 5 web UI in your browser                                          |
+| Area                   | Typical cloud or legacy NVR                       | KeepPeek                                                                                                                                                                                                    |
+| ---------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Camera setup**       | Manual RTSP URL hunting and YAML edits            | Guided wizard, 60s demo cameras, and built-in MCP server (no secrets in chat)                                                                                                                               |
+| **Reolink cameras**    | RTSP/ONVIF workarounds and missing AI alarms      | Custom Rust Baichuan protocol (TCP/UDP), native AI events, PTZ, and browser Talk                                                                                                                            |
+| **Apple HomeKit**      | Separate bridge container, FFmpeg, or cloud relay | Built-in pure-Rust HAP, mDNS, SRTP, and Opus on Linux, Docker, macOS, and Windows                                                                                                                           |
+| **Home Assistant**     | Proxied streams through the hub                   | Direct browser-to-KeepPeek WebRTC card (`custom:keeppeek-card`) via HACS                                                                                                                                    |
+| **Recording format**   | Proprietary container or CPU re-encoding          | Camera-native H.264/H.265 in standard fragmented MP4                                                                                                                                                        |
+| **Viewer client**      | Dedicated desktop app or vendor portal            | Embedded Svelte 5 web UI in your browser                                                                                                                                                                    |
 | **Object detection**   | Forced bundled models or paid cloud tiers         | Camera-native AI events, free inference-only Linux Docker ([KeepPeek+](https://github.com/xnorpx/keeppeek-plus)), paid native GUI viewer + inference on other platforms, or custom external AI over MIT API |
-| **Limits and pricing** | Per-camera fees or subscriptions                  | Unlimited cameras, `AGPL-3.0-only` server, `MIT` public API                       |
+| **Limits and pricing** | Per-camera fees or subscriptions                  | Unlimited cameras, `AGPL-3.0-only` server, `MIT` public API                                                                                                                                                 |
 
 ## Supported camera protocols
 
@@ -186,8 +186,9 @@ KeepPeek uses the [GNU Affero General Public License version 3](LICENSE) only (`
 The KeepPeek server, first-party viewer, and other original KeepPeek code use this license. Public
 API definitions and documentation under [`api/`](api/README.md), plus bindings generated solely from
 them, use the [MIT License](api/LICENSE). The bundled agent skills
-[`keeppeek-mcp`](.agents/skills/keeppeek-mcp/LICENSE) and
-[`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/LICENSE) also use the MIT License so
+[`keeppeek-mcp`](.agents/skills/keeppeek-mcp/LICENSE),
+[`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/LICENSE), and
+[`keeppeek-camera-share`](.agents/skills/keeppeek-camera-share/LICENSE) also use the MIT License so
 multi-client plugins can distribute them directly. Forked crates under [`crates/`](crates/README.md)
 retain their original upstream licenses. See the
 [licensing chapter](https://xnorpx.github.io/keeppeek/open-source-and-licensing.html) for full

@@ -853,4 +853,35 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 		mockState.setCameraManufacturer = null;
 		await view.unmount();
 	});
+
+	it('exports sanitized camera info for the Hardware discussion thread', async () => {
+		await page.viewport(1440, 900);
+		mockState.accessRole = 'administrator';
+		mockState.details = makeArgusDetails(false);
+		mockState.settings = [makeArgusSettings('rev-1')];
+		setMockCameraId('argus-solar');
+
+		const view = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Argus Solar' })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Export for discussion', exact: true }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Export camera info for Hardware discussion' }))
+			.toBeVisible();
+
+		const preview = document.querySelector<HTMLElement>('[data-discussion-export-preview]');
+		expect(preview).not.toBeNull();
+		expect(preview!.textContent).toContain('Camera: Reolink Argus');
+		expect(preview!.textContent).toContain('Protocol: Battery / solar push');
+		expect(preview!.textContent).toContain('Status: working');
+		expect(preview!.textContent).toContain('ip = "<camera_ip>"');
+		expect(preview!.textContent).toContain('password = "{secret:CAMERA_PASSWORD}"');
+		expect(preview!.textContent).not.toContain('192.0.2.35');
+
+		await page.getByRole('button', { name: 'Not working', exact: true }).first().click();
+		await expect.poll(() => preview!.textContent).toContain('Status: not working');
+
+		await page.getByRole('button', { name: 'Close discussion export dialog' }).click();
+		await view.unmount();
+	});
 });

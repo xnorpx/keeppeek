@@ -1371,7 +1371,13 @@ mod tests {
         let list_text = String::from_utf8(list_out).unwrap();
         assert!(list_text.contains("keeppeek-mcp\t"));
         assert!(list_text.contains("keeppeek-camera-debug\t"));
-        assert_eq!(list_text.lines().count(), 2);
+        assert!(list_text.contains("keeppeek-camera-share\t"));
+        assert_eq!(list_text.lines().count(), 3);
+
+        let canonical_share = canonical_skill_markdown("keeppeek-camera-share");
+        let mut share_out = Vec::new();
+        execute_skill_command(Some("camera-share"), false, None, &mut share_out).unwrap();
+        assert_eq!(String::from_utf8(share_out).unwrap(), canonical_share);
 
         let canonical_debug = canonical_skill_markdown("keeppeek-camera-debug");
         let mut debug_out = Vec::new();

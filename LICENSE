@@ -2,7 +2,8 @@
 
         Except for the public API definitions and documentation under api/ (licensed
         under the MIT License in api/LICENSE) and the bundled agent skills under
-        .agents/skills/keeppeek-mcp/ and .agents/skills/keeppeek-camera-debug/
+        .agents/skills/keeppeek-mcp/, .agents/skills/keeppeek-camera-debug/, and
+        .agents/skills/keeppeek-camera-share/
         (licensed under the MIT License in each skill's LICENSE file), KeepPeek is
         licensed under the GNU Affero General Public License, version 3 only
         (AGPL-3.0-only), reproduced below. Generated bindings derived solely from

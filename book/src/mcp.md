@@ -34,10 +34,11 @@ Watch end-to-end KeepPeek setup with an AI assistant (Claude, Codex, Cursor, or 
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/integrations.desktop.agent-mcp-setup.mp4">Download the AI agent and MCP setup walkthrough</a>.
 </video>
 
-KeepPeek ships two canonical agent skills:
+KeepPeek ships three canonical agent skills:
 
 - `skills/keeppeek-mcp/SKILL.md`: Guides assistants to find `config.toml` and `secrets.toml`, collect missing secrets out-of-band via `request_secret_entry` or `keeppeek secret`, and probe cameras with `{secret:KEY}` references. Also enforces `plan_configuration_change`, dry-run hardware previews, privacy rules, and role limits.
 - `skills/keeppeek-camera-debug/SKILL.md`: Guides developers through opt-in packet/bitstream debugging and offline replay fixtures. See [MCP camera protocol debugging and local supervisor development](https://github.com/xnorpx/keeppeek/blob/main/docs/mcp-debugging.md).
+- `skills/keeppeek-camera-share/SKILL.md`: Exports sanitized camera compatibility reports and `config.toml` snippets through read-only MCP tools and optionally publishes Hardware discussions to `xnorpx/keeppeek` with `working`, `partial`, or `not working` labels.
 
 List, print, or export bundled skills from any installed KeepPeek binary:
 
@@ -46,20 +47,21 @@ keeppeek mcp skill --list
 keeppeek mcp skill
 keeppeek mcp skill --output ./skills/keeppeek-mcp
 keeppeek mcp skill camera-debug --output ./skills/keeppeek-camera-debug
+keeppeek mcp skill camera-share --output ./skills/keeppeek-camera-share
 ```
 
-Release artifacts and container images also ship both `SKILL.md` files directly:
+Release artifacts and container images also ship all bundled `SKILL.md` files directly:
 
-| Package                       | Shipped skill paths                                                                                                                     |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux `.tar.gz` archive       | `keeppeek-<version>-<platform>/skills/keeppeek-mcp/SKILL.md`, `keeppeek-<version>-<platform>/skills/keeppeek-camera-debug/SKILL.md`     |
-| Windows `.zip` archive        | `keeppeek-<version>-<platform>\skills\keeppeek-mcp\SKILL.md`, `keeppeek-<version>-<platform>\skills\keeppeek-camera-debug\SKILL.md`     |
-| macOS `.dmg` (`KeepPeek.app`) | `KeepPeek.app/Contents/Resources/skills/keeppeek-mcp/SKILL.md`, `KeepPeek.app/Contents/Resources/skills/keeppeek-camera-debug/SKILL.md` |
-| Container image               | `/usr/local/share/keeppeek/skills/keeppeek-mcp/SKILL.md`, `/usr/local/share/keeppeek/skills/keeppeek-camera-debug/SKILL.md`             |
+| Package                       | Shipped skill paths                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Linux `.tar.gz` archive       | `keeppeek-<version>-<platform>/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md`   |
+| Windows `.zip` archive        | `keeppeek-<version>-<platform>\skills\{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}\SKILL.md`   |
+| macOS `.dmg` (`KeepPeek.app`) | `KeepPeek.app/Contents/Resources/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md` |
+| Container image               | `/usr/local/share/keeppeek/skills/{keeppeek-mcp,keeppeek-camera-debug,keeppeek-camera-share}/SKILL.md`       |
 
 Copy the exported skill folder into your assistant's skills directory, or point the assistant at the exported `SKILL.md` file.
 
-Both canonical skills live in [`.agents/skills/`](https://github.com/xnorpx/keeppeek/tree/main/.agents/skills) under the MIT License (`LICENSE` in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use [`xnorpx/keeppeek-agent-plugin`](https://github.com/xnorpx/keeppeek-agent-plugin). That repository syncs both skills from `xnorpx/keeppeek` daily.
+All bundled canonical skills live in [`.agents/skills/`](https://github.com/xnorpx/keeppeek/tree/main/.agents/skills) under the MIT License (`LICENSE` in each skill directory). For multi-client installs (Antigravity, Claude Code, Codex, Cursor, VS Code, and Gemini CLI), use [`xnorpx/keeppeek-agent-plugin`](https://github.com/xnorpx/keeppeek-agent-plugin). That repository syncs bundled MIT skills from `xnorpx/keeppeek` daily.
 
 ## Enable and configure `[mcp]`
 

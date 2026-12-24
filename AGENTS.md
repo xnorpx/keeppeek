@@ -10,6 +10,7 @@ All repository and bundled KeepPeek skills live in `.agents/skills/`:
 - **KeepPeek operational and repository skills**:
   [`keeppeek-mcp`](.agents/skills/keeppeek-mcp/SKILL.md),
   [`keeppeek-camera-debug`](.agents/skills/keeppeek-camera-debug/SKILL.md),
+  [`keeppeek-camera-share`](.agents/skills/keeppeek-camera-share/SKILL.md),
   [`keeppeek-camera-setup`](.agents/skills/keeppeek-camera-setup/SKILL.md),
   [`keeppeek-configuration`](.agents/skills/keeppeek-configuration/SKILL.md),
   [`keeppeek-file-bug`](.agents/skills/keeppeek-file-bug/SKILL.md), and

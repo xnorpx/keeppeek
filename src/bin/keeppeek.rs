@@ -249,6 +249,17 @@ mod tests {
             .is_ok()
         );
         assert!(
+            Cli::try_parse_from([
+                "keeppeek",
+                "mcp",
+                "skill",
+                "camera-share",
+                "--output",
+                "skills/keeppeek-camera-share"
+            ])
+            .is_ok()
+        );
+        assert!(
             Cli::try_parse_from(["keeppeek", "mcp", "skill", "--list", "--output", "out"]).is_err()
         );
     }
