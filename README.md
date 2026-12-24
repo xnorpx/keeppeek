@@ -116,7 +116,7 @@ codec details.
 - **Decoupled AI with zero recording impact:** Use camera-native motion and AI events directly. Run
   free, inference-only Linux Docker GPU object detection (no viewer, web GUI) with
   **[KeepPeek+](https://github.com/xnorpx/keeppeek-plus)** on supported NVIDIA, Intel, and AMD GPUs.
-  KeepPeek+ on other platforms is paid software with a native GUI, viewer, and inference built in.
+  KeepPeek+ on other platforms requires a subscription and includes a native GUI, viewer, and inference built in.
   You can also attach external detectors (Python, CodeProject.AI, Blue Onyx, or custom services)
   over the MIT-licensed WebRTC and protobuf API ([`api/`](api/README.md)). Stopping a detector drops
   zero recorded frames.
@@ -128,16 +128,16 @@ codec details.
 
 ## At a glance
 
-| Area                   | Typical cloud or legacy NVR                       | KeepPeek                                                                                                                                                                                                    |
-| ---------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Camera setup**       | Manual RTSP URL hunting and YAML edits            | Guided wizard, 60s demo cameras, and built-in MCP server (no secrets in chat)                                                                                                                               |
-| **Reolink cameras**    | RTSP/ONVIF workarounds and missing AI alarms      | Custom Rust Baichuan protocol (TCP/UDP), native AI events, PTZ, and browser Talk                                                                                                                            |
-| **Apple HomeKit**      | Separate bridge container, FFmpeg, or cloud relay | Built-in pure-Rust HAP, mDNS, SRTP, and Opus on Linux, Docker, macOS, and Windows                                                                                                                           |
-| **Home Assistant**     | Proxied streams through the hub                   | Direct browser-to-KeepPeek WebRTC card (`custom:keeppeek-card`) via HACS                                                                                                                                    |
-| **Recording format**   | Proprietary container or CPU re-encoding          | Camera-native H.264/H.265 in standard fragmented MP4                                                                                                                                                        |
-| **Viewer client**      | Dedicated desktop app or vendor portal            | Embedded Svelte 5 web UI in your browser                                                                                                                                                                    |
-| **Object detection**   | Forced bundled models or paid cloud tiers         | Camera-native AI events, free inference-only Linux Docker ([KeepPeek+](https://github.com/xnorpx/keeppeek-plus)), paid native GUI viewer + inference on other platforms, or custom external AI over MIT API |
-| **Limits and pricing** | Per-camera fees or subscriptions                  | Unlimited cameras, `AGPL-3.0-only` server, `MIT` public API                                                                                                                                                 |
+| Area                   | Typical cloud or legacy NVR                       | KeepPeek                                                                                                                                                                                                            |
+| ---------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Camera setup**       | Manual RTSP URL hunting and YAML edits            | Guided wizard, 60s demo cameras, and built-in MCP server (no secrets in chat)                                                                                                                                       |
+| **Reolink cameras**    | RTSP/ONVIF workarounds and missing AI alarms      | Custom Rust Baichuan protocol (TCP/UDP), native AI events, PTZ, and browser Talk                                                                                                                                    |
+| **Apple HomeKit**      | Separate bridge container, FFmpeg, or cloud relay | Built-in pure-Rust HAP, mDNS, SRTP, and Opus on Linux, Docker, macOS, and Windows                                                                                                                                   |
+| **Home Assistant**     | Proxied streams through the hub                   | Direct browser-to-KeepPeek WebRTC card (`custom:keeppeek-card`) via HACS                                                                                                                                            |
+| **Recording format**   | Proprietary container or CPU re-encoding          | Camera-native H.264/H.265 in standard fragmented MP4                                                                                                                                                                |
+| **Viewer client**      | Dedicated desktop app or vendor portal            | Embedded Svelte 5 web UI in your browser                                                                                                                                                                            |
+| **Object detection**   | Forced bundled models or paid cloud tiers         | Camera-native AI events, free inference-only Linux Docker ([KeepPeek+](https://github.com/xnorpx/keeppeek-plus)), subscription native GUI viewer + inference on other platforms, or custom external AI over MIT API |
+| **Limits and pricing** | Per-camera fees or subscriptions                  | Unlimited cameras, `AGPL-3.0-only` server, `MIT` public API                                                                                                                                                         |
 
 ## Supported camera protocols
 
@@ -173,8 +173,8 @@ KeepPeek connects mixed-vendor camera fleets without vendor SDK binaries or clou
 - **[KeepPeek+ (Free Linux GPU Inference)](https://github.com/xnorpx/keeppeek-plus)** — Free,
   inference-only Linux Docker containers (`ghcr.io/xnorpx/keeppeek-plus`, web GUI, no viewer) for
   NVIDIA, Intel, and AMD GPUs. Includes the [hardware compatibility matrix](https://xnorpx.github.io/keeppeek-plus/hardware-support.html),
-  [KeepPeek+ Book](https://xnorpx.github.io/keeppeek-plus/), and issue tracker. Other platforms are
-  paid with a native GUI, viewer, and inference built in.
+  [KeepPeek+ Book](https://xnorpx.github.io/keeppeek-plus/), and issue tracker. Other platforms
+  require a subscription and include a native GUI, viewer, and inference built in.
 - **[Releases](https://github.com/xnorpx/keeppeek/releases)** — Prebuilt binaries and checksums.
 
 ## License
