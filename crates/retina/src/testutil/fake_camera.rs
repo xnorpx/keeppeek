@@ -257,9 +257,24 @@ impl FakeRtspCamera {
         streams: impl IntoIterator<Item = (&'a str, &'a Path)>,
         tplink_quirk_sdp: bool,
     ) -> Result<Self, FakeRtspCameraError> {
+        Self::from_named_mp4_streams_with_playback(
+            address,
+            streams,
+            Mp4Playback::default(),
+            tplink_quirk_sdp,
+        )
+    }
+
+    /// Starts a camera serving named RTSP paths with explicit playback and optional TP-Link SDP.
+    pub fn from_named_mp4_streams_with_playback<'a>(
+        address: SocketAddr,
+        streams: impl IntoIterator<Item = (&'a str, &'a Path)>,
+        playback: Mp4Playback,
+        tplink_quirk_sdp: bool,
+    ) -> Result<Self, FakeRtspCameraError> {
         let mut sources = Vec::new();
         for (path, mp4_path) in streams {
-            let mut source = MediaSource::from_mp4(mp4_path)?;
+            let mut source = MediaSource::from_mp4_with_playback(mp4_path, playback)?;
             if tplink_quirk_sdp {
                 let sdp = String::from_utf8_lossy(&source.describe_body).replace(
                     "o=- 1 1 IN IP4 127.0.0.1\r\ns=Retina Fake Camera\r\n",
@@ -272,12 +287,20 @@ impl FakeRtspCamera {
                 source,
             });
         }
-        Self::start_with_sources(address, sources)
+        Self::start_with_sources_mode(address, sources, playback.looping)
     }
 
     fn start_with_sources(
         address: SocketAddr,
         sources: Vec<NamedMediaSource>,
+    ) -> Result<Self, FakeRtspCameraError> {
+        Self::start_with_sources_mode(address, sources, false)
+    }
+
+    fn start_with_sources_mode(
+        address: SocketAddr,
+        sources: Vec<NamedMediaSource>,
+        concurrent: bool,
     ) -> Result<Self, FakeRtspCameraError> {
         #[cfg(windows)]
         let timer_resolution = WindowsTimerResolution::request(1);
@@ -294,7 +317,13 @@ impl FakeRtspCamera {
         let (stop, stopped) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("fake-rtsp-camera".to_string())
-            .spawn(move || serve(listener, stopped, sources))?;
+            .spawn(move || {
+                if concurrent {
+                    serve_concurrent(listener, stopped, sources)
+                } else {
+                    serve(listener, stopped, sources)
+                }
+            })?;
 
         Ok(Self {
             address,
@@ -911,6 +940,94 @@ fn recoverable_session_error(error: &FakeRtspCameraError) -> bool {
                     io_error.kind(),
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                 )
+    )
+}
+
+const CONCURRENT_SESSIONS_MAX: usize = 16;
+
+fn serve_concurrent(
+    listener: TcpListener,
+    stop: Receiver<()>,
+    sources: Vec<NamedMediaSource>,
+) -> Result<FakeRtspCameraTranscript, FakeRtspCameraError> {
+    let sources = std::sync::Arc::new(sources);
+    let mut workers: Vec<(Sender<()>, JoinHandle<()>)> =
+        Vec::with_capacity(CONCURRENT_SESSIONS_MAX);
+
+    loop {
+        for index in (0..workers.len()).rev() {
+            if workers[index].1.is_finished() {
+                let (_, handle) = workers.remove(index);
+                let _ = handle.join();
+            }
+        }
+        let stream = match accept_one(&listener, &stop) {
+            Ok(stream) => stream,
+            Err(FakeRtspCameraError::Stopped) => break,
+            Err(error) => {
+                for (tx, _) in &workers {
+                    let _ = tx.send(());
+                }
+                for (_, handle) in workers {
+                    let _ = handle.join();
+                }
+                return Err(error);
+            }
+        };
+        if workers.len() >= CONCURRENT_SESSIONS_MAX {
+            drop(stream);
+            continue;
+        }
+        let (worker_stop_tx, worker_stop_rx) = mpsc::channel();
+        let worker_sources = std::sync::Arc::clone(&sources);
+        if let Ok(handle) = thread::Builder::new()
+            .name("fake-rtsp-session".to_string())
+            .spawn(move || {
+                let _ = serve_single_stream(stream, &worker_stop_rx, &worker_sources);
+            })
+        {
+            workers.push((worker_stop_tx, handle));
+        }
+    }
+
+    for (tx, _) in &workers {
+        let _ = tx.send(());
+    }
+    for (_, handle) in workers {
+        let _ = handle.join();
+    }
+    Ok(FakeRtspCameraTranscript {
+        requests: Vec::new(),
+    })
+}
+
+fn serve_single_stream(
+    stream: TcpStream,
+    stop: &Receiver<()>,
+    sources: &[NamedMediaSource],
+) -> Result<(), FakeRtspCameraError> {
+    stream.set_nodelay(true).ok();
+    stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
+    stream.set_write_timeout(Some(WRITE_STALL_TIMEOUT))?;
+    let mut transcript = FakeRtspCameraTranscript {
+        requests: Vec::new(),
+    };
+    let mut connection = Connection {
+        stream,
+        framer: RtspFramer::default(),
+        messages: VecDeque::new(),
+        stop,
+    };
+    let describe = expect_request(&mut connection, msg::Method::DESCRIBE, &mut transcript)?;
+    expect_header(&describe, "Accept", "application/sdp")?;
+    let presentation_url = request_url(&describe)?;
+    let source = source_for(sources, &presentation_url)?;
+    serve_presentation(
+        &mut connection,
+        describe,
+        presentation_url,
+        source,
+        &mut transcript,
     )
 }
 

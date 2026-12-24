@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use digest_auth::{Algorithm, AlgorithmType, AuthContext, AuthorizationHeader, HttpMethod, Qop};
 use subtle::ConstantTimeEq;
 
-use super::{REQUESTS_MAX, Reply, Shared};
+use super::{EventPart, REQUESTS_MAX, Reply, Shared};
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
+const LIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// One captured fixture request. Explicit accessors expose wire evidence for assertions.
 #[derive(Clone)]
@@ -62,10 +63,16 @@ pub fn handle(mut socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
     request.authenticated = authenticate(&request, shared);
     let scripted = {
         let mut state = shared.state.lock().unwrap();
-        anyhow::ensure!(
-            state.requests.len() < REQUESTS_MAX,
-            "fake request history exhausted"
-        );
+        if shared.continuous {
+            if state.requests.len() >= REQUESTS_MAX {
+                state.requests.remove(0);
+            }
+        } else {
+            anyhow::ensure!(
+                state.requests.len() < REQUESTS_MAX,
+                "fake request history exhausted"
+            );
+        }
         state.requests.push(request.clone());
         state.scripts.pop_front()
     };
@@ -76,6 +83,12 @@ pub fn handle(mut socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
         Reply::raw(format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"fake-hikvision\", nonce=\"{NONCE}\", algorithm=MD5, qop=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes())
     } else if super::audio::handle(&mut socket, &request, shared)? {
         return Ok(());
+    } else if shared.continuous
+        && request.method == "GET"
+        && request.target == "/ISAPI/Event/notification/alertStream"
+        && shared.state.lock().unwrap().streams.is_empty()
+    {
+        return stream_live_alerts(&mut socket, shared);
     } else {
         super::resources::route(&request, &mut shared.state.lock().unwrap())?
     };
@@ -92,6 +105,46 @@ pub fn handle(mut socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
     }
     if reply.hold {
         shared.wait(Duration::from_secs(60));
+    }
+    Ok(())
+}
+
+fn stream_live_alerts(socket: &mut TcpStream, shared: &Shared) -> anyhow::Result<()> {
+    socket.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/mixed; boundary=camera\r\nConnection: close\r\n\r\n",
+    )?;
+    socket.flush()?;
+    let mut cursor = shared.state.lock().unwrap().next_live_alert_seq;
+    let heartbeat = EventPart::heartbeat().render_bytes();
+    while !shared.stopped.load(Ordering::Acquire) {
+        let batch = {
+            let state = shared.state.lock().unwrap();
+            let (state, _) = shared
+                .changed
+                .wait_timeout_while(state, LIVE_HEARTBEAT_INTERVAL, |state| {
+                    !shared.stopped.load(Ordering::Acquire) && state.next_live_alert_seq <= cursor
+                })
+                .unwrap();
+            if shared.stopped.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let mut items = Vec::new();
+            for (seq, bytes) in &state.live_alerts {
+                if *seq > cursor {
+                    items.push(bytes.clone());
+                    cursor = *seq;
+                }
+            }
+            items
+        };
+        if batch.is_empty() {
+            socket.write_all(&heartbeat)?;
+        } else {
+            for bytes in batch {
+                socket.write_all(&bytes)?;
+            }
+        }
+        socket.flush()?;
     }
     Ok(())
 }
@@ -190,7 +243,11 @@ fn authenticate(request: &CapturedRequest, shared: &Shared) -> bool {
     let mut state = shared.state.lock().unwrap();
     let key = auth.cnonce.expect("verified callback client nonce exists");
     if state.digest_counts.len() >= 256 && !state.digest_counts.contains_key(&key) {
-        return false;
+        if shared.continuous {
+            state.digest_counts.pop_first();
+        } else {
+            return false;
+        }
     }
     let count = state.digest_counts.entry(key).or_default();
     if auth.nc <= *count {

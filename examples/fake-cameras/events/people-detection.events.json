@@ -1,0 +1,450 @@
+{
+  "schema_version": 1,
+  "clip": "people-detection.mp4",
+  "sha256": "18ffe8672d741e3e29c9d891d22c59d453720b086c25b35c88b393d55f92f693",
+  "model": "yolo11m.pt",
+  "sample_interval_ms": 500,
+  "duration_ms": 49667,
+  "intervals": [
+    {
+      "kind": "person",
+      "start_ms": 1500,
+      "end_ms": 6000,
+      "confidence": 0.911,
+      "bbox": [0.5296, 0.2067, 0.113, 0.4542]
+    },
+    {
+      "kind": "person",
+      "start_ms": 15000,
+      "end_ms": 21000,
+      "confidence": 0.919,
+      "bbox": [0.2484, 0.2794, 0.1351, 0.6304]
+    },
+    {
+      "kind": "person",
+      "start_ms": 28000,
+      "end_ms": 34500,
+      "confidence": 0.933,
+      "bbox": [0.2242, 0.3808, 0.2272, 0.6106]
+    },
+    {
+      "kind": "person",
+      "start_ms": 43500,
+      "end_ms": 47000,
+      "confidence": 0.919,
+      "bbox": [0.3665, 0.3171, 0.2001, 0.6761]
+    }
+  ],
+  "samples": [
+    {
+      "time_ms": 1500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.881,
+          "bbox": [0.2576, 0.6467, 0.183, 0.3503]
+        }
+      ]
+    },
+    {
+      "time_ms": 2000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.896,
+          "bbox": [0.3272, 0.419, 0.1537, 0.5712]
+        }
+      ]
+    },
+    {
+      "time_ms": 2500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.902,
+          "bbox": [0.3895, 0.3042, 0.1312, 0.6019]
+        }
+      ]
+    },
+    {
+      "time_ms": 3000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.862,
+          "bbox": [0.447, 0.2345, 0.1174, 0.5074]
+        }
+      ]
+    },
+    {
+      "time_ms": 3500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.911,
+          "bbox": [0.5296, 0.2067, 0.113, 0.4542]
+        }
+      ]
+    },
+    {
+      "time_ms": 4000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.87,
+          "bbox": [0.6126, 0.1882, 0.1139, 0.4156]
+        }
+      ]
+    },
+    {
+      "time_ms": 4500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.865,
+          "bbox": [0.7011, 0.1889, 0.1078, 0.3964]
+        }
+      ]
+    },
+    {
+      "time_ms": 5000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.788,
+          "bbox": [0.7781, 0.1951, 0.1067, 0.3822]
+        }
+      ]
+    },
+    {
+      "time_ms": 5500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.908,
+          "bbox": [0.8485, 0.2116, 0.0985, 0.3508]
+        }
+      ]
+    },
+    {
+      "time_ms": 15000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.881,
+          "bbox": [0.1951, 0.7013, 0.2204, 0.2961]
+        }
+      ]
+    },
+    {
+      "time_ms": 15500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.899,
+          "bbox": [0.4516, 0.5146, 0.153, 0.4828]
+        }
+      ]
+    },
+    {
+      "time_ms": 16000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.911,
+          "bbox": [0.2404, 0.3623, 0.155, 0.6312]
+        }
+      ]
+    },
+    {
+      "time_ms": 16500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.919,
+          "bbox": [0.2484, 0.2794, 0.1351, 0.6304]
+        }
+      ]
+    },
+    {
+      "time_ms": 17000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.911,
+          "bbox": [0.2123, 0.2354, 0.1443, 0.5388]
+        }
+      ]
+    },
+    {
+      "time_ms": 17500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.884,
+          "bbox": [0.1846, 0.2089, 0.1397, 0.5404]
+        }
+      ]
+    },
+    {
+      "time_ms": 18000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.918,
+          "bbox": [0.2569, 0.1812, 0.113, 0.4127]
+        }
+      ]
+    },
+    {
+      "time_ms": 18500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.891,
+          "bbox": [0.1869, 0.1818, 0.1194, 0.4068]
+        }
+      ]
+    },
+    {
+      "time_ms": 19000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.908,
+          "bbox": [0.1205, 0.1871, 0.1103, 0.3782]
+        }
+      ]
+    },
+    {
+      "time_ms": 19500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.899,
+          "bbox": [0.0612, 0.1945, 0.0941, 0.3736]
+        }
+      ]
+    },
+    {
+      "time_ms": 20000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.786,
+          "bbox": [0.0204, 0.196, 0.1044, 0.3649]
+        }
+      ]
+    },
+    {
+      "time_ms": 20500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.872,
+          "bbox": [0.0001, 0.2123, 0.097, 0.3393]
+        }
+      ]
+    },
+    {
+      "time_ms": 28000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.583,
+          "bbox": [0.1523, 0.8397, 0.1296, 0.1573]
+        }
+      ]
+    },
+    {
+      "time_ms": 28500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.893,
+          "bbox": [0.1788, 0.5888, 0.2545, 0.4056]
+        }
+      ]
+    },
+    {
+      "time_ms": 29000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.933,
+          "bbox": [0.2242, 0.3808, 0.2272, 0.6106]
+        }
+      ]
+    },
+    {
+      "time_ms": 29500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.922,
+          "bbox": [0.2359, 0.2658, 0.1877, 0.7116]
+        }
+      ]
+    },
+    {
+      "time_ms": 30000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.926,
+          "bbox": [0.2576, 0.1993, 0.1546, 0.6749]
+        }
+      ]
+    },
+    {
+      "time_ms": 30500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.93,
+          "bbox": [0.2493, 0.1493, 0.1379, 0.5738]
+        }
+      ]
+    },
+    {
+      "time_ms": 31000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.927,
+          "bbox": [0.187, 0.129, 0.1487, 0.4985]
+        }
+      ]
+    },
+    {
+      "time_ms": 31500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.913,
+          "bbox": [0.1487, 0.1257, 0.1059, 0.4675]
+        }
+      ]
+    },
+    {
+      "time_ms": 32000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.916,
+          "bbox": [0.6829, 0.2008, 0.1109, 0.3464]
+        }
+      ]
+    },
+    {
+      "time_ms": 32500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.912,
+          "bbox": [0.7489, 0.2134, 0.1091, 0.3336]
+        }
+      ]
+    },
+    {
+      "time_ms": 33000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.908,
+          "bbox": [0.861, 0.2577, 0.1385, 0.3867]
+        }
+      ]
+    },
+    {
+      "time_ms": 33500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.902,
+          "bbox": [0.8562, 0.2354, 0.0988, 0.3119]
+        }
+      ]
+    },
+    {
+      "time_ms": 34000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.68,
+          "bbox": [0.9055, 0.2426, 0.0874, 0.2926]
+        }
+      ]
+    },
+    {
+      "time_ms": 43500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.902,
+          "bbox": [0.3908, 0.5441, 0.2462, 0.4541]
+        }
+      ]
+    },
+    {
+      "time_ms": 44000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.919,
+          "bbox": [0.3665, 0.3171, 0.2001, 0.6761]
+        }
+      ]
+    },
+    {
+      "time_ms": 44500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.913,
+          "bbox": [0.3323, 0.2264, 0.1511, 0.5585]
+        }
+      ]
+    },
+    {
+      "time_ms": 45000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.886,
+          "bbox": [0.2519, 0.186, 0.1239, 0.4571]
+        }
+      ]
+    },
+    {
+      "time_ms": 45500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.674,
+          "bbox": [0.1185, 0.1741, 0.148, 0.4236]
+        }
+      ]
+    },
+    {
+      "time_ms": 46000,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.888,
+          "bbox": [0.0047, 0.1668, 0.1362, 0.4153]
+        }
+      ]
+    },
+    {
+      "time_ms": 46500,
+      "detections": [
+        {
+          "kind": "person",
+          "confidence": 0.458,
+          "bbox": [0.0001, 0.2788, 0.0559, 0.2999]
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,11 @@ name = "test_camera"
 path = "src/bin/test_camera.rs"
 test = false
 
+[[bin]]
+name = "keeppeek-fake-cameras"
+path = "src/bin/keeppeek_fake_cameras.rs"
+test = false
+
 [lints]
 workspace = true
 
@@ -17,6 +22,7 @@ test-dahua = { workspace = true }
 test-hikvision = { workspace = true }
 test-tapo = { workspace = true }
 anyhow = { version = "1.0.104" }
+chrono = { workspace = true }
 clap = { version = "4", default-features = false, features = [
   "std",
   "derive",
@@ -29,6 +35,7 @@ mp4 = { path = "../mp4" }
 reo-proto = { path = "../reo-proto" }
 retina = { path = "../retina" }
 rouille = { path = "../rouille" }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.151" }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

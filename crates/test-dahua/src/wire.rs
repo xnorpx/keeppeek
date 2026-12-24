@@ -8,13 +8,16 @@ use std::time::{Duration, Instant};
 use digest_auth::{Algorithm, AlgorithmType, AuthContext, AuthorizationHeader, HttpMethod, Qop};
 use subtle::ConstantTimeEq;
 
-use crate::endpoints::{find_override, route, split_target};
-use crate::{AuthMode, NONCE_HISTORY_MAX, NONCES_MAX, REQUESTS_MAX, Reply, Shared, State};
+use crate::endpoints::{find_override, param_value, parse_query, route, split_target};
+use crate::{
+    AuthMode, EventPart, NONCE_HISTORY_MAX, NONCES_MAX, REQUESTS_MAX, Reply, Shared, State,
+};
 
 const REALM: &str = "Login to Dahua";
 const HEADERS_BYTES_MAX: usize = 16 * 1024;
 const BODY_BYTES_MAX: usize = 256 * 1024;
 const DELAY_MAX: Duration = Duration::from_secs(60);
+const LIVE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 /// One captured fixture request with redacted diagnostic output.
 #[derive(Clone)]
@@ -82,10 +85,16 @@ pub fn handle(socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
 
     let (scripted, redirect_location) = {
         let mut state = shared.state.lock().unwrap();
-        anyhow::ensure!(
-            state.requests.len() < REQUESTS_MAX,
-            "fake request history exhausted"
-        );
+        if shared.continuous {
+            if state.requests.len() >= REQUESTS_MAX {
+                state.requests.remove(0);
+            }
+        } else {
+            anyhow::ensure!(
+                state.requests.len() < REQUESTS_MAX,
+                "fake request history exhausted"
+            );
+        }
         state.requests.push(request.clone());
         (state.scripts.pop_front(), state.redirect_location.clone())
     };
@@ -119,9 +128,64 @@ pub fn handle(socket: TcpStream, shared: &Shared) -> anyhow::Result<()> {
         };
     }
 
+    if shared.continuous {
+        let (path, query) = split_target(&request.target);
+        let params = parse_query(query);
+        if path == "/cgi-bin/eventManager.cgi" && param_value(&params, "action") == Some("attach") {
+            let use_live = {
+                let state = shared.state.lock().unwrap();
+                find_override(&state.endpoint_replies, &request.target, path).is_none()
+                    && state.event_scripts.is_empty()
+            };
+            if use_live {
+                return stream_live_events(reader.get_mut(), shared);
+            }
+        }
+    }
+
     let reply = route(&request, &mut shared.state.lock().unwrap())?;
     shared.changed.notify_all();
     send_reply(reader.get_mut(), reply, shared)
+}
+
+fn stream_live_events(socket: &mut TcpStream, shared: &Shared) -> anyhow::Result<()> {
+    socket.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=myboundary\r\nConnection: close\r\n\r\n",
+    )?;
+    socket.flush()?;
+    let mut cursor = shared.state.lock().unwrap().next_live_event_seq;
+    let heartbeat = EventPart::new("Heartbeat", "Pulse", 0, None).render_default_bytes();
+    while !shared.stopped.load(Ordering::Acquire) {
+        let batch = {
+            let state = shared.state.lock().unwrap();
+            let (state, _) = shared
+                .changed
+                .wait_timeout_while(state, LIVE_HEARTBEAT_INTERVAL, |state| {
+                    !shared.stopped.load(Ordering::Acquire) && state.next_live_event_seq <= cursor
+                })
+                .unwrap();
+            if shared.stopped.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let mut items = Vec::new();
+            for (seq, bytes) in &state.live_events {
+                if *seq > cursor {
+                    items.push(bytes.clone());
+                    cursor = *seq;
+                }
+            }
+            items
+        };
+        if batch.is_empty() {
+            socket.write_all(&heartbeat)?;
+        } else {
+            for bytes in batch {
+                socket.write_all(&bytes)?;
+            }
+        }
+        socket.flush()?;
+    }
+    Ok(())
 }
 
 fn send_reply(socket: &mut TcpStream, reply: Reply, shared: &Shared) -> anyhow::Result<()> {
@@ -298,7 +362,11 @@ fn validate_digest_nonce(auth: AuthorizationHeader, shared: &Shared) -> AuthOutc
     };
     let key = (auth.nonce, cnonce);
     if state.digest_counts.len() >= NONCES_MAX && !state.digest_counts.contains_key(&key) {
-        return record_auth_failure_locked(&mut state, shared.lockout_after, false);
+        if shared.continuous {
+            state.digest_counts.pop_first();
+        } else {
+            return record_auth_failure_locked(&mut state, shared.lockout_after, false);
+        }
     }
     let count = state.digest_counts.entry(key).or_default();
     if auth.nc <= *count {

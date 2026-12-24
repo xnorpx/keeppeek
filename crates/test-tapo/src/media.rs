@@ -32,8 +32,8 @@ pub struct MediaServer {
 }
 
 impl MediaServer {
-    pub fn start(bind_ip: Ipv4Addr, shared: Arc<Shared>) -> anyhow::Result<Self> {
-        let listener = TcpListener::bind((bind_ip, 0))?;
+    pub fn start(bind_ip: Ipv4Addr, port: u16, shared: Arc<Shared>) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let handle = std::thread::Builder::new()
@@ -227,7 +227,11 @@ fn validate_media_nonce(auth: AuthorizationHeader, shared: &Shared) -> DigestOut
     };
     let key = (auth.nonce, cnonce);
     if state.digest_counts.len() >= NONCES_MAX && !state.digest_counts.contains_key(&key) {
-        return DigestOutcome::Unauthorized { stale: false };
+        if state.continuous {
+            state.digest_counts.pop_first();
+        } else {
+            return DigestOutcome::Unauthorized { stale: false };
+        }
     }
     let count = state.digest_counts.entry(key).or_default();
     if auth.nc <= *count {
