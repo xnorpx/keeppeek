@@ -37,6 +37,10 @@ See [`deploy/README.md`](deploy/README.md) for host preparation and reverse-prox
 | [`integrations/mcp/README.md`](integrations/mcp/README.md)                                                                     | Safe `--read-only` Claude Desktop (`claude_desktop_config.json`) and Cursor (`cursor-mcp.json`) MCP configs. |
 | [`integrations/backup/export-config.sh`](integrations/backup/export-config.sh)                                                 | POSIX `sh` script running `keeppeek config export` with `umask 077` and optional pruning.                    |
 
+## Fake-camera Docker sandbox
+
+- [`fake-cameras/`](fake-cameras/README.md) — Complete Docker Compose sandbox running KeepPeek with five emulated cameras (`ghcr.io/xnorpx/keeppeek-fake-cameras`) for Dahua CGI, Hikvision ISAPI, Reolink Baichuan (`reo-proto`), Generic RTSP/ONVIF, and TP-Link Tapo. Includes precomputed `person` and `vehicle` native events plus optional KeepPeek+ GPU profiles and a local CPU Python detector profile.
+
 ## External AI service
 
 - [`object_detection_service/`](object_detection_service/README.md) — Small Python 3.12 reference service that subscribes to KeepPeek H.264/H.265 video over WebRTC, decodes keyframes with external `ffmpeg`, runs Ultralytics inference, and publishes `person` / `vehicle` events back through KeepPeek's protobuf API. Includes the vendor-neutral conformance client and CI harness.

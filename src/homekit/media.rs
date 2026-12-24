@@ -132,8 +132,8 @@ pub(crate) fn select_video_source(
         }
     };
 
-    chosen.map_or_else(
-        || StreamSelection {
+    chosen.map_or(
+        StreamSelection {
             stream: match preference {
                 HomeKitStreamPreference::Sub => StreamKind::Sub,
                 HomeKitStreamPreference::Main => StreamKind::Main,

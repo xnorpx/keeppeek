@@ -181,40 +181,6 @@ impl Debug for Timestamp {
     }
 }
 
-#[cfg(test)]
-mod timestamp_tests {
-    use super::{Timestamp, WallTime};
-    use std::{
-        num::NonZeroU32,
-        time::{Duration, SystemTime},
-    };
-
-    #[test]
-    fn elapsed_duration_uses_the_rtp_clock_rate() {
-        let clock_rate = NonZeroU32::new(90_000).unwrap();
-        let timestamp = Timestamp::new(93_000, clock_rate, 0).unwrap();
-        let before_start = Timestamp::new(89_999, clock_rate, 90_000).unwrap();
-
-        assert_eq!(
-            timestamp.elapsed_duration(),
-            Some(Duration::new(1, 33_333_333))
-        );
-        assert_eq!(before_start.elapsed_duration(), None);
-    }
-
-    #[test]
-    fn wall_time_round_trips_the_platform_clock_across_the_epoch() {
-        let epoch = SystemTime::UNIX_EPOCH;
-        let delta = Duration::new(1, 123_456_700);
-        for time in [epoch - delta, epoch, epoch + delta] {
-            assert_eq!(
-                SystemTime::from(WallTime::from_system_time(time).unwrap()),
-                time
-            );
-        }
-    }
-}
-
 /// The Unix epoch as an [`NtpTimestamp`].
 pub const UNIX_EPOCH: NtpTimestamp = NtpTimestamp((2_208_988_800) << 32);
 
@@ -480,4 +446,38 @@ fn to_usize<V: Into<u32>>(v: V) -> usize {
         assert!(std::mem::size_of::<u32>() <= std::mem::size_of::<usize>());
     }
     v.into() as usize
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::{Timestamp, WallTime};
+    use std::{
+        num::NonZeroU32,
+        time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn elapsed_duration_uses_the_rtp_clock_rate() {
+        let clock_rate = NonZeroU32::new(90_000).unwrap();
+        let timestamp = Timestamp::new(93_000, clock_rate, 0).unwrap();
+        let before_start = Timestamp::new(89_999, clock_rate, 90_000).unwrap();
+
+        assert_eq!(
+            timestamp.elapsed_duration(),
+            Some(Duration::new(1, 33_333_333))
+        );
+        assert_eq!(before_start.elapsed_duration(), None);
+    }
+
+    #[test]
+    fn wall_time_round_trips_the_platform_clock_across_the_epoch() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let delta = Duration::new(1, 123_456_700);
+        for time in [epoch - delta, epoch, epoch + delta] {
+            assert_eq!(
+                SystemTime::from(WallTime::from_system_time(time).unwrap()),
+                time
+            );
+        }
+    }
 }

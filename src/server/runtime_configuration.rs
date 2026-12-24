@@ -98,8 +98,8 @@ pub(super) fn update_with_retention(
             "write buffer size is too large",
         )
     })?;
-    let maximum_used_percent = storage.maximum_used_percent.map_or_else(
-        || Ok(current_storage.maximum_used_percent),
+    let maximum_used_percent = storage.maximum_used_percent.map_or(
+        Ok(current_storage.maximum_used_percent),
         |percent| {
             if percent == 0 {
                 return Ok(None);

@@ -1566,8 +1566,8 @@ impl KeepPeekLoop {
                 .profiles
                 .get(idx)
                 .and_then(|profile| profile.video.as_ref())
-                .map_or_else(
-                    || VideoMeta {
+                .map_or(
+                    VideoMeta {
                         encoding: VideoEncoding::H264,
                         width: 0,
                         height: 0,

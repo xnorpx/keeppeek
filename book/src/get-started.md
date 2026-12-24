@@ -143,6 +143,22 @@ Watch the 60-second **Free public demo cameras** and manual camera wizard walkth
   <a href="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/cameras.desktop.public-demo-wizard.mp4">Download the free public demo cameras walkthrough</a>.
 </video>
 
+## Run the local five-camera Docker sandbox
+
+Test mixed camera protocols, native `person` and `vehicle` events, and optional AI inference locally with zero camera hardware. The prebuilt `ghcr.io/xnorpx/keeppeek-fake-cameras` container emulates Dahua CGI, Hikvision ISAPI, Reolink Baichuan (`reo-proto`), Generic RTSP/ONVIF, and TP-Link Tapo cameras using pinned Intel CC-BY-4.0 H.264 clips.
+
+1. Change to `examples/fake-cameras` and start the Docker Compose stack:
+
+```sh
+cd examples/fake-cameras
+docker compose up
+```
+
+2. Open `http://localhost:8081` to view all five live streams and native events.
+3. Add a KeepPeek+ GPU profile (for example `--profile keeppeek-plus-nvidia`) or `--profile python-detector` to test external object detection end to end.
+
+See [`examples/fake-cameras/README.md`](https://github.com/xnorpx/keeppeek/blob/main/examples/fake-cameras/README.md) for credentials, ports, GPU profiles, and single-process `--protocol fleet` mode.
+
 ## Configuration, secrets, and recovery backup
 
 First startup creates `config.toml` and owner-only companion `secrets.toml` in the installation's default directory. Passing `-c <path>` or `--config <path>` selects a custom `config.toml` and looks for `secrets.toml` beside it. Omitted storage paths still fall back to the OS default KeepPeek directory.

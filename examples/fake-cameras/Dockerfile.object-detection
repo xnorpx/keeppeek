@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+# Local-only CPU object-detection example image for docker compose --profile python-detector.
+# Never published to GHCR; uses upstream Debian ffmpeg and PyPI packages on the user's own host.
+
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ffmpeg libgl1 libglib2.0-0 \
+    && rm --recursive --force /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY api /app/api
+COPY examples/object_detection_service /app/examples/object_detection_service
+
+WORKDIR /app/examples/object_detection_service
+
+RUN python -m pip install --no-cache-dir --break-system-packages -r requirements.txt \
+    && python generate_protos.py
+
+ENTRYPOINT ["python", "object_detection_service.py"]
+CMD ["--stream", "sub", "--model", "yolo11n.pt"]

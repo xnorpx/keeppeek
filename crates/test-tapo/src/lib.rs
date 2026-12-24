@@ -49,11 +49,16 @@ use state::{
     DeviceMutableState, ENDPOINT_OVERRIDES_MAX, MediaSlotState, SCRIPTS_MAX, Shared, State,
 };
 
-/// Configures a loopback-only [`FakeTapo`] device server.
+/// Configures a [`FakeTapo`] device server.
 #[derive(Clone)]
 pub struct Builder {
     profile: DeviceProfile,
     bind_ip: Ipv4Addr,
+    legacy_port: u16,
+    klap_port: u16,
+    media_port: u16,
+    allow_non_loopback: bool,
+    continuous: bool,
     username: String,
     password: String,
     klap_username: Option<String>,
@@ -75,9 +80,39 @@ impl Builder {
         self
     }
 
-    /// Sets the IPv4 loopback address to bind (`127.0.0.1` by default).
+    /// Sets the IPv4 address to bind (`127.0.0.1` by default).
     pub const fn bind_ip(mut self, bind_ip: Ipv4Addr) -> Self {
         self.bind_ip = bind_ip;
+        self
+    }
+
+    /// Sets the fixed legacy HTTPS control port (`0` for ephemeral).
+    pub const fn legacy_port(mut self, port: u16) -> Self {
+        self.legacy_port = port;
+        self
+    }
+
+    /// Sets the fixed KLAP HTTP control port (`0` for ephemeral).
+    pub const fn klap_port(mut self, port: u16) -> Self {
+        self.klap_port = port;
+        self
+    }
+
+    /// Sets the fixed port-8800 media server port (`0` for ephemeral).
+    pub const fn media_port(mut self, port: u16) -> Self {
+        self.media_port = port;
+        self
+    }
+
+    /// Allows binding non-loopback addresses for containerized fake cameras.
+    pub const fn allow_non_loopback(mut self, allow: bool) -> Self {
+        self.allow_non_loopback = allow;
+        self
+    }
+
+    /// Enables bounded ring-buffer history for long-running containerized sessions.
+    pub const fn continuous(mut self, enabled: bool) -> Self {
+        self.continuous = enabled;
         self
     }
 
@@ -158,10 +193,13 @@ impl Builder {
     pub fn start(self) -> anyhow::Result<FakeTapo> {
         self.validate()?;
         let bind_ip = self.bind_ip;
+        let legacy_port = self.legacy_port;
+        let klap_port = self.klap_port;
+        let media_port = self.media_port;
         let shared = self.into_shared();
-        let legacy_server = LegacyTlsServer::start(bind_ip, Arc::clone(&shared))?;
-        let klap_server = KlapServer::start(bind_ip, Arc::clone(&shared))?;
-        let media_server = MediaServer::start(bind_ip, Arc::clone(&shared))?;
+        let legacy_server = LegacyTlsServer::start(bind_ip, legacy_port, Arc::clone(&shared))?;
+        let klap_server = KlapServer::start(bind_ip, klap_port, Arc::clone(&shared))?;
+        let media_server = MediaServer::start(bind_ip, media_port, Arc::clone(&shared))?;
 
         Ok(FakeTapo {
             legacy_server,
@@ -187,6 +225,7 @@ impl Builder {
             media_username,
             media_password,
             state: Mutex::new(State {
+                continuous: self.continuous,
                 profile: self.profile,
                 device: DeviceMutableState {
                     motion_enabled: true,
@@ -235,7 +274,7 @@ impl Builder {
 
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.bind_ip.is_loopback(),
+            self.allow_non_loopback || self.bind_ip.is_loopback(),
             "fake-tapo only binds to loopback IPv4 addresses"
         );
         anyhow::ensure!(
@@ -291,6 +330,11 @@ impl FakeTapo {
         Builder {
             profile: DeviceProfile::direct_fixed(),
             bind_ip: Ipv4Addr::LOCALHOST,
+            legacy_port: 0,
+            klap_port: 0,
+            media_port: 0,
+            allow_non_loopback: false,
+            continuous: false,
             username: "test".to_owned(),
             password: "test".to_owned(),
             klap_username: None,
@@ -476,6 +520,15 @@ impl FakeTapo {
     /// Returns whether the TCP 8800 talkback audio slot is currently occupied.
     pub fn is_talk_active(&self) -> bool {
         self.shared.state.lock().unwrap().media_slots.talk_active
+    }
+
+    /// Records a live detection entry returned by `searchDetectionList` (bounded to 256 entries).
+    pub fn record_detection(&self, record: DetectionRecord) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.profile.detections.len() >= 256 {
+            state.profile.detections.remove(0);
+        }
+        state.profile.detections.push(record);
     }
 
     /// Queues a one-shot pre-dispatch reply fault.

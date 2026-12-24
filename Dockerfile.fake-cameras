@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
+
+# No FFmpeg, libx264, libx265, or OpenH264 binaries are installed or bundled.
+# The pinned Intel CC-BY-4.0 clips are H.264 Baseline without B-frames and stream directly in Rust.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates git libssl-dev pkg-config \
+    && rm --recursive --force /var/lib/apt/lists/*
+
+RUN git init /tmp/sample-videos \
+    && git -C /tmp/sample-videos remote add origin https://github.com/intel-iot-devkit/sample-videos.git \
+    && git -C /tmp/sample-videos fetch --depth 1 origin 57978890822836f2b4743852f04f62fc511757e4 \
+    && git -C /tmp/sample-videos checkout --detach FETCH_HEAD \
+    && test "$(git -C /tmp/sample-videos rev-parse HEAD)" = "57978890822836f2b4743852f04f62fc511757e4" \
+    && printf '%s  %s\n' \
+      452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef /tmp/sample-videos/person-bicycle-car-detection.mp4 \
+      d31e0ebf194cc16e50eea784e7c3b0b1bb7976a4fb9b3fec26cb92a6704cca34 /tmp/sample-videos/car-detection.mp4 \
+      18ffe8672d741e3e29c9d891d22c59d453720b086c25b35c88b393d55f92f693 /tmp/sample-videos/people-detection.mp4 \
+      91af68da819a9c0caab06c6c21414e6ebdb378ff28fee90e1f937165bc1007c6 /tmp/sample-videos/face-demographics-walking.mp4 \
+      d88ab9aa03634f66f8815db3dc940e1cdd80b098440effb20882e814fd206bf5 /tmp/sample-videos/face-demographics-walking-and-pause.mp4 \
+      e7edaaaeb0cd6da6a3dd97c54f3e8443ef027be685253fab64bf6eed2419ee7e /tmp/sample-videos/LICENSE \
+      77eac5b69b1901e7d349005dcdb118d83b1fa592b346f5f985fbae61a7a1123b /tmp/sample-videos/README.md \
+      | sha256sum --check --strict \
+    && mkdir --parents /media/events \
+    && cp \
+      /tmp/sample-videos/person-bicycle-car-detection.mp4 \
+      /tmp/sample-videos/car-detection.mp4 \
+      /tmp/sample-videos/people-detection.mp4 \
+      /tmp/sample-videos/face-demographics-walking.mp4 \
+      /tmp/sample-videos/face-demographics-walking-and-pause.mp4 \
+      /tmp/sample-videos/LICENSE \
+      /tmp/sample-videos/README.md \
+      /media/ \
+    && rm --recursive --force /tmp/sample-videos
+
+WORKDIR /app
+
+COPY . .
+
+# ponytail: Pass a minimal prebuilt UI stub so keeppeek's build script skips Bun when building test-camera.
+RUN mkdir --parents /tmp/stub-ui \
+    && printf '<!doctype html>' > /tmp/stub-ui/index.html \
+    && KEEPPEEK_PREBUILT_UI_DIR=/tmp/stub-ui cargo build --locked --release -p test-camera --bin keeppeek-fake-cameras \
+    && cp /app/examples/fake-cameras/events/*.events.json /media/events/ \
+    && chmod 0755 /media /media/events \
+    && chmod 0644 /media/*.mp4 /media/LICENSE /media/README.md /media/events/*.events.json \
+    && rm --recursive --force /tmp/stub-ui
+
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+
+COPY --from=builder /app/target/release/keeppeek-fake-cameras /keeppeek-fake-cameras
+COPY --from=builder /media /media
+
+EXPOSE 8000 8080 8443 8554 8800 9000 2015/udp 2018/udp
+
+ENTRYPOINT ["/keeppeek-fake-cameras"]

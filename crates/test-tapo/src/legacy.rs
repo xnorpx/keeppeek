@@ -27,9 +27,12 @@ pub struct LegacyTlsServer {
 }
 
 impl LegacyTlsServer {
-    pub fn start(bind_ip: Ipv4Addr, shared: Arc<Shared>) -> anyhow::Result<Self> {
-        let certified =
-            rcgen::generate_simple_self_signed(["localhost".to_owned(), "127.0.0.1".to_owned()])?;
+    pub fn start(bind_ip: Ipv4Addr, port: u16, shared: Arc<Shared>) -> anyhow::Result<Self> {
+        let mut sans = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
+        if !bind_ip.is_unspecified() && !bind_ip.is_loopback() {
+            sans.push(bind_ip.to_string());
+        }
+        let certified = rcgen::generate_simple_self_signed(sans)?;
         let cert_der = certified.cert.der().to_vec();
         let cert_pem = certified.cert.pem();
         let sha256_hex = sha256_hex_upper(&cert_der);
@@ -42,7 +45,7 @@ impl LegacyTlsServer {
             .with_no_client_auth()
             .with_single_cert(vec![certified.cert.der().clone()], key_der.into())?,
         );
-        let listener = TcpListener::bind((bind_ip, 0))?;
+        let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let handle = std::thread::Builder::new()

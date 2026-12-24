@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "clip": "car-detection.mp4",
+  "sha256": "d31e0ebf194cc16e50eea784e7c3b0b1bb7976a4fb9b3fec26cb92a6704cca34",
+  "model": "yolo11m.pt",
+  "sample_interval_ms": 500,
+  "duration_ms": 30160,
+  "intervals": [
+    {
+      "kind": "vehicle",
+      "start_ms": 5000,
+      "end_ms": 5500,
+      "confidence": 0.752,
+      "bbox": [0.3615, 0.5947, 0.2647, 0.3998]
+    },
+    {
+      "kind": "vehicle",
+      "start_ms": 8000,
+      "end_ms": 8500,
+      "confidence": 0.798,
+      "bbox": [0.3719, 0.0018, 0.1425, 0.1044]
+    },
+    {
+      "kind": "vehicle",
+      "start_ms": 14500,
+      "end_ms": 19000,
+      "confidence": 0.869,
+      "bbox": [0.1576, 0.0029, 0.1884, 0.4455]
+    },
+    {
+      "kind": "vehicle",
+      "start_ms": 27500,
+      "end_ms": 28000,
+      "confidence": 0.64,
+      "bbox": [0.153, 0.8873, 0.2239, 0.1101]
+    }
+  ],
+  "samples": [
+    {
+      "time_ms": 5000,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.752,
+          "bbox": [0.3615, 0.5947, 0.2647, 0.3998]
+        }
+      ]
+    },
+    {
+      "time_ms": 8000,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.798,
+          "bbox": [0.3719, 0.0018, 0.1425, 0.1044]
+        }
+      ]
+    },
+    {
+      "time_ms": 14500,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.562,
+          "bbox": [0.206, 0.0023, 0.1377, 0.0932]
+        }
+      ]
+    },
+    {
+      "time_ms": 15000,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.565,
+          "bbox": [0.1823, 0.002, 0.1706, 0.2656]
+        }
+      ]
+    },
+    {
+      "time_ms": 15500,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.869,
+          "bbox": [0.1576, 0.0029, 0.1884, 0.4455]
+        }
+      ]
+    },
+    {
+      "time_ms": 17500,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.786,
+          "bbox": [0.0841, 0.667, 0.2226, 0.3274]
+        }
+      ]
+    },
+    {
+      "time_ms": 18000,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.39,
+          "bbox": [0.4036, 0.0032, 0.1595, 0.2604]
+        }
+      ]
+    },
+    {
+      "time_ms": 18500,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.858,
+          "bbox": [0.3971, 0.0021, 0.148, 0.1206]
+        }
+      ]
+    },
+    {
+      "time_ms": 27500,
+      "detections": [
+        {
+          "kind": "vehicle",
+          "confidence": 0.64,
+          "bbox": [0.153, 0.8873, 0.2239, 0.1101]
+        }
+      ]
+    }
+  ]
+}

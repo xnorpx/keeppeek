@@ -199,10 +199,17 @@ impl TryFrom<Vec<u8>> for Method {
     }
 }
 
+impl std::str::FromStr for Method {
+    type Err = InvalidMethodError;
+    fn from_str(v: &str) -> Result<Self, InvalidMethodError> {
+        Self::try_from(v.as_bytes())
+    }
+}
+
 impl TryFrom<&'_ str> for Method {
     type Error = InvalidMethodError;
     fn try_from(v: &'_ str) -> Result<Self, InvalidMethodError> {
-        Self::try_from(v.as_bytes())
+        v.parse()
     }
 }
 
@@ -499,10 +506,17 @@ impl TryFrom<Vec<u8>> for HeaderName {
     }
 }
 
+impl std::str::FromStr for HeaderName {
+    type Err = InvalidHeaderNameError;
+    fn from_str(v: &str) -> Result<Self, InvalidHeaderNameError> {
+        Self::try_from(v.as_bytes())
+    }
+}
+
 impl TryFrom<&'_ str> for HeaderName {
     type Error = InvalidHeaderNameError;
     fn try_from(v: &'_ str) -> Result<Self, InvalidHeaderNameError> {
-        Self::try_from(v.as_bytes())
+        v.parse()
     }
 }
 
@@ -566,13 +580,20 @@ impl TryFrom<String> for HeaderValue {
     }
 }
 
-impl TryFrom<&str> for HeaderValue {
-    type Error = InvalidHeaderValueError;
-    fn try_from(v: &str) -> Result<Self, InvalidHeaderValueError> {
+impl std::str::FromStr for HeaderValue {
+    type Err = InvalidHeaderValueError;
+    fn from_str(v: &str) -> Result<Self, InvalidHeaderValueError> {
         if !is_valid_header_value(v.as_bytes()) {
             return Err(InvalidHeaderValueError);
         }
         Ok(Self(v.to_owned()))
+    }
+}
+
+impl TryFrom<&str> for HeaderValue {
+    type Error = InvalidHeaderValueError;
+    fn try_from(v: &str) -> Result<Self, InvalidHeaderValueError> {
+        v.parse()
     }
 }
 

@@ -1,0 +1,103 @@
+# KeepPeek fake-camera sandbox configuration.
+# Paired with examples/fake-cameras/docker-compose.yml on the 172.28.0.0/24 Docker bridge.
+
+host = "0.0.0.0"
+port = 8081
+
+[camera_defaults]
+username = "admin"
+password = "{secret:DEMO_CAMERA_PASSWORD}"
+recording_mode = "event-boost"
+event_pre_recording_duration_secs = 5
+event_recording_duration_secs = 30
+event_recording_stream = "main"
+record_generic_motion_events = false
+
+[storage]
+long_term_max_gb = 10
+event_thumbnail_max_mb = 256
+minimum_free_gb = 1
+warning_free_gb = 2
+critical_free_gb = 1
+cleanup_hysteresis_gb = 1
+maximum_used_percent = 95
+
+[cameras.dahua_street]
+display_name = "Dahua Street"
+manufacturer = "Dahua"
+ip = "172.28.0.11"
+onvif_port = 8000
+http_port = 8080
+main_rtsp_url = "rtsp://172.28.0.11:8554/main"
+sub_rtsp_url = "rtsp://172.28.0.11:8554/sub"
+backend = "retina"
+transport = "tcp"
+
+[cameras.dahua_street.events]
+mode = "vendor"
+
+[cameras.hikvision_lot]
+display_name = "Hikvision Lot"
+manufacturer = "Hikvision"
+ip = "172.28.0.12"
+onvif_port = 8000
+http_port = 8080
+main_rtsp_url = "rtsp://172.28.0.12:8554/Streaming/Channels/101"
+sub_rtsp_url = "rtsp://172.28.0.12:8554/Streaming/Channels/102"
+backend = "retina"
+transport = "tcp"
+
+[cameras.hikvision_lot.events]
+mode = "vendor"
+
+[cameras.reolink_walkway]
+display_name = "Reolink Walkway"
+manufacturer = "Reolink"
+ip = "172.28.0.13"
+onvif_port = 8000
+http_port = 8080
+uid = "KEEPPEEKFAKE0001"
+backend = "reo-proto"
+transport = "tcp"
+
+[cameras.reolink_walkway.events]
+mode = "vendor"
+
+[cameras.rtsp_corridor]
+display_name = "RTSP Corridor"
+ip = "172.28.0.14"
+onvif_port = 8000
+http_port = 8080
+main_rtsp_url = "rtsp://172.28.0.14:8554/main"
+sub_rtsp_url = "rtsp://172.28.0.14:8554/sub"
+backend = "retina"
+transport = "tcp"
+
+[cameras.rtsp_corridor.events]
+mode = "onvif-pullpoint"
+metadata_stream = "enabled"
+event_service_url = "http://172.28.0.14:8000/onvif/events_service"
+source_tokens = ["source-1"]
+
+[cameras.tapo_entryway]
+display_name = "Tapo Entryway"
+manufacturer = "TP-Link"
+ip = "172.28.0.15"
+onvif_port = 8000
+main_rtsp_url = "rtsp://172.28.0.15:8554/stream1"
+sub_rtsp_url = "rtsp://172.28.0.15:8554/stream2"
+backend = "retina"
+transport = "tcp"
+
+[cameras.tapo_entryway.events]
+mode = "onvif-pullpoint"
+event_service_url = "http://172.28.0.15:8000/onvif/events_service"
+source_tokens = ["source-1"]
+
+[cameras.tapo_entryway.tapo]
+protocol = "klap_auto"
+control_port = 8080
+media_port = 8800
+cloud_email = "admin"
+cloud_password = "{secret:DEMO_CAMERA_PASSWORD}"
+event_poll_interval_secs = 15
