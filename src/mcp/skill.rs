@@ -16,6 +16,10 @@ const KEEPPEEK_CAMERA_DEBUG_MARKDOWN: &str =
     include_str!("../../.agents/skills/keeppeek-camera-debug/SKILL.md");
 const KEEPPEEK_CAMERA_DEBUG_LICENSE: &str =
     include_str!("../../.agents/skills/keeppeek-camera-debug/LICENSE");
+const KEEPPEEK_CAMERA_SHARE_MARKDOWN: &str =
+    include_str!("../../.agents/skills/keeppeek-camera-share/SKILL.md");
+const KEEPPEEK_CAMERA_SHARE_LICENSE: &str =
+    include_str!("../../.agents/skills/keeppeek-camera-share/LICENSE");
 
 /// Identifier for a bundled KeepPeek agent skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,10 +28,15 @@ pub enum BundledSkill {
     KeeppeekMcp,
     /// Camera protocol debugging, PCAPNG capture, and offline replay skill.
     KeeppeekCameraDebug,
+    /// Sanitized camera compatibility report export and Hardware Discussion publishing skill.
+    KeeppeekCameraShare,
 }
 
-const ALL_SKILLS: [BundledSkill; 2] =
-    [BundledSkill::KeeppeekMcp, BundledSkill::KeeppeekCameraDebug];
+const ALL_SKILLS: [BundledSkill; 3] = [
+    BundledSkill::KeeppeekMcp,
+    BundledSkill::KeeppeekCameraDebug,
+    BundledSkill::KeeppeekCameraShare,
+];
 
 impl BundledSkill {
     /// Returns the canonical skill name used in frontmatter and directories.
@@ -36,6 +45,7 @@ impl BundledSkill {
         match self {
             Self::KeeppeekMcp => "keeppeek-mcp",
             Self::KeeppeekCameraDebug => "keeppeek-camera-debug",
+            Self::KeeppeekCameraShare => "keeppeek-camera-share",
         }
     }
 
@@ -48,6 +58,9 @@ impl BundledSkill {
             }
             Self::KeeppeekCameraDebug => {
                 "Capture decrypted camera traffic and bitstreams via MCP and reproduce fixes offline with ReplayCameraServer."
+            }
+            Self::KeeppeekCameraShare => {
+                "Export sanitized camera configs via MCP and publish Hardware compatibility discussions to GitHub."
             }
         }
     }
@@ -69,6 +82,7 @@ pub fn resolve_skill(name: &str) -> anyhow::Result<BundledSkill> {
     match normalized {
         "keeppeek-mcp" => Ok(BundledSkill::KeeppeekMcp),
         "keeppeek-camera-debug" | "camera-debug" => Ok(BundledSkill::KeeppeekCameraDebug),
+        "keeppeek-camera-share" | "camera-share" => Ok(BundledSkill::KeeppeekCameraShare),
         "" => anyhow::bail!(
             "bundled skill name cannot be empty; run `keeppeek mcp skill --list` to inspect available skills"
         ),
@@ -84,6 +98,7 @@ pub const fn render_named_skill_markdown(skill: BundledSkill) -> &'static str {
     match skill {
         BundledSkill::KeeppeekMcp => KEEPPEEK_MCP_MARKDOWN,
         BundledSkill::KeeppeekCameraDebug => KEEPPEEK_CAMERA_DEBUG_MARKDOWN,
+        BundledSkill::KeeppeekCameraShare => KEEPPEEK_CAMERA_SHARE_MARKDOWN,
     }
 }
 
@@ -93,6 +108,7 @@ pub const fn render_named_skill_license(skill: BundledSkill) -> &'static str {
     match skill {
         BundledSkill::KeeppeekMcp => KEEPPEEK_MCP_LICENSE,
         BundledSkill::KeeppeekCameraDebug => KEEPPEEK_CAMERA_DEBUG_LICENSE,
+        BundledSkill::KeeppeekCameraShare => KEEPPEEK_CAMERA_SHARE_LICENSE,
     }
 }
 
@@ -169,7 +185,11 @@ mod tests {
         let skills = list_skills();
         assert_eq!(
             skills,
-            &[BundledSkill::KeeppeekMcp, BundledSkill::KeeppeekCameraDebug]
+            &[
+                BundledSkill::KeeppeekMcp,
+                BundledSkill::KeeppeekCameraDebug,
+                BundledSkill::KeeppeekCameraShare,
+            ]
         );
         for skill in skills {
             assert!(!skill.name().is_empty());
@@ -187,6 +207,14 @@ mod tests {
         assert_eq!(
             resolve_skill(" camera-debug ").unwrap(),
             BundledSkill::KeeppeekCameraDebug
+        );
+        assert_eq!(
+            resolve_skill("keeppeek-camera-share").unwrap(),
+            BundledSkill::KeeppeekCameraShare
+        );
+        assert_eq!(
+            resolve_skill(" camera-share ").unwrap(),
+            BundledSkill::KeeppeekCameraShare
         );
         assert!(resolve_skill("").is_err());
         assert!(resolve_skill("unknown-skill").is_err());
@@ -209,6 +237,40 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let path = write_named_skill_to_dir(BundledSkill::KeeppeekCameraDebug, &temp_dir).unwrap();
+        assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
+        let canonical_license =
+            std::fs::read_to_string(canonical_path.parent().unwrap().join(LICENSE_FILE_NAME))
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.join(LICENSE_FILE_NAME)).unwrap(),
+            canonical_license
+        );
+        assert!(canonical_license.starts_with("MIT License\n"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resolves_and_writes_camera_share_skill_markdown() {
+        let markdown = render_named_skill_markdown(BundledSkill::KeeppeekCameraShare);
+        assert!(markdown.starts_with("---\nname: keeppeek-camera-share\n"));
+        assert!(markdown.contains("get_configuration"));
+        assert!(markdown.contains("createDiscussion"));
+        assert!(markdown.contains("<camera_ip>"));
+
+        let canonical_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents")
+            .join("skills")
+            .join("keeppeek-camera-share")
+            .join(SKILL_FILE_NAME);
+        let canonical = std::fs::read_to_string(&canonical_path).unwrap();
+        assert_eq!(markdown, canonical);
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "keeppeek-camera-share-skill-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = write_named_skill_to_dir(BundledSkill::KeeppeekCameraShare, &temp_dir).unwrap();
         assert_eq!(path, temp_dir.join(SKILL_FILE_NAME));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), markdown);
         let canonical_license =

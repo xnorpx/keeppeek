@@ -6,7 +6,7 @@
 	"evidence": [
 		{
 			"source": "README.md",
-			"contains": "KeepPeek is a local-first network video recorder (NVR) and Media Gateway for IP cameras."
+			"contains": "Local-first Rust NVR and WebRTC media gateway for IP cameras."
 		},
 		{
 			"source": "README.md",
