@@ -151,6 +151,7 @@ mod retention_bookmarks;
 mod stored_encoding;
 mod stored_playback;
 mod stored_read;
+mod worker_metrics;
 use stored_read::StoredReadRange;
 mod mcp_access;
 mod runtime_configuration;
@@ -559,7 +560,8 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
         ) => AccessRole::User,
         Some(
             control_request::Command::CameraAccessCommand(_)
-            | control_request::Command::MqttIntegrationCommand(_),
+            | control_request::Command::MqttIntegrationCommand(_)
+            | control_request::Command::ReportWorkerMetrics(_),
         ) => AccessRole::Administrator,
         Some(control_request::Command::TalkbackCommand(_)) => AccessRole::Administrator,
         _ => AccessRole::Administrator,
@@ -601,6 +603,7 @@ const fn access_operation(command: Option<&control_request::Command>) -> &'stati
         Some(control_request::Command::CameraAccessCommand(_)) => "camera_access",
         Some(control_request::Command::MqttIntegrationCommand(_)) => "mqtt_integration",
         Some(control_request::Command::RetentionBookmarkCommand(_)) => "retention_bookmarks",
+        Some(control_request::Command::ReportWorkerMetrics(_)) => "report_worker_metrics",
         None => "missing_command",
     }
 }
@@ -1046,6 +1049,14 @@ impl ControlRequestHandler for ServerControlHandler {
                     }
                     Some(control_request::Command::PublishEvent(command)) => {
                         self.handle_publish_event(command).map(|()| None)
+                    }
+                    Some(control_request::Command::ReportWorkerMetrics(command)) => {
+                        session_lifecycle::admit(&self.state, session_id, || {
+                            self.state
+                                .worker_metrics
+                                .record(session_id, command, unix_time_ms())
+                        })
+                        .map(|()| None)
                     }
                     Some(control_request::Command::EventPublicationCommand(command)) => {
                         match event_publication::dispatch(&self.state, session_id, command) {
@@ -10149,6 +10160,7 @@ pub struct ServerState {
     event_search_tasks: EventSearchTasks,
     event_publications: event_publication::Registry,
     event_subscriptions: event_subscription::Registry,
+    worker_metrics: Arc<worker_metrics::Registry>,
     talkback: talkback::Registry,
     event_page_token_key: Arc<[u8; 32]>,
     camera_discovery_tasks: camera_discovery::Registry,
@@ -10416,6 +10428,7 @@ impl ServerState {
             event_search_tasks: Arc::new(Mutex::new(HashMap::new())),
             event_publications: event_publication::Registry::default(),
             event_subscriptions: event_subscription::Registry::default(),
+            worker_metrics: Arc::new(worker_metrics::Registry::default()),
             talkback: talkback::Registry::default(),
             event_page_token_key: Arc::new(rand::random()),
             camera_discovery_tasks: camera_discovery::Registry::default(),
@@ -14294,6 +14307,7 @@ fn render_prometheus_metrics(
             }),
             mqtt: mqtt.as_ref(),
             external_analysis: Some(external_analysis),
+            worker_metrics: Some(state.worker_metrics.snapshot(unix_time_ms())),
             analytics: state.analytics.metric_snapshot(state),
         },
         &event_reports,
@@ -18735,6 +18749,7 @@ mod tests {
             control_request::Command::MqttIntegrationCommand(
                 proto::MqttIntegrationCommand::default(),
             ),
+            control_request::Command::ReportWorkerMetrics(proto::ReportWorkerMetrics::default()),
             control_request::Command::LoggingCommand(proto::LoggingCommand::default()),
             control_request::Command::ServerCommand(proto::ServerCommand::default()),
             control_request::Command::HealthCommand(proto::HealthCommand::default()),
@@ -28226,6 +28241,9 @@ mod tests {
         assert!(body.contains(
             "keeppeek_external_analysis_event_publication_commit_latency_milliseconds{quantile=\"p95\"} 0"
         ));
+        assert!(body.contains("keeppeek_external_analysis_worker_reports_total 0"));
+        assert!(body.contains("keeppeek_external_analysis_worker_keepalives_total 0"));
+        assert!(body.contains("keeppeek_external_analysis_workers_active 0"));
         assert_eq!(router_thread.join().unwrap(), 1);
     }
 

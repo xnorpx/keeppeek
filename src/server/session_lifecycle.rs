@@ -78,6 +78,7 @@ pub(super) fn close(state: &ServerState, id: SessionId) -> Option<ApiSessionReco
     state.state_store_watches.close_session(id);
     state.event_publications.close_session(id);
     state.event_subscriptions.close_session(id);
+    state.worker_metrics.close_session(id);
     state.camera_discovery_tasks.close_session(id);
     state
         .configuration_plans

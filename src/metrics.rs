@@ -134,6 +134,170 @@ pub struct ExternalAnalysisMetricsSnapshot {
     pub(crate) event_publication_commit_latency_ms_p95: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerReportSnapshot {
+    pub(crate) worker_id: String,
+    pub(crate) worker_version: Option<String>,
+    pub(crate) keepalive: bool,
+    pub(crate) last_seen_timestamp_seconds: u64,
+    pub(crate) uptime_seconds: u64,
+    pub(crate) memory_bytes: u64,
+    pub(crate) active_sources: u64,
+    pub(crate) compute_backend: String,
+    pub(crate) frames_decoded_total: u64,
+    pub(crate) frames_inferred_total: u64,
+    pub(crate) frames_dropped_total: u64,
+    pub(crate) decode_time_microseconds_total: u64,
+    pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) gpu_handoff_time_microseconds_total: u64,
+    pub(crate) motion_time_microseconds_total: u64,
+    pub(crate) preprocessing_time_microseconds_total: u64,
+    pub(crate) result_readback_time_microseconds_total: u64,
+    pub(crate) postprocessing_time_microseconds_total: u64,
+    pub(crate) model_request_time_microseconds_total: u64,
+    pub(crate) jpeg_encode_time_microseconds_total: u64,
+    pub(crate) detections_total: u64,
+    pub(crate) events_published_total: u64,
+    pub(crate) events_rejected_total: u64,
+    pub(crate) faces_recognized_total: u64,
+    pub(crate) faces_unknown_total: u64,
+    pub(crate) scene_descriptions_total: u64,
+    pub(crate) scene_descriptions_skipped_known_total: u64,
+    pub(crate) scene_descriptions_failed_total: u64,
+    pub(crate) scene_description_time_microseconds_total: u64,
+    pub(crate) scene_queue_depth: u64,
+    pub(crate) scene_in_flight: bool,
+    pub(crate) last_scene_description_time_microseconds: u64,
+    pub(crate) models: Vec<WorkerModelMetricsSnapshot>,
+    pub(crate) sources: Vec<WorkerSourceMetricsSnapshot>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerModelMetricsSnapshot {
+    pub(crate) model_id: String,
+    pub(crate) runs_total: u64,
+    pub(crate) items_total: u64,
+    pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) last_inference_time_microseconds: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerSourceMetricsSnapshot {
+    pub(crate) source_id: String,
+    pub(crate) state: String,
+    pub(crate) variant_id: Option<String>,
+    pub(crate) active_models: Vec<String>,
+    pub(crate) active_classes: Vec<String>,
+    pub(crate) frames_decoded_total: u64,
+    pub(crate) frames_inferred_total: u64,
+    pub(crate) frames_dropped_total: u64,
+    pub(crate) decode_time_microseconds_total: u64,
+    pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) gpu_handoff_time_microseconds_total: u64,
+    pub(crate) motion_time_microseconds_total: u64,
+    pub(crate) preprocessing_time_microseconds_total: u64,
+    pub(crate) result_readback_time_microseconds_total: u64,
+    pub(crate) postprocessing_time_microseconds_total: u64,
+    pub(crate) model_request_time_microseconds_total: u64,
+    pub(crate) jpeg_encode_time_microseconds_total: u64,
+    pub(crate) last_decode_time_microseconds: u64,
+    pub(crate) last_inference_time_microseconds: u64,
+    pub(crate) last_gpu_handoff_time_microseconds: u64,
+    pub(crate) last_motion_time_microseconds: u64,
+    pub(crate) last_preprocessing_time_microseconds: u64,
+    pub(crate) last_result_readback_time_microseconds: u64,
+    pub(crate) last_postprocessing_time_microseconds: u64,
+    pub(crate) last_model_request_time_microseconds: u64,
+    pub(crate) last_jpeg_encode_time_microseconds: u64,
+    pub(crate) latency_p50_microseconds: u64,
+    pub(crate) latency_p95_microseconds: u64,
+    pub(crate) effective_fps: f64,
+    pub(crate) detections_total: u64,
+    pub(crate) active_tracks: u64,
+    pub(crate) faces_recognized_total: u64,
+    pub(crate) faces_unknown_total: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerMetricsSnapshot {
+    pub(crate) reports_total: u64,
+    pub(crate) keepalives_total: u64,
+    pub(crate) workers: Vec<WorkerReportSnapshot>,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerInfoLabels {
+    worker_id: String,
+    version: String,
+    backend: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerLabels {
+    worker_id: String,
+    backend: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerStageLabels {
+    worker_id: String,
+    stage: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerModelLabels {
+    worker_id: String,
+    model_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceLabels {
+    worker_id: String,
+    source_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceInfoLabels {
+    worker_id: String,
+    source_id: String,
+    variant_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceStateLabels {
+    worker_id: String,
+    source_id: String,
+    state: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceModelLabels {
+    worker_id: String,
+    source_id: String,
+    model_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceClassLabels {
+    worker_id: String,
+    source_id: String,
+    class: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceStageLabels {
+    worker_id: String,
+    source_id: String,
+    stage: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceQuantileLabels {
+    worker_id: String,
+    source_id: String,
+    quantile: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AnalyticsMetricsSnapshot {
     pub(crate) rollup_state: u64,
@@ -204,6 +368,7 @@ pub struct HealthMetricSnapshots<'a> {
     pub cloud_notifications: Option<crate::notifications::cloud::CloudMetricsSnapshot>,
     pub mqtt: Option<&'a MqttStatus>,
     pub external_analysis: Option<ExternalAnalysisMetricsSnapshot>,
+    pub worker_metrics: Option<WorkerMetricsSnapshot>,
     pub analytics: Option<AnalyticsMetricsSnapshot>,
 }
 
@@ -223,9 +388,14 @@ pub fn encode_health_with_events(
         cloud_notifications,
         mqtt,
         external_analysis,
+        worker_metrics,
         analytics,
     } = snapshots;
-    if event_reports.is_empty() && analytics.is_none() && cloud_notifications.is_none() {
+    if event_reports.is_empty()
+        && analytics.is_none()
+        && cloud_notifications.is_none()
+        && worker_metrics.is_none()
+    {
         return encode_health_metrics(
             health,
             access,
@@ -245,6 +415,9 @@ pub fn encode_health_with_events(
         mqtt,
         external_analysis,
     );
+    if let Some(worker_metrics) = worker_metrics {
+        register_external_worker_metrics(&mut registry, &worker_metrics);
+    }
     if let Some(analytics) = analytics {
         register_analytics_metrics(&mut registry, analytics);
     }
@@ -909,6 +1082,591 @@ fn health_registry(
     }
 
     registry
+}
+
+fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMetricsSnapshot) {
+    register_counter(
+        registry,
+        "external_analysis_worker_reports",
+        "Total cumulative metrics reports received from external analysis workers",
+        snapshot.reports_total,
+    );
+    register_counter(
+        registry,
+        "external_analysis_worker_keepalives",
+        "Total idle keepalive metrics reports received from external analysis workers",
+        snapshot.keepalives_total,
+    );
+    register_gauge(
+        registry,
+        "external_analysis_workers_active",
+        "External analysis workers that reported metrics within the freshness window",
+        snapshot.workers.len(),
+    );
+
+    let worker_info = Family::<WorkerInfoLabels, Gauge>::default();
+    let last_seen = Family::<WorkerLabels, Gauge>::default();
+    let keepalive = Family::<WorkerLabels, Gauge>::default();
+    let uptime_seconds = Family::<WorkerLabels, Gauge>::default();
+    let memory_bytes = Family::<WorkerLabels, Gauge>::default();
+    let active_sources = Family::<WorkerLabels, Gauge>::default();
+    let frames_decoded = Family::<WorkerLabels, Counter>::default();
+    let frames_inferred = Family::<WorkerLabels, Counter>::default();
+    let frames_dropped = Family::<WorkerLabels, Counter>::default();
+    let decode_us = Family::<WorkerLabels, Counter>::default();
+    let infer_us = Family::<WorkerLabels, Counter>::default();
+    let detections = Family::<WorkerLabels, Counter>::default();
+    let events_published = Family::<WorkerLabels, Counter>::default();
+    let events_rejected = Family::<WorkerLabels, Counter>::default();
+    let faces_recognized = Family::<WorkerLabels, Counter>::default();
+    let faces_unknown = Family::<WorkerLabels, Counter>::default();
+    let scene_completed = Family::<WorkerLabels, Counter>::default();
+    let scene_skipped_known = Family::<WorkerLabels, Counter>::default();
+    let scene_failed = Family::<WorkerLabels, Counter>::default();
+    let scene_us = Family::<WorkerLabels, Counter>::default();
+    let scene_queue_depth = Family::<WorkerLabels, Gauge>::default();
+    let scene_in_flight = Family::<WorkerLabels, Gauge>::default();
+    let scene_last_us = Family::<WorkerLabels, Gauge>::default();
+    let stage_time_us = Family::<WorkerStageLabels, Counter>::default();
+    let model_runs = Family::<WorkerModelLabels, Counter>::default();
+    let model_items = Family::<WorkerModelLabels, Counter>::default();
+    let model_infer_us = Family::<WorkerModelLabels, Counter>::default();
+    let model_last_infer_us = Family::<WorkerModelLabels, Gauge>::default();
+
+    let src_info = Family::<WorkerSourceInfoLabels, Gauge>::default();
+    let src_state = Family::<WorkerSourceStateLabels, Gauge>::default();
+    let src_active_model = Family::<WorkerSourceModelLabels, Gauge>::default();
+    let src_active_class = Family::<WorkerSourceClassLabels, Gauge>::default();
+    let src_effective_fps = Family::<WorkerSourceLabels, FloatGauge>::default();
+    let src_latency_us = Family::<WorkerSourceQuantileLabels, Gauge>::default();
+    let src_stage_us = Family::<WorkerSourceStageLabels, Counter>::default();
+    let src_last_stage_us = Family::<WorkerSourceStageLabels, Gauge>::default();
+    let src_frames_decoded = Family::<WorkerSourceLabels, Counter>::default();
+    let src_frames_inferred = Family::<WorkerSourceLabels, Counter>::default();
+    let src_frames_dropped = Family::<WorkerSourceLabels, Counter>::default();
+    let src_decode_us = Family::<WorkerSourceLabels, Counter>::default();
+    let src_infer_us = Family::<WorkerSourceLabels, Counter>::default();
+    let src_detections = Family::<WorkerSourceLabels, Counter>::default();
+    let src_active_tracks = Family::<WorkerSourceLabels, Gauge>::default();
+    let src_faces_recognized = Family::<WorkerSourceLabels, Counter>::default();
+    let src_faces_unknown = Family::<WorkerSourceLabels, Counter>::default();
+
+    for worker in &snapshot.workers {
+        worker_info
+            .get_or_create(&WorkerInfoLabels {
+                worker_id: worker.worker_id.clone(),
+                version: worker
+                    .worker_version
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_owned()),
+                backend: worker.compute_backend.clone(),
+            })
+            .set(1);
+        let labels = WorkerLabels {
+            worker_id: worker.worker_id.clone(),
+            backend: worker.compute_backend.clone(),
+        };
+        last_seen
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.last_seen_timestamp_seconds));
+        keepalive
+            .get_or_create(&labels)
+            .set(i64::from(worker.keepalive));
+        uptime_seconds
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.uptime_seconds));
+        memory_bytes
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.memory_bytes));
+        active_sources
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.active_sources));
+        frames_decoded
+            .get_or_create(&labels)
+            .inc_by(worker.frames_decoded_total);
+        frames_inferred
+            .get_or_create(&labels)
+            .inc_by(worker.frames_inferred_total);
+        frames_dropped
+            .get_or_create(&labels)
+            .inc_by(worker.frames_dropped_total);
+        decode_us
+            .get_or_create(&labels)
+            .inc_by(worker.decode_time_microseconds_total);
+        infer_us
+            .get_or_create(&labels)
+            .inc_by(worker.inference_time_microseconds_total);
+        detections
+            .get_or_create(&labels)
+            .inc_by(worker.detections_total);
+        events_published
+            .get_or_create(&labels)
+            .inc_by(worker.events_published_total);
+        events_rejected
+            .get_or_create(&labels)
+            .inc_by(worker.events_rejected_total);
+        faces_recognized
+            .get_or_create(&labels)
+            .inc_by(worker.faces_recognized_total);
+        faces_unknown
+            .get_or_create(&labels)
+            .inc_by(worker.faces_unknown_total);
+        scene_completed
+            .get_or_create(&labels)
+            .inc_by(worker.scene_descriptions_total);
+        scene_skipped_known
+            .get_or_create(&labels)
+            .inc_by(worker.scene_descriptions_skipped_known_total);
+        scene_failed
+            .get_or_create(&labels)
+            .inc_by(worker.scene_descriptions_failed_total);
+        scene_us
+            .get_or_create(&labels)
+            .inc_by(worker.scene_description_time_microseconds_total);
+        scene_queue_depth
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.scene_queue_depth));
+        scene_in_flight
+            .get_or_create(&labels)
+            .set(i64::from(worker.scene_in_flight));
+        scene_last_us.get_or_create(&labels).set(saturating_i64(
+            worker.last_scene_description_time_microseconds,
+        ));
+
+        for (stage, value) in [
+            ("decode", worker.decode_time_microseconds_total),
+            ("gpu_handoff", worker.gpu_handoff_time_microseconds_total),
+            ("motion", worker.motion_time_microseconds_total),
+            (
+                "preprocessing",
+                worker.preprocessing_time_microseconds_total,
+            ),
+            ("inference", worker.inference_time_microseconds_total),
+            (
+                "result_readback",
+                worker.result_readback_time_microseconds_total,
+            ),
+            (
+                "postprocessing",
+                worker.postprocessing_time_microseconds_total,
+            ),
+            (
+                "model_request",
+                worker.model_request_time_microseconds_total,
+            ),
+            ("jpeg_encode", worker.jpeg_encode_time_microseconds_total),
+            (
+                "scene_description",
+                worker.scene_description_time_microseconds_total,
+            ),
+        ] {
+            stage_time_us
+                .get_or_create(&WorkerStageLabels {
+                    worker_id: worker.worker_id.clone(),
+                    stage,
+                })
+                .inc_by(value);
+        }
+
+        for model in &worker.models {
+            let model_labels = WorkerModelLabels {
+                worker_id: worker.worker_id.clone(),
+                model_id: model.model_id.clone(),
+            };
+            model_runs
+                .get_or_create(&model_labels)
+                .inc_by(model.runs_total);
+            model_items
+                .get_or_create(&model_labels)
+                .inc_by(model.items_total);
+            model_infer_us
+                .get_or_create(&model_labels)
+                .inc_by(model.inference_time_microseconds_total);
+            model_last_infer_us
+                .get_or_create(&model_labels)
+                .set(saturating_i64(model.last_inference_time_microseconds));
+        }
+
+        for source in &worker.sources {
+            let source_labels = WorkerSourceLabels {
+                worker_id: worker.worker_id.clone(),
+                source_id: source.source_id.clone(),
+            };
+            if let Some(variant_id) = &source.variant_id {
+                src_info
+                    .get_or_create(&WorkerSourceInfoLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        variant_id: variant_id.clone(),
+                    })
+                    .set(1);
+            }
+            src_state
+                .get_or_create(&WorkerSourceStateLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    state: source.state.clone(),
+                })
+                .set(1);
+            for model_id in &source.active_models {
+                src_active_model
+                    .get_or_create(&WorkerSourceModelLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        model_id: model_id.clone(),
+                    })
+                    .set(1);
+            }
+            for class in &source.active_classes {
+                src_active_class
+                    .get_or_create(&WorkerSourceClassLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        class: class.clone(),
+                    })
+                    .set(1);
+            }
+            src_effective_fps
+                .get_or_create(&source_labels)
+                .set(source.effective_fps);
+            src_latency_us
+                .get_or_create(&WorkerSourceQuantileLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    quantile: "p50",
+                })
+                .set(saturating_i64(source.latency_p50_microseconds));
+            src_latency_us
+                .get_or_create(&WorkerSourceQuantileLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    quantile: "p95",
+                })
+                .set(saturating_i64(source.latency_p95_microseconds));
+            for (stage, total_us, last_us) in [
+                (
+                    "decode",
+                    source.decode_time_microseconds_total,
+                    source.last_decode_time_microseconds,
+                ),
+                (
+                    "gpu_handoff",
+                    source.gpu_handoff_time_microseconds_total,
+                    source.last_gpu_handoff_time_microseconds,
+                ),
+                (
+                    "motion",
+                    source.motion_time_microseconds_total,
+                    source.last_motion_time_microseconds,
+                ),
+                (
+                    "preprocessing",
+                    source.preprocessing_time_microseconds_total,
+                    source.last_preprocessing_time_microseconds,
+                ),
+                (
+                    "inference",
+                    source.inference_time_microseconds_total,
+                    source.last_inference_time_microseconds,
+                ),
+                (
+                    "result_readback",
+                    source.result_readback_time_microseconds_total,
+                    source.last_result_readback_time_microseconds,
+                ),
+                (
+                    "postprocessing",
+                    source.postprocessing_time_microseconds_total,
+                    source.last_postprocessing_time_microseconds,
+                ),
+                (
+                    "model_request",
+                    source.model_request_time_microseconds_total,
+                    source.last_model_request_time_microseconds,
+                ),
+                (
+                    "jpeg_encode",
+                    source.jpeg_encode_time_microseconds_total,
+                    source.last_jpeg_encode_time_microseconds,
+                ),
+            ] {
+                let stage_labels = WorkerSourceStageLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    stage,
+                };
+                src_stage_us.get_or_create(&stage_labels).inc_by(total_us);
+                src_last_stage_us
+                    .get_or_create(&stage_labels)
+                    .set(saturating_i64(last_us));
+            }
+            src_frames_decoded
+                .get_or_create(&source_labels)
+                .inc_by(source.frames_decoded_total);
+            src_frames_inferred
+                .get_or_create(&source_labels)
+                .inc_by(source.frames_inferred_total);
+            src_frames_dropped
+                .get_or_create(&source_labels)
+                .inc_by(source.frames_dropped_total);
+            src_decode_us
+                .get_or_create(&source_labels)
+                .inc_by(source.decode_time_microseconds_total);
+            src_infer_us
+                .get_or_create(&source_labels)
+                .inc_by(source.inference_time_microseconds_total);
+            src_detections
+                .get_or_create(&source_labels)
+                .inc_by(source.detections_total);
+            src_active_tracks
+                .get_or_create(&source_labels)
+                .set(saturating_i64(source.active_tracks));
+            src_faces_recognized
+                .get_or_create(&source_labels)
+                .inc_by(source.faces_recognized_total);
+            src_faces_unknown
+                .get_or_create(&source_labels)
+                .inc_by(source.faces_unknown_total);
+        }
+    }
+
+    registry.register(
+        "external_analysis_worker_info",
+        "Static identity and compute backend metadata for active external analysis workers",
+        worker_info,
+    );
+    for (name, help, family) in [
+        (
+            "external_analysis_worker_last_seen_timestamp_seconds",
+            "Unix timestamp when the external analysis worker last reported metrics",
+            last_seen,
+        ),
+        (
+            "external_analysis_worker_keepalive",
+            "Whether the worker's latest metrics report was an idle keepalive (1=yes, 0=no)",
+            keepalive,
+        ),
+        (
+            "external_analysis_worker_uptime_seconds",
+            "Reported uptime of the external analysis worker in seconds",
+            uptime_seconds,
+        ),
+        (
+            "external_analysis_worker_memory_bytes",
+            "Reported resident memory usage of the external analysis worker in bytes",
+            memory_bytes,
+        ),
+        (
+            "external_analysis_worker_active_sources",
+            "Reported active video sources assigned to the external analysis worker",
+            active_sources,
+        ),
+    ] {
+        registry.register(name, help, family);
+    }
+    for (name, help, family) in [
+        (
+            "external_analysis_worker_frames_decoded",
+            "Cumulative frames decoded by the external analysis worker",
+            frames_decoded,
+        ),
+        (
+            "external_analysis_worker_frames_inferred",
+            "Cumulative frames inferred by the external analysis worker",
+            frames_inferred,
+        ),
+        (
+            "external_analysis_worker_frames_dropped",
+            "Cumulative frames dropped by the external analysis worker",
+            frames_dropped,
+        ),
+        (
+            "external_analysis_worker_decode_time_microseconds",
+            "Cumulative decode time reported by the external analysis worker",
+            decode_us,
+        ),
+        (
+            "external_analysis_worker_inference_time_microseconds",
+            "Cumulative inference time reported by the external analysis worker",
+            infer_us,
+        ),
+        (
+            "external_analysis_worker_detections",
+            "Cumulative object detections reported by the external analysis worker",
+            detections,
+        ),
+        (
+            "external_analysis_worker_events_published",
+            "Cumulative events published by the external analysis worker",
+            events_published,
+        ),
+        (
+            "external_analysis_worker_events_rejected",
+            "Cumulative events rejected while publishing from the external analysis worker",
+            events_rejected,
+        ),
+        (
+            "external_analysis_worker_faces_recognized",
+            "Cumulative known-face recognitions reported by the external analysis worker",
+            faces_recognized,
+        ),
+        (
+            "external_analysis_worker_faces_unknown",
+            "Cumulative unknown-face detections reported by the external analysis worker",
+            faces_unknown,
+        ),
+        (
+            "external_analysis_worker_scene_descriptions",
+            "Cumulative scene descriptions completed by the external analysis worker",
+            scene_completed,
+        ),
+        (
+            "external_analysis_worker_scene_descriptions_skipped_known",
+            "Cumulative scene descriptions skipped for recognized faces",
+            scene_skipped_known,
+        ),
+        (
+            "external_analysis_worker_scene_descriptions_failed",
+            "Cumulative scene description failures reported by the external analysis worker",
+            scene_failed,
+        ),
+        (
+            "external_analysis_worker_scene_description_time_microseconds",
+            "Cumulative scene description execution time in microseconds",
+            scene_us,
+        ),
+    ] {
+        registry.register(name, help, family);
+    }
+    for (name, help, family) in [
+        (
+            "external_analysis_worker_source_frames_decoded",
+            "Cumulative frames decoded per worker and source",
+            src_frames_decoded,
+        ),
+        (
+            "external_analysis_worker_source_frames_inferred",
+            "Cumulative frames inferred per worker and source",
+            src_frames_inferred,
+        ),
+        (
+            "external_analysis_worker_source_frames_dropped",
+            "Cumulative frames dropped per worker and source",
+            src_frames_dropped,
+        ),
+        (
+            "external_analysis_worker_source_decode_time_microseconds",
+            "Cumulative decode time in microseconds per worker and source",
+            src_decode_us,
+        ),
+        (
+            "external_analysis_worker_source_inference_time_microseconds",
+            "Cumulative inference time in microseconds per worker and source",
+            src_infer_us,
+        ),
+        (
+            "external_analysis_worker_source_detections",
+            "Cumulative detections per worker and source",
+            src_detections,
+        ),
+        (
+            "external_analysis_worker_source_faces_recognized",
+            "Cumulative known-face recognitions per worker and source",
+            src_faces_recognized,
+        ),
+        (
+            "external_analysis_worker_source_faces_unknown",
+            "Cumulative unknown-face detections per worker and source",
+            src_faces_unknown,
+        ),
+    ] {
+        registry.register(name, help, family);
+    }
+    registry.register(
+        "external_analysis_worker_source_active_tracks",
+        "Current active tracks per worker and source",
+        src_active_tracks,
+    );
+    registry.register(
+        "external_analysis_worker_scene_queue_depth",
+        "Current pending scene description jobs on the external analysis worker",
+        scene_queue_depth,
+    );
+    registry.register(
+        "external_analysis_worker_scene_in_flight",
+        "Whether the external analysis worker is currently executing a scene description (1=yes, 0=no)",
+        scene_in_flight,
+    );
+    registry.register(
+        "external_analysis_worker_last_scene_description_time_microseconds",
+        "Duration of the most recent scene description in microseconds",
+        scene_last_us,
+    );
+    registry.register(
+        "external_analysis_worker_stage_time_microseconds",
+        "Cumulative pipeline stage time reported by the external analysis worker",
+        stage_time_us,
+    );
+    registry.register(
+        "external_analysis_worker_model_runs",
+        "Cumulative invocations per worker and model",
+        model_runs,
+    );
+    registry.register(
+        "external_analysis_worker_model_items",
+        "Cumulative items processed per worker and model",
+        model_items,
+    );
+    registry.register(
+        "external_analysis_worker_model_inference_time_microseconds",
+        "Cumulative inference time in microseconds per worker and model",
+        model_infer_us,
+    );
+    registry.register(
+        "external_analysis_worker_model_last_inference_time_microseconds",
+        "Most recent inference duration in microseconds per worker and model",
+        model_last_infer_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_info",
+        "Active stream variant metadata for each worker source",
+        src_info,
+    );
+    registry.register(
+        "external_analysis_worker_source_state",
+        "Current runtime state of each source assigned to an external analysis worker",
+        src_state,
+    );
+    registry.register(
+        "external_analysis_worker_source_active_model",
+        "Models currently active on each worker source",
+        src_active_model,
+    );
+    registry.register(
+        "external_analysis_worker_source_active_class",
+        "Object classes with active tracks on each worker source",
+        src_active_class,
+    );
+    registry.register(
+        "external_analysis_worker_source_effective_fps",
+        "Recent effective detection frame rate per worker and source",
+        src_effective_fps,
+    );
+    registry.register(
+        "external_analysis_worker_source_latency_microseconds",
+        "Recent fresh detection latency quantiles in microseconds per worker and source",
+        src_latency_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_stage_time_microseconds",
+        "Cumulative pipeline stage time in microseconds per worker and source",
+        src_stage_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_last_stage_time_microseconds",
+        "Most recent pipeline stage duration in microseconds per worker and source",
+        src_last_stage_us,
+    );
 }
 
 fn register_analytics_metrics(registry: &mut Registry, snapshot: AnalyticsMetricsSnapshot) {
