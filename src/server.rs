@@ -2576,6 +2576,12 @@ impl ServerControlHandler {
                 "event storage is unavailable",
             )
         })?;
+        let has_attachments = |event: &TimelineEvent| {
+            event.thumbnail_filename.is_some()
+                || !event.attachments.is_empty()
+                || event.canonical_attachment_id.is_some()
+                || event.bbox_attachment_id.is_some()
+        };
         if let Some(existing) = events.event_by_id(&stored_event.id).map_err(|error| {
             ControlCommandError::new(
                 proto::ErrorCode::Unavailable,
@@ -2592,6 +2598,13 @@ impl ServerControlHandler {
                 }
                 return Ok(());
             }
+            if has_attachments(&existing) {
+                return Err(ControlCommandError::new(
+                    proto::ErrorCode::Rejected,
+                    409,
+                    "event ID already exists with attachments",
+                ));
+            }
             if stored_event.revision <= existing.revision
                 || stored_event.camera_id != existing.camera_id
                 || stored_event.source != existing.source
@@ -2602,15 +2615,14 @@ impl ServerControlHandler {
                     "event ID already exists with different content",
                 ));
             }
-            events.insert(stored_event.clone()).map_err(|error| {
-                ControlCommandError::new(
-                    proto::ErrorCode::Unavailable,
-                    503,
-                    format!("unable to update published event: {error}"),
-                )
-            })?;
-            self.route_committed_event(published_event, stored_event, None);
-            return Ok(());
+            return self.commit_publish_event(
+                events,
+                published_event,
+                stored_event,
+                start_time_ms,
+                has_attachments,
+                "unable to update published event",
+            );
         }
         if stored_event.revision != 1 {
             return Err(ControlCommandError::new(
@@ -2619,15 +2631,69 @@ impl ServerControlHandler {
                 "new published event revision must be one",
             ));
         }
-        events.insert(stored_event.clone()).map_err(|error| {
-            ControlCommandError::new(
-                proto::ErrorCode::Unavailable,
-                503,
-                format!("unable to store published event: {error}"),
-            )
-        })?;
-        self.route_committed_event(published_event, stored_event, None);
-        Ok(())
+        self.commit_publish_event(
+            events,
+            published_event,
+            stored_event,
+            start_time_ms,
+            has_attachments,
+            "unable to store published event",
+        )
+    }
+
+    fn commit_publish_event(
+        &self,
+        events: &EventStore,
+        published_event: proto::Event,
+        stored_event: TimelineEvent,
+        start_time_ms: i64,
+        has_attachments: fn(&TimelineEvent) -> bool,
+        context: &'static str,
+    ) -> Result<(), ControlCommandError> {
+        match events.insert(stored_event.clone()) {
+            Ok(()) => {
+                self.route_committed_event(published_event, stored_event, None);
+                Ok(())
+            }
+            Err(error) => {
+                // Classify concurrent publish races instead of returning 503.
+                if let Ok(Some(current)) = events.event_by_id(&stored_event.id) {
+                    if current == stored_event {
+                        if let Err(fwd_error) =
+                            self.forward_published_event(&current, start_time_ms)
+                        {
+                            tracing::warn!(
+                                message = %fwd_error.message,
+                                "committed event MQTT retry failed"
+                            );
+                        }
+                        return Ok(());
+                    }
+                    if has_attachments(&current) {
+                        return Err(ControlCommandError::new(
+                            proto::ErrorCode::Rejected,
+                            409,
+                            "event ID already exists with attachments",
+                        ));
+                    }
+                    if stored_event.revision <= current.revision
+                        || stored_event.camera_id != current.camera_id
+                        || stored_event.source != current.source
+                    {
+                        return Err(ControlCommandError::new(
+                            proto::ErrorCode::Rejected,
+                            409,
+                            "event ID already exists with different content",
+                        ));
+                    }
+                }
+                Err(ControlCommandError::new(
+                    proto::ErrorCode::Unavailable,
+                    503,
+                    format!("{context}: {error}"),
+                ))
+            }
+        }
     }
 
     fn forward_published_event(
@@ -2638,12 +2704,13 @@ impl ServerControlHandler {
         let Some(forwarder) = &self.state.event_forwarder else {
             return Ok(());
         };
+        let transition = if event.revision > 1 {
+            crate::event_forwarder::model::EventTransition::Updated
+        } else {
+            crate::event_forwarder::model::EventTransition::Created
+        };
         forwarder
-            .publish_timeline(
-                event,
-                crate::event_forwarder::model::EventTransition::Created,
-                occurred_at_ms,
-            )
+            .publish_timeline(event, transition, occurred_at_ms)
             .map_err(|error| {
                 ControlCommandError::new(
                     proto::ErrorCode::Unavailable,
@@ -22149,7 +22216,7 @@ mod tests {
         // Stale revision with different content must be rejected.
         let stale_obj = proto::EventObject {
             class_name: "person".to_owned(),
-            label: Some("unknown".to_owned()),
+            label: None,
             confidence: Some(0.9),
             bounding_box: None,
             details: Some(proto::event_object::Details::Person(proto::PersonDetails {
@@ -22164,6 +22231,128 @@ mod tests {
             send(4, base_event(2, stale_obj, None)).response.result,
             Some(control_response::Result::Error(_))
         ));
+
+        // Clearing object on rev 4 removes intrinsic object_class / face_name ghost terms.
+        let mut cleared = base_event(4, rev1_obj_for_clear(), None);
+        cleared.object = None;
+        assert!(matches!(
+            send(5, cleared).response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let mut cleared_face_query =
+            crate::storage::EventTextSearchQuery::new("alice", "sub", 0, 60_000);
+        cleared_face_query.field = Some(crate::storage::EventSearchField::FaceName);
+        assert!(
+            handle
+                .search_event_text(cleared_face_query)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+
+        // External search terms and intrinsic object terms coexist cleanly.
+        handle
+            .replace_event_search_terms(
+                "detector-event-rev-1",
+                vec![crate::storage::EventSearchTerm {
+                    field: crate::storage::EventSearchField::FaceName,
+                    value: "Bob".to_owned(),
+                }],
+            )
+            .unwrap();
+        let rev5_obj = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: Some("Alice".to_owned()),
+            confidence: Some(0.95),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::Known as i32,
+                person_id: Some("p-alice".to_owned()),
+                name: Some("Alice".to_owned()),
+                match_confidence: Some(0.91),
+                face_box: None,
+            })),
+        };
+        assert!(matches!(
+            send(6, base_event(5, rev5_obj, None)).response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        for expected in ["alice", "bob"] {
+            let mut query = crate::storage::EventTextSearchQuery::new(expected, "sub", 0, 60_000);
+            query.field = Some(crate::storage::EventSearchField::FaceName);
+            assert_eq!(handle.search_event_text(query).unwrap().hits.len(), 1);
+        }
+
+        // Envelope-only PublishEvent rev > 1 must reject overwriting an event with attachments.
+        let mut with_attachment = handle.event_by_id("detector-event-rev-1").unwrap().unwrap();
+        with_attachment.id = "attached-event-1".to_owned();
+        with_attachment.revision = 1;
+        with_attachment.thumbnail_filename = Some("attached-event-1.jpg".to_owned());
+        handle.insert_event(with_attachment).unwrap();
+        let mut overwrite = base_event(2, rev1_obj_for_clear(), None);
+        overwrite.event_id = "attached-event-1".to_owned();
+        let err = send(7, overwrite).response.result;
+        assert!(matches!(err, Some(control_response::Result::Error(_))));
+        assert_eq!(
+            handle
+                .event_by_id("attached-event-1")
+                .unwrap()
+                .unwrap()
+                .thumbnail_filename
+                .as_deref(),
+            Some("attached-event-1.jpg")
+        );
+
+        // Contradictory PersonDetails and invalid text/tags must be rejected.
+        let bad_person = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: None,
+            confidence: Some(0.9),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::Unknown as i32,
+                person_id: Some("unexpected".to_owned()),
+                name: None,
+                match_confidence: None,
+                face_box: None,
+            })),
+        };
+        let mut bad_event = base_event(1, bad_person, None);
+        bad_event.event_id = "bad-person-event".to_owned();
+        assert!(matches!(
+            send(8, bad_event).response.result,
+            Some(control_response::Result::Error(_))
+        ));
+
+        let bad_known = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: None,
+            confidence: Some(0.9),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::Known as i32,
+                person_id: None,
+                name: None,
+                match_confidence: None,
+                face_box: None,
+            })),
+        };
+        let mut bad_known_event = base_event(1, bad_known, None);
+        bad_known_event.event_id = "bad-known-event".to_owned();
+        assert!(matches!(
+            send(9, bad_known_event).response.result,
+            Some(control_response::Result::Error(_))
+        ));
+
+        fn rev1_obj_for_clear() -> proto::EventObject {
+            proto::EventObject {
+                class_name: "person".to_owned(),
+                label: None,
+                confidence: Some(0.9),
+                bounding_box: None,
+                details: None,
+            }
+        }
 
         drop(handler);
         drop(handle);

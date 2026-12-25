@@ -8104,26 +8104,35 @@ async fn insert_event_text_terms(
     text: &str,
 ) -> anyhow::Result<()> {
     const MAX_EVENT_TEXT_TOKENS: usize = 32;
-    if text.trim().is_empty() {
+    const MAX_SEARCH_DISPLAY_CHARS: usize = 256;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
         return Ok(());
     }
-    let normalized = text
+    let normalized = trimmed
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    execute_cached(
-        connection,
-        "INSERT OR IGNORE INTO recording_event_search_terms (
-             event_id, field, normalized_value, display_value
-         ) VALUES (?1, 'event_text', ?2, ?3)",
-        turso::params![event_id, normalized.clone(), text],
-    )
-    .await?;
+    let display: String = trimmed.chars().take(MAX_SEARCH_DISPLAY_CHARS).collect();
+    if normalized.len() <= crate::storage::search::MAX_TERM_BYTES {
+        execute_cached(
+            connection,
+            "INSERT OR IGNORE INTO recording_event_search_terms (
+                 event_id, field, normalized_value, display_value
+             ) VALUES (?1, 'event_text', ?2, ?3)",
+            turso::params![event_id, normalized.clone(), display.as_str()],
+        )
+        .await?;
+    }
     let mut seen_tokens = std::collections::HashSet::new();
     for token in normalized
         .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| token.len() >= 2 && *token != normalized)
+        .filter(|token| {
+            token.len() >= 2
+                && token.len() <= crate::storage::search::MAX_TERM_BYTES
+                && *token != normalized
+        })
     {
         if seen_tokens.len() >= MAX_EVENT_TEXT_TOKENS {
             break;
@@ -8136,7 +8145,7 @@ async fn insert_event_text_terms(
             "INSERT OR IGNORE INTO recording_event_search_terms (
                  event_id, field, normalized_value, display_value
              ) VALUES (?1, 'event_text', ?2, ?3)",
-            turso::params![event_id, token, text],
+            turso::params![event_id, token, display.as_str()],
         )
         .await?;
     }
@@ -8151,7 +8160,8 @@ async fn replace_intrinsic_event_terms(
     connection
         .execute(
             "DELETE FROM recording_event_search_terms
-             WHERE event_id = ?1 AND field IN ('event_type', 'event_text')",
+             WHERE event_id = ?1
+               AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
             turso::params![event_id],
         )
         .await?;
@@ -8175,44 +8185,34 @@ async fn replace_intrinsic_event_terms(
             insert_event_text_terms(connection, event_id, tag).await?;
         }
     }
-    if event.object.is_some() || !event.related_objects.is_empty() {
-        connection
-            .execute(
-                "DELETE FROM recording_event_search_terms
-                 WHERE event_id = ?1 AND field IN ('object_class', 'face_name')",
-                turso::params![event_id],
+    for obj in event.object.iter().chain(&event.related_objects) {
+        if let Ok(normalized) = normalize_search_text(&obj.class_name) {
+            execute_cached(
+                connection,
+                "INSERT OR IGNORE INTO recording_event_search_terms (
+                     event_id, field, normalized_value, display_value
+                 ) VALUES (?1, 'event_object_class', ?2, ?3)",
+                turso::params![event_id, normalized, obj.class_name.as_str()],
             )
             .await?;
-        for obj in event.object.iter().chain(&event.related_objects) {
-            if let Ok(normalized) = normalize_search_text(&obj.class_name) {
+        }
+        if let Some(crate::storage::metadata::EventObjectDetails::Person(person)) = &obj.details {
+            let face_label = match person.identity_status {
+                crate::storage::metadata::PersonIdentityStatus::Known => person.name.as_deref(),
+                crate::storage::metadata::PersonIdentityStatus::Unknown => Some("unknown"),
+                crate::storage::metadata::PersonIdentityStatus::NotEvaluated => None,
+            };
+            if let Some(label) = face_label
+                && let Ok(normalized) = normalize_search_text(label)
+            {
                 execute_cached(
                     connection,
                     "INSERT OR IGNORE INTO recording_event_search_terms (
                          event_id, field, normalized_value, display_value
-                     ) VALUES (?1, 'object_class', ?2, ?3)",
-                    turso::params![event_id, normalized, obj.class_name.as_str()],
+                     ) VALUES (?1, 'event_face_name', ?2, ?3)",
+                    turso::params![event_id, normalized, label],
                 )
                 .await?;
-            }
-            if let Some(crate::storage::metadata::EventObjectDetails::Person(person)) = &obj.details
-            {
-                let face_label = match person.identity_status {
-                    crate::storage::metadata::PersonIdentityStatus::Known => person.name.as_deref(),
-                    crate::storage::metadata::PersonIdentityStatus::Unknown => Some("unknown"),
-                    crate::storage::metadata::PersonIdentityStatus::NotEvaluated => None,
-                };
-                if let Some(label) = face_label
-                    && let Ok(normalized) = normalize_search_text(label)
-                {
-                    execute_cached(
-                        connection,
-                        "INSERT OR IGNORE INTO recording_event_search_terms (
-                             event_id, field, normalized_value, display_value
-                         ) VALUES (?1, 'face_name', ?2, ?3)",
-                        turso::params![event_id, normalized, label],
-                    )
-                    .await?;
-                }
             }
         }
     }
@@ -9115,7 +9115,8 @@ async fn replace_event_search_terms(
         connection
             .execute(
                 "DELETE FROM recording_event_search_terms
-                 WHERE event_id = ?1 AND field NOT IN ('event_type', 'event_text')",
+                 WHERE event_id = ?1
+                   AND field NOT IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
                 turso::params![event_id],
             )
             .await?;
@@ -9678,7 +9679,10 @@ async fn search_event_text_snapshot(
         "FROM recording_events AS e
              WHERE EXISTS (SELECT 1 FROM recording_event_search_terms AS t
                WHERE t.event_id = e.id AND t.normalized_value >= ?1 AND t.normalized_value < ?2
-               AND (?3 IS NULL OR t.field = ?4 OR (?5 = 1 AND t.field = 'event_text'))
+               AND (?3 IS NULL OR t.field = ?4
+                    OR (?5 = 1 AND t.field = 'event_text')
+                    OR (?4 = 'object_class' AND t.field = 'event_object_class')
+                    OR (?4 = 'face_name' AND t.field = 'event_face_name'))
              )
                AND (?6 IS NULL OR e.camera_id = ?7)
                    AND (e.stream IS NULL OR e.stream = ?8)

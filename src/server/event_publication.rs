@@ -1362,14 +1362,11 @@ fn validate_event_values(
         .map_err(|_| invalid_event())?;
     let invalid_confidence = event
         .confidence
-        .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value));
-    let invalid_box = event.bounding_box.as_ref().is_some_and(|bbox| {
-        [bbox.x, bbox.y, bbox.width, bbox.height]
-            .into_iter()
-            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
-            || bbox.x + bbox.width > 1.0
-            || bbox.y + bbox.height > 1.0
-    });
+        .is_some_and(|value| !valid_unit_score(value));
+    let invalid_box = event
+        .bounding_box
+        .as_ref()
+        .is_some_and(|bbox| convert_bbox(bbox).is_err());
     if end_time_ms.is_some_and(|end| end < start_time_ms)
         || invalid_confidence
         || invalid_box
@@ -1397,6 +1394,7 @@ const MAX_SCENE_DETAIL_CHARS: usize = 2048;
 const MAX_SCENE_TAGS: usize = 16;
 const MAX_SCENE_TAG_CHARS: usize = 64;
 const MAX_SCENE_MODEL_ID_CHARS: usize = 128;
+const MAX_SEARCHABLE_TERM_BYTES: usize = 256;
 
 fn valid_unit_score(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
@@ -1415,16 +1413,32 @@ fn convert_bbox(bbox: &proto::EventBoundingBox) -> Result<[f32; 4], &'static str
     Ok(values)
 }
 
+fn bounded_required_text(
+    text: &str,
+    max_chars: usize,
+    max_bytes: Option<usize>,
+    error: &'static str,
+) -> Result<String, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > max_chars
+        || trimmed.chars().any(char::is_control)
+        || max_bytes.is_some_and(|limit| trimmed.len() > limit)
+    {
+        return Err(error);
+    }
+    Ok(trimmed.to_owned())
+}
+
 fn bounded_optional_text(
     value: &Option<String>,
     max_chars: usize,
+    max_bytes: Option<usize>,
     error: &'static str,
 ) -> Result<Option<String>, &'static str> {
-    match value.as_deref() {
-        Some(text) if text.chars().count() > max_chars => Err(error),
-        Some(text) => Ok(Some(text.to_owned())),
-        None => Ok(None),
-    }
+    value.as_deref().map_or(Ok(None), |text| {
+        bounded_required_text(text, max_chars, max_bytes, error).map(Some)
+    })
 }
 
 pub(super) fn proto_related_objects_to_metadata(
@@ -1439,15 +1453,17 @@ pub(super) fn proto_related_objects_to_metadata(
 pub(super) fn proto_event_object_to_metadata(
     object: &proto::EventObject,
 ) -> Result<EventObject, &'static str> {
-    if object.class_name.trim().is_empty()
-        || object.class_name.chars().count() > MAX_OBJECT_CLASS_CHARS
-    {
-        return Err("event object class_name must be 1 to 64 characters");
-    }
+    let class_name = bounded_required_text(
+        &object.class_name,
+        MAX_OBJECT_CLASS_CHARS,
+        Some(MAX_SEARCHABLE_TERM_BYTES),
+        "event object class_name must be 1 to 64 characters",
+    )?;
     let label = bounded_optional_text(
         &object.label,
         MAX_OBJECT_LABEL_CHARS,
-        "event object label is too long",
+        Some(MAX_SEARCHABLE_TERM_BYTES),
+        "event object label is invalid or too long",
     )?;
     if object
         .confidence
@@ -1470,18 +1486,34 @@ pub(super) fn proto_event_object_to_metadata(
             let person_id = bounded_optional_text(
                 &person.person_id,
                 MAX_OBJECT_LABEL_CHARS,
-                "person_id is too long",
+                None,
+                "person_id is invalid or too long",
             )?;
             let name = bounded_optional_text(
                 &person.name,
                 MAX_OBJECT_LABEL_CHARS,
-                "person name is too long",
+                Some(MAX_SEARCHABLE_TERM_BYTES),
+                "person name is invalid or too long",
             )?;
             if person
                 .match_confidence
                 .is_some_and(|score| !valid_unit_score(score))
             {
                 return Err("person match_confidence must be between zero and one");
+            }
+            match identity_status {
+                PersonIdentityStatus::Known => {
+                    if person_id.is_none() && name.is_none() {
+                        return Err("known person requires person_id or name");
+                    }
+                }
+                PersonIdentityStatus::Unknown | PersonIdentityStatus::NotEvaluated => {
+                    if person_id.is_some() || name.is_some() || person.match_confidence.is_some() {
+                        return Err(
+                            "unknown or unevaluated person must not include identity fields",
+                        );
+                    }
+                }
             }
             let face_box = person.face_box.as_ref().map(convert_bbox).transpose()?;
             Some(EventObjectDetails::Person(PersonDetails {
@@ -1497,22 +1529,26 @@ pub(super) fn proto_event_object_to_metadata(
                 license_plate: bounded_optional_text(
                     &vehicle.license_plate,
                     MAX_OBJECT_CLASS_CHARS,
-                    "vehicle license_plate is too long",
+                    None,
+                    "vehicle license_plate is invalid or too long",
                 )?,
                 color: bounded_optional_text(
                     &vehicle.color,
                     MAX_OBJECT_CLASS_CHARS,
-                    "vehicle color is too long",
+                    None,
+                    "vehicle color is invalid or too long",
                 )?,
                 make: bounded_optional_text(
                     &vehicle.make,
                     MAX_OBJECT_CLASS_CHARS,
-                    "vehicle make is too long",
+                    None,
+                    "vehicle make is invalid or too long",
                 )?,
                 model: bounded_optional_text(
                     &vehicle.model,
                     MAX_OBJECT_CLASS_CHARS,
-                    "vehicle model is too long",
+                    None,
+                    "vehicle model is invalid or too long",
                 )?,
             }))
         }
@@ -1521,12 +1557,14 @@ pub(super) fn proto_event_object_to_metadata(
                 species: bounded_optional_text(
                     &animal.species,
                     MAX_OBJECT_CLASS_CHARS,
-                    "animal species is too long",
+                    None,
+                    "animal species is invalid or too long",
                 )?,
                 name: bounded_optional_text(
                     &animal.name,
                     MAX_OBJECT_LABEL_CHARS,
-                    "animal name is too long",
+                    None,
+                    "animal name is invalid or too long",
                 )?,
             }))
         }
@@ -1535,19 +1573,21 @@ pub(super) fn proto_event_object_to_metadata(
                 carrier: bounded_optional_text(
                     &package.carrier,
                     MAX_OBJECT_CLASS_CHARS,
-                    "package carrier is too long",
+                    None,
+                    "package carrier is invalid or too long",
                 )?,
                 state: bounded_optional_text(
                     &package.state,
                     MAX_OBJECT_CLASS_CHARS,
-                    "package state is too long",
+                    None,
+                    "package state is invalid or too long",
                 )?,
             }))
         }
         None => None,
     };
     Ok(EventObject {
-        class_name: object.class_name.clone(),
+        class_name,
         label,
         confidence: object.confidence,
         bounding_box,
@@ -1558,28 +1598,39 @@ pub(super) fn proto_event_object_to_metadata(
 pub(super) fn proto_scene_to_metadata(
     scene: &proto::SceneDescription,
 ) -> Result<SceneDescription, &'static str> {
-    if scene.summary.trim().is_empty() || scene.summary.chars().count() > MAX_SCENE_SUMMARY_CHARS {
-        return Err("scene summary must be 1 to 256 characters");
-    }
+    let summary = bounded_required_text(
+        &scene.summary,
+        MAX_SCENE_SUMMARY_CHARS,
+        None,
+        "scene summary must be 1 to 256 characters",
+    )?;
     let detail = bounded_optional_text(
         &scene.detail,
         MAX_SCENE_DETAIL_CHARS,
-        "scene detail is too long",
+        None,
+        "scene detail is invalid or too long",
     )?;
     if scene.tags.len() > MAX_SCENE_TAGS {
         return Err("scene has too many tags");
     }
-    if scene
-        .tags
-        .iter()
-        .any(|tag| tag.trim().is_empty() || tag.chars().count() > MAX_SCENE_TAG_CHARS)
-    {
-        return Err("scene tags must be 1 to 64 characters");
+    let mut seen_tags = std::collections::HashSet::with_capacity(scene.tags.len());
+    let mut tags = Vec::with_capacity(scene.tags.len());
+    for raw_tag in &scene.tags {
+        let tag = bounded_required_text(
+            raw_tag,
+            MAX_SCENE_TAG_CHARS,
+            Some(MAX_SEARCHABLE_TERM_BYTES),
+            "scene tags must be 1 to 64 characters",
+        )?;
+        if seen_tags.insert(tag.to_lowercase()) {
+            tags.push(tag);
+        }
     }
     let model_id = bounded_optional_text(
         &scene.model_id,
         MAX_SCENE_MODEL_ID_CHARS,
-        "scene model_id is too long",
+        None,
+        "scene model_id is invalid or too long",
     )?;
     let generated_at_ms = scene
         .generated_at
@@ -1588,9 +1639,9 @@ pub(super) fn proto_scene_to_metadata(
         .transpose()
         .map_err(|_| "scene generated_at timestamp is invalid")?;
     Ok(SceneDescription {
-        summary: scene.summary.clone(),
+        summary,
         detail,
-        tags: scene.tags.clone(),
+        tags,
         model_id,
         generated_at_ms,
     })
