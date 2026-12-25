@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+	directCardConfigToml,
 	homeAssistantCardYaml,
+	homeAssistantHacsUrl,
 	integrationsEvidence,
 	prometheusScrapeConfigYaml
 } from '$lib/integrations';
@@ -56,11 +58,24 @@ describe('integration evidence', () => {
 		expect(integrationsEvidence().thirdPartyMediaRelay).toBe(false);
 	});
 
-	it('formats Home Assistant Lovelace YAML and Prometheus scrape configuration', () => {
+	it('formats Home Assistant Lovelace YAML presets, direct_card TOML, and Prometheus scrape config', () => {
 		expect(homeAssistantCardYaml('https://nvr.example.com')).toContain(
 			'type: custom:keeppeek-card\nendpoint: https://nvr.example.com'
 		);
 		expect(homeAssistantCardYaml('   ')).toContain('endpoint: https://keeppeek.example.net');
+		expect(
+			homeAssistantCardYaml('https://nvr.example.com', {
+				preset: 'hero',
+				sources: [{ source_id: 'cam-1', title: 'Front Door' }]
+			})
+		).toContain('layout: hero\nfocus_quality: high');
+		expect(homeAssistantCardYaml('https://nvr.example.com', { preset: 'kiosk' })).toContain(
+			'hide_header: true'
+		);
+		expect(directCardConfigToml('https://ha.example.net:8123/lovelace/0')).toBe(
+			'[direct_card]\nallowed_origins = [\n  "https://ha.example.net:8123",\n]'
+		);
+		expect(homeAssistantHacsUrl).toContain('xnorpx&repository=keeppeek');
 		expect(prometheusScrapeConfigYaml('nvr.example.com:8443', 'https')).toContain(
 			'metrics_path: /metrics\n    scheme: https'
 		);

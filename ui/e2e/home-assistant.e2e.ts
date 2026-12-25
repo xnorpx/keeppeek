@@ -256,7 +256,7 @@ test('the installed visual editor discovers sources and preserves its credential
 		{ endpoint: server.url, token: cardTestKeys[0], sourceId: cardSourceIds[0] }
 	);
 	await page.getByRole('button', { name: 'Load sources' }).click();
-	await expect(page.locator('datalist option')).toHaveCount(2);
+	await expect(page.locator('datalist#source-choices option')).toHaveCount(2);
 	await page.getByLabel('Card title').fill('Entrances');
 	expect(await page.evaluate(() => Reflect.get(window, 'editorResult'))).toEqual({
 		credentialPreserved: true,

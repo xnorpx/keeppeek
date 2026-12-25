@@ -56,7 +56,11 @@ fn update(
             "MQTT configuration changed after this editor was opened; reload before applying the draft",
         ));
     }
-    let (next, password_update) = requested_config(submitted, &handle.config())?;
+    let mut current_config = handle.config();
+    if let Ok(disk_config) = config::load_config(config_path) {
+        current_config.home_assistant = disk_config.event_forwarder.mqtt.home_assistant;
+    }
+    let (next, password_update) = requested_config(submitted, &current_config)?;
     let saved = config::update_mqtt_forwarder(config_path, next, password_update)
         .map_err(|error| invalid(&error.to_string()))?;
     handle
@@ -165,6 +169,7 @@ fn requested_config(
         outbox_max_mb: request.outbox_max_mb,
         retry_min_ms: request.retry_min_ms,
         retry_max_ms: request.retry_max_ms,
+        home_assistant: current.home_assistant.clone(),
     };
     config
         .validate()
@@ -406,6 +411,82 @@ mod tests {
             .count();
         assert_eq!(ok_count, 1);
         assert_eq!(conflict_count, 1);
+
+        shutdown.cancel();
+        runtime.join();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn mqtt_update_preserves_home_assistant_discovery_settings() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-mqtt-preserve-ha-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_path = directory.join("config.toml");
+        config::write_private_file(
+            &config_path,
+            br#"host = "127.0.0.1"
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "custom_ha"
+event_expiry_secs = 45
+"#,
+        )
+        .unwrap();
+        let loaded = config::load_config(&config_path).unwrap();
+        let shutdown = Shutdown::new();
+        let runtime = Runtime::open(loaded.event_forwarder.mqtt, shutdown.clone()).unwrap();
+        let handle = runtime.handle();
+        let state = ServerState::empty()
+            .with_camera_config_path(config_path.clone())
+            .with_event_forwarder(handle.clone());
+        let request = proto::UpdateMqttSettings {
+            expected_revision: Some(1),
+            settings: Some(proto::MqttSettingsInput {
+                enabled: false,
+                broker_url: "mqtt://127.0.0.1:1883".to_owned(),
+                client_id: "keeppeek-updated".to_owned(),
+                instance_id: "home-nvr".to_owned(),
+                forwarder_id: "mqtt".to_owned(),
+                topic_prefix: "keeppeek".to_owned(),
+                username: None,
+                password: None,
+                clear_password: false,
+                tls_ca_path: None,
+                qos: 1,
+                retain_events: false,
+                retain_health: true,
+                outbox_max_mb: 64,
+                retry_min_ms: 250,
+                retry_max_ms: 30_000,
+            }),
+        };
+
+        update(&state, request).unwrap();
+        let persisted = config::load_config(&config_path).unwrap();
+        assert!(persisted.event_forwarder.mqtt.home_assistant.enabled);
+        assert_eq!(
+            persisted
+                .event_forwarder
+                .mqtt
+                .home_assistant
+                .discovery_prefix,
+            "custom_ha"
+        );
+        assert_eq!(
+            persisted
+                .event_forwarder
+                .mqtt
+                .home_assistant
+                .event_expiry_secs,
+            45
+        );
+        assert_eq!(
+            handle.config().home_assistant,
+            persisted.event_forwarder.mqtt.home_assistant
+        );
 
         shutdown.cancel();
         runtime.join();

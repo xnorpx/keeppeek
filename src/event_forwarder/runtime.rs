@@ -2,6 +2,9 @@ use super::{
     BrokerFailure,
     broker::{BrokerSession, probe},
     config::MqttForwarderConfig,
+    home_assistant::{
+        DiscoveryCamera, MAX_DISCOVERY_CAMERAS, clear_discovery_publication, discovery_publications,
+    },
     model::{
         EventTransition, Publication, normalize_operational_event, normalize_timeline_event,
         status_topic,
@@ -13,6 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -92,6 +96,8 @@ pub struct Handle {
     sender: SyncSender<Command>,
     config: Arc<RwLock<MqttForwarderConfig>>,
     generation: Arc<AtomicU64>,
+    cameras: Arc<RwLock<Vec<DiscoveryCamera>>>,
+    camera_revision: Arc<AtomicU64>,
     status: Arc<RwLock<MqttStatus>>,
 }
 
@@ -171,6 +177,29 @@ impl Handle {
         self.generation.load(Ordering::Acquire)
     }
 
+    pub fn sync_cameras(&self, mut cameras: Vec<DiscoveryCamera>) {
+        cameras.sort_by(|left, right| left.source_id.cmp(&right.source_id));
+        cameras.dedup_by(|left, right| left.source_id == right.source_id);
+        if cameras.len() > MAX_DISCOVERY_CAMERAS {
+            tracing::warn!(
+                count = cameras.len(),
+                limit = MAX_DISCOVERY_CAMERAS,
+                "truncating Home Assistant MQTT discovery camera list to configured bound"
+            );
+            cameras.truncate(MAX_DISCOVERY_CAMERAS);
+        }
+        let mut current = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *current == cameras {
+            return;
+        }
+        *current = cameras;
+        drop(current);
+        self.camera_revision.fetch_add(1, Ordering::Release);
+    }
+
     fn enqueue(&self, publication: Publication) -> anyhow::Result<EnqueueResult> {
         let (reply, result) = mpsc::sync_channel(1);
         self.sender
@@ -200,6 +229,8 @@ impl Runtime {
         let configuration_revision = config.revision;
         let config = Arc::new(RwLock::new(config));
         let generation = Arc::new(AtomicU64::new(configuration_revision));
+        let cameras = Arc::new(RwLock::new(Vec::new()));
+        let camera_revision = Arc::new(AtomicU64::new(0));
         let status = Arc::new(RwLock::new(MqttStatus::new(
             &config
                 .read()
@@ -211,6 +242,8 @@ impl Runtime {
             sender,
             config: config.clone(),
             generation: generation.clone(),
+            cameras: cameras.clone(),
+            camera_revision: camera_revision.clone(),
             status: status.clone(),
         };
         let writer_outbox = outbox.clone();
@@ -239,6 +272,8 @@ impl Runtime {
                     publisher_outbox,
                     &publisher_config,
                     &generation,
+                    &cameras,
+                    &camera_revision,
                     &publisher_status,
                     &shutdown,
                 );
@@ -323,123 +358,59 @@ fn writer_loop(
     }
 }
 
+struct PublisherState {
+    applied_generation: u64,
+    applied_camera_revision: u64,
+    discovery_synced_for_session: bool,
+    published_discovery: BTreeMap<String, Vec<u8>>,
+    session: Option<BrokerSession>,
+    retry_delay: Duration,
+}
+
 fn publisher_loop(
     outbox: Outbox,
     config: &RwLock<MqttForwarderConfig>,
     generation: &AtomicU64,
+    cameras: &RwLock<Vec<DiscoveryCamera>>,
+    camera_revision: &AtomicU64,
     status: &RwLock<MqttStatus>,
     shutdown: &Shutdown,
 ) {
-    let mut applied_generation = 0;
-    let mut session: Option<BrokerSession> = None;
-    let mut retry_delay = Duration::ZERO;
+    let mut state = PublisherState {
+        applied_generation: 0,
+        applied_camera_revision: 0,
+        discovery_synced_for_session: false,
+        published_discovery: BTreeMap::new(),
+        session: None,
+        retry_delay: Duration::ZERO,
+    };
     while !shutdown.is_cancelled() {
         let current = config
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let current_generation = generation.load(Ordering::Acquire);
-        if current_generation != applied_generation {
-            if let Some(mut previous) = session.take() {
-                let _ = previous.disconnect(Duration::from_secs(1));
-            }
-            applied_generation = current_generation;
-            retry_delay = Duration::ZERO;
-        }
+        apply_generation_change(&mut state, &current, generation.load(Ordering::Acquire));
         if !current.enabled {
             set_disabled(status, &current, outbox.stats().ok());
             shutdown.wait_timeout(IDLE_POLL);
             continue;
         }
-        if !retry_delay.is_zero() && shutdown.wait_timeout(retry_delay) {
+        if !state.retry_delay.is_zero() && shutdown.wait_timeout(state.retry_delay) {
             break;
         }
-        if session.is_none() {
-            match BrokerSession::new(&current).and_then(|mut candidate| {
-                candidate.connect(BROKER_OPERATION_TIMEOUT)?;
-                Ok(candidate)
-            }) {
-                Ok(mut connected) => {
-                    let online = status_publication(&current, "connected");
-                    if let Err(error) = connected.publish(&online, BROKER_OPERATION_TIMEOUT) {
-                        note_retry(status, &error.detail, outbox.stats().ok());
-                        retry_delay = next_retry_delay(retry_delay, &current);
-                        continue;
-                    }
-                    set_connected(status, outbox.stats().ok());
-                    retry_delay = Duration::ZERO;
-                    session = Some(connected);
-                }
-                Err(error) => {
-                    note_retry(status, &error.detail, outbox.stats().ok());
-                    retry_delay = next_retry_delay(retry_delay, &current);
-                    continue;
-                }
-            }
-        }
-
-        let item = match outbox.next() {
-            Ok(item) => item,
-            Err(error) => {
-                tracing::warn!(%error, "unable to read MQTT outbox");
-                set_failure(
-                    status,
-                    MqttConnectionState::Degraded,
-                    "MQTT outbox could not be read.",
-                );
-                shutdown.wait_timeout(IDLE_POLL);
-                continue;
-            }
-        };
-        let Some(item) = item else {
-            if let Some(connected) = session.as_mut()
-                && let Err(error) = connected.poll(IDLE_POLL)
-            {
-                note_retry(status, &error.detail, outbox.stats().ok());
-                session = None;
-                retry_delay = next_retry_delay(retry_delay, &current);
-            }
+        if !ensure_connected_and_synced(
+            &mut state,
+            &current,
+            &outbox,
+            cameras,
+            camera_revision,
+            status,
+        ) {
             continue;
-        };
-
-        let delivery = session
-            .as_mut()
-            .expect("MQTT session must exist before delivery")
-            .publish(&item.publication, BROKER_OPERATION_TIMEOUT);
-        match delivery {
-            Ok(()) => {
-                let delivered_at_ms = unix_time_ms();
-                if let Err(error) = outbox.mark_delivered(item.sequence, delivered_at_ms) {
-                    tracing::warn!(%error, "unable to acknowledge MQTT outbox delivery");
-                    set_failure(
-                        status,
-                        MqttConnectionState::Degraded,
-                        "MQTT delivery was acknowledged but its queue state could not be updated.",
-                    );
-                } else {
-                    let mut health = status
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    health.state = MqttConnectionState::Connected;
-                    health.detail = "MQTT 5 broker is connected.".to_owned();
-                    health.last_delivered_at_ms = Some(delivered_at_ms);
-                    if let Ok(stats) = outbox.stats() {
-                        apply_stats(&mut health, stats);
-                    }
-                }
-                retry_delay = Duration::ZERO;
-            }
-            Err(error) => {
-                if let Err(mark_error) = outbox.mark_attempt(item.sequence, &error.detail) {
-                    tracing::warn!(%mark_error, "unable to record MQTT delivery attempt");
-                }
-                note_retry(status, &error.detail, outbox.stats().ok());
-                session = None;
-                retry_delay = next_retry_delay(retry_delay, &current);
-            }
         }
+        deliver_next_or_poll(&mut state, &current, &outbox, status, shutdown);
     }
-    if let Some(mut connected) = session {
+    if let Some(mut connected) = state.session {
         let offline = status_publication(
             &config
                 .read()
@@ -449,6 +420,223 @@ fn publisher_loop(
         let _ = connected.publish(&offline, Duration::from_secs(1));
         let _ = connected.disconnect(Duration::from_secs(1));
     }
+}
+
+fn apply_generation_change(
+    state: &mut PublisherState,
+    current: &MqttForwarderConfig,
+    current_generation: u64,
+) {
+    if current_generation == state.applied_generation {
+        return;
+    }
+    if let Some(mut previous) = state.session.take() {
+        if !current.home_assistant.enabled && !state.published_discovery.is_empty() {
+            clear_all_discovery(&mut previous, current, &mut state.published_discovery);
+        }
+        let _ = previous.disconnect(Duration::from_secs(1));
+    }
+    state.discovery_synced_for_session = false;
+    state.applied_generation = current_generation;
+    state.retry_delay = Duration::ZERO;
+}
+
+fn ensure_connected_and_synced(
+    state: &mut PublisherState,
+    current: &MqttForwarderConfig,
+    outbox: &Outbox,
+    cameras: &RwLock<Vec<DiscoveryCamera>>,
+    camera_revision: &AtomicU64,
+    status: &RwLock<MqttStatus>,
+) -> bool {
+    if state.session.is_none() {
+        match connect_and_announce(
+            current,
+            cameras,
+            camera_revision,
+            &mut state.published_discovery,
+        ) {
+            Ok((connected, camera_rev)) => {
+                set_connected(status, outbox.stats().ok());
+                state.applied_camera_revision = camera_rev;
+                state.discovery_synced_for_session = true;
+                state.retry_delay = Duration::ZERO;
+                state.session = Some(connected);
+            }
+            Err(error) => {
+                note_retry(status, &error.detail, outbox.stats().ok());
+                state.discovery_synced_for_session = false;
+                state.retry_delay = next_retry_delay(state.retry_delay, current);
+                return false;
+            }
+        }
+    }
+    let camera_rev = camera_revision.load(Ordering::Acquire);
+    if (!state.discovery_synced_for_session || camera_rev != state.applied_camera_revision)
+        && let Some(connected) = state.session.as_mut()
+    {
+        let snapshot = cameras_snapshot(cameras);
+        let force = !state.discovery_synced_for_session;
+        match sync_discovery_session(
+            connected,
+            current,
+            &snapshot,
+            &mut state.published_discovery,
+            force,
+        ) {
+            Ok(()) => {
+                state.applied_camera_revision = camera_rev;
+                state.discovery_synced_for_session = true;
+            }
+            Err(error) => {
+                note_retry(status, &error.detail, outbox.stats().ok());
+                state.session = None;
+                state.discovery_synced_for_session = false;
+                state.retry_delay = next_retry_delay(state.retry_delay, current);
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn deliver_next_or_poll(
+    state: &mut PublisherState,
+    current: &MqttForwarderConfig,
+    outbox: &Outbox,
+    status: &RwLock<MqttStatus>,
+    shutdown: &Shutdown,
+) {
+    let item = match outbox.next() {
+        Ok(item) => item,
+        Err(error) => {
+            tracing::warn!(%error, "unable to read MQTT outbox");
+            set_failure(
+                status,
+                MqttConnectionState::Degraded,
+                "MQTT outbox could not be read.",
+            );
+            shutdown.wait_timeout(IDLE_POLL);
+            return;
+        }
+    };
+    let Some(item) = item else {
+        if let Some(connected) = state.session.as_mut()
+            && let Err(error) = connected.poll(IDLE_POLL)
+        {
+            note_retry(status, &error.detail, outbox.stats().ok());
+            state.session = None;
+            state.discovery_synced_for_session = false;
+            state.retry_delay = next_retry_delay(state.retry_delay, current);
+        }
+        return;
+    };
+    let delivery = state
+        .session
+        .as_mut()
+        .expect("MQTT session must exist before delivery")
+        .publish(&item.publication, BROKER_OPERATION_TIMEOUT);
+    match delivery {
+        Ok(()) => {
+            let delivered_at_ms = unix_time_ms();
+            if let Err(error) = outbox.mark_delivered(item.sequence, delivered_at_ms) {
+                tracing::warn!(%error, "unable to acknowledge MQTT outbox delivery");
+                set_failure(
+                    status,
+                    MqttConnectionState::Degraded,
+                    "MQTT delivery was acknowledged but its queue state could not be updated.",
+                );
+            } else {
+                let mut health = status
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                health.state = MqttConnectionState::Connected;
+                health.detail = "MQTT 5 broker is connected.".to_owned();
+                health.last_delivered_at_ms = Some(delivered_at_ms);
+                if let Ok(stats) = outbox.stats() {
+                    apply_stats(&mut health, stats);
+                }
+            }
+            state.retry_delay = Duration::ZERO;
+        }
+        Err(error) => {
+            if let Err(mark_error) = outbox.mark_attempt(item.sequence, &error.detail) {
+                tracing::warn!(%mark_error, "unable to record MQTT delivery attempt");
+            }
+            note_retry(status, &error.detail, outbox.stats().ok());
+            state.session = None;
+            state.discovery_synced_for_session = false;
+            state.retry_delay = next_retry_delay(state.retry_delay, current);
+        }
+    }
+}
+
+fn connect_and_announce(
+    config: &MqttForwarderConfig,
+    cameras: &RwLock<Vec<DiscoveryCamera>>,
+    camera_revision: &AtomicU64,
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(BrokerSession, u64), BrokerFailure> {
+    let mut connected = BrokerSession::new(config)?;
+    connected.connect(BROKER_OPERATION_TIMEOUT)?;
+    let online = status_publication(config, "connected");
+    connected.publish(&online, BROKER_OPERATION_TIMEOUT)?;
+    let camera_rev = camera_revision.load(Ordering::Acquire);
+    let snapshot = cameras_snapshot(cameras);
+    sync_discovery_session(&mut connected, config, &snapshot, published_discovery, true)?;
+    Ok((connected, camera_rev))
+}
+
+fn cameras_snapshot(cameras: &RwLock<Vec<DiscoveryCamera>>) -> Vec<DiscoveryCamera> {
+    cameras
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn clear_all_discovery(
+    session: &mut BrokerSession,
+    config: &MqttForwarderConfig,
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+) {
+    let topics: Vec<String> = published_discovery.keys().cloned().collect();
+    for topic in topics {
+        let clear = clear_discovery_publication(config, topic.clone());
+        if session.publish(&clear, Duration::from_secs(2)).is_err() {
+            break;
+        }
+        published_discovery.remove(&topic);
+    }
+}
+
+fn sync_discovery_session(
+    session: &mut BrokerSession,
+    config: &MqttForwarderConfig,
+    cameras: &[DiscoveryCamera],
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+    force_republish: bool,
+) -> Result<(), BrokerFailure> {
+    let desired: BTreeMap<String, Publication> = discovery_publications(config, cameras)
+        .into_iter()
+        .map(|publication| (publication.topic.clone(), publication))
+        .collect();
+    let stale_topics: Vec<String> = published_discovery
+        .keys()
+        .filter(|topic| !desired.contains_key(*topic))
+        .cloned()
+        .collect();
+    for topic in stale_topics {
+        let clear = clear_discovery_publication(config, topic.clone());
+        session.publish(&clear, BROKER_OPERATION_TIMEOUT)?;
+        published_discovery.remove(&topic);
+    }
+    for (topic, publication) in desired {
+        if force_republish || published_discovery.get(&topic) != Some(&publication.payload) {
+            session.publish(&publication, BROKER_OPERATION_TIMEOUT)?;
+            published_discovery.insert(topic, publication.payload);
+        }
+    }
+    Ok(())
 }
 
 fn status_publication(config: &MqttForwarderConfig, state: &str) -> Publication {
@@ -558,7 +746,7 @@ mod tests {
     use super::*;
     use crate::storage::metadata::EventSource;
     use std::{
-        io::{self, Read},
+        io::{self, Read, Write},
         net::{TcpListener, TcpStream},
         time::Instant,
     };
@@ -697,6 +885,182 @@ mod tests {
 
         shutdown.cancel();
         runtime.join();
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedPublish {
+        topic: String,
+        retain: bool,
+        payload: Vec<u8>,
+    }
+
+    fn parse_mqtt_publish(flags: u8, body: &[u8]) -> RecordedPublish {
+        let qos = (flags >> 1) & 0x03;
+        let retain = (flags & 0x01) != 0;
+        let topic_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+        let topic = std::str::from_utf8(&body[2..2 + topic_len])
+            .unwrap()
+            .to_owned();
+        let mut cursor = 2 + topic_len;
+        if qos > 0 {
+            cursor += 2;
+        }
+        let (props_len, consumed) = decode_vbi(&body[cursor..]);
+        cursor += consumed + props_len;
+        RecordedPublish {
+            topic,
+            retain,
+            payload: body[cursor..].to_vec(),
+        }
+    }
+
+    fn decode_vbi(bytes: &[u8]) -> (usize, usize) {
+        let mut multiplier = 1_usize;
+        let mut value = 0_usize;
+        for (index, byte) in bytes.iter().copied().enumerate() {
+            value += usize::from(byte & 0x7f) * multiplier;
+            if byte & 0x80 == 0 {
+                return (value, index + 1);
+            }
+            multiplier *= 128;
+        }
+        panic!("unterminated MQTT variable byte integer");
+    }
+
+    fn serve_mock_mqtt_session(stream: &mut TcpStream, tx: &mpsc::Sender<RecordedPublish>) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        while let Ok(Some((first_byte, body))) = read_frame(stream) {
+            match first_byte >> 4 {
+                1 => {
+                    stream.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+                }
+                3 => {
+                    let qos = (first_byte >> 1) & 0x03;
+                    let recorded = parse_mqtt_publish(first_byte, &body);
+                    if qos == 1 {
+                        let topic_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+                        let id_offset = 2 + topic_len;
+                        stream
+                            .write_all(&[0x40, 0x02, body[id_offset], body[id_offset + 1]])
+                            .unwrap();
+                    }
+                    let _ = tx.send(recorded);
+                }
+                12 => {
+                    stream.write_all(&[0xd0, 0x00]).unwrap();
+                }
+                14 => break,
+                _ => {}
+            }
+        }
+    }
+
+    fn recv_discovery(
+        rx: &mpsc::Receiver<RecordedPublish>,
+        expected: usize,
+    ) -> Vec<RecordedPublish> {
+        let mut received = Vec::with_capacity(expected);
+        while received.len() < expected {
+            let item = rx.recv_timeout(BROKER_OPERATION_TIMEOUT).unwrap();
+            if item.topic.starts_with("homeassistant/") {
+                received.push(item);
+            }
+        }
+        received
+    }
+
+    #[test]
+    fn discovery_publishes_clears_removed_disables_and_republishes_on_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (drop_first_tx, drop_first_rx) = mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let tx_first = tx.clone();
+            let reader = std::thread::spawn(move || {
+                serve_mock_mqtt_session(&mut first, &tx_first);
+            });
+            drop_first_rx
+                .recv_timeout(BROKER_OPERATION_TIMEOUT)
+                .unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            serve_mock_mqtt_session(&mut second, &tx);
+            let _ = reader.join();
+        });
+
+        let mut config = MqttForwarderConfig {
+            enabled: true,
+            broker_url: format!("mqtt://{address}"),
+            retry_min_ms: 10,
+            retry_max_ms: 40,
+            home_assistant: super::super::config::HomeAssistantDiscoveryConfig {
+                enabled: true,
+                discovery_prefix: "homeassistant".to_owned(),
+                event_expiry_secs: 30,
+            },
+            ..MqttForwarderConfig::default()
+        };
+        let shutdown = Shutdown::new();
+        let runtime = Runtime::open(config.clone(), shutdown.clone()).unwrap();
+        let handle = runtime.handle();
+        let camera = DiscoveryCamera {
+            source_id: "front".to_owned(),
+            display_name: "Front Door".to_owned(),
+            manufacturer: Some("Reolink".to_owned()),
+            model: Some("RLC-810A".to_owned()),
+        };
+        handle.sync_cameras(vec![camera.clone()]);
+
+        let initial = recv_discovery(&rx, 9);
+        assert!(
+            initial
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        handle.sync_cameras(Vec::new());
+        let cleared_cam = recv_discovery(&rx, 8);
+        assert!(
+            cleared_cam
+                .iter()
+                .all(|item| item.retain && item.payload.is_empty())
+        );
+
+        handle.sync_cameras(vec![camera]);
+        let readded = recv_discovery(&rx, 8);
+        assert!(
+            readded
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        // Force a new broker session by bumping revision so reconnect republishes discovery.
+        drop_first_tx.send(()).unwrap();
+        config.revision = 2;
+        handle.update_config(config.clone()).unwrap();
+        let republished = recv_discovery(&rx, 9);
+        assert!(
+            republished
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        config.revision = 3;
+        config.home_assistant.enabled = false;
+        handle.update_config(config).unwrap();
+        let cleared_all = recv_discovery(&rx, 9);
+        assert!(
+            cleared_all
+                .iter()
+                .all(|item| item.retain && item.payload.is_empty())
+        );
+
+        shutdown.cancel();
+        runtime.join();
+        broker.join().unwrap();
     }
 
     fn motion_event() -> TimelineEvent {

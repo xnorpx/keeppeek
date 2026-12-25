@@ -1,10 +1,15 @@
 import { create } from '@bufbuild/protobuf';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ServerCapabilitiesSchema } from '../proto/webrtc_pb';
+import {
+	AccessRole,
+	DeliveryTransport,
+	ServerCapabilitiesSchema,
+	TalkbackDuplexMode
+} from '../proto/webrtc_pb';
+import type { SessionSnapshot } from './connection-manager';
+import { CardConnectionError } from './direct-http';
 import type { DirectPeer } from './direct-peer';
 import { DirectSession } from './direct-session';
-import { CardConnectionError } from './direct-http';
-import type { SessionSnapshot } from './connection-manager';
 
 const front = { source_id: 'front-door', quality: 'auto' as const };
 const driveway = { source_id: 'driveway', quality: 'auto' as const };
@@ -12,22 +17,47 @@ const driveway = { source_id: 'driveway', quality: 'auto' as const };
 function capabilities(sourceIds = ['front-door', 'driveway']) {
 	return create(ServerCapabilitiesSchema, {
 		revision: 1n,
+		accessSession: { role: AccessRole.ADMINISTRATOR },
 		cameras: ['front-door', 'driveway', 'offline'].map((sourceId) => ({
 			sourceId,
-			displayName: `Camera ${sourceId}`
+			displayName: `Camera ${sourceId}`,
+			deviceCapabilities: {
+				audio: sourceId === 'front-door',
+				twoWayAudio: sourceId === 'front-door',
+				talkbackDuplex: TalkbackDuplexMode.HALF_DUPLEX,
+				quickReplies:
+					sourceId === 'front-door' ? [{ assetId: 'qr1', displayName: 'Leave parcel' }] : [],
+				chimes: []
+			},
+			ptz: { supported: sourceId === 'driveway', continuous: true, presets: true, zoom: true }
 		})),
 		sourceSessions: sourceIds.map((sourceId) => ({
 			sourceId,
 			sourceSessionId: `session-${sourceId}`,
 			displayName: sourceId,
-			video: { variants: [{ variantId: 'main' }] }
+			video: { variants: [{ variantId: 'main' }] },
+			audio:
+				sourceId === 'front-door'
+					? {
+							variants: [
+								{
+									variantId: 'audio-main',
+									deliveryTransports: [DeliveryTransport.RTP]
+								}
+							]
+						}
+					: undefined
 		}))
 	});
 }
 
 function harness() {
-	const peers: Array<Pick<DirectPeer, 'open' | 'close' | 'subscribe' | 'unsubscribe' | 'stream'>> =
-		[];
+	const peers: Array<
+		Pick<
+			DirectPeer,
+			'open' | 'close' | 'subscribe' | 'unsubscribe' | 'stream' | 'subscribeAudio' | 'audioStream'
+		>
+	> = [];
 	const callbacks: Array<ConstructorParameters<typeof DirectPeer>[1]> = [];
 	const updates: SessionSnapshot[] = [];
 	const factory = vi.fn((events: ConstructorParameters<typeof DirectPeer>[1]) => {
@@ -42,8 +72,14 @@ function harness() {
 				mid: subscriptionId,
 				variantId: 'main'
 			})),
+			subscribeAudio: vi.fn(async ({ subscriptionId }: { subscriptionId: string }) => ({
+				delivery: 'rtp' as const,
+				mid: subscriptionId,
+				variantId: 'audio-main'
+			})),
 			unsubscribe: vi.fn(async () => undefined),
-			stream: vi.fn(() => null)
+			stream: vi.fn(() => null),
+			audioStream: vi.fn(() => null)
 		};
 		peers.push(peer);
 		callbacks.push(events);
@@ -70,6 +106,24 @@ describe('Home Assistant live session reconciliation', () => {
 		session.configure([driveway]);
 		await vi.waitFor(() => expect(peers[0]!.unsubscribe).toHaveBeenCalledTimes(1));
 		expect(peers[0]!.close).not.toHaveBeenCalled();
+		await session.close();
+	});
+
+	it('exposes device capabilities and reconciles audio subscriptions on demand', async () => {
+		const { session, peers, updates } = harness();
+		session.configure([front, driveway]);
+		session.setAudioSources(['front-door']);
+		await vi.waitFor(() => expect(peers[0]?.subscribeAudio).toHaveBeenCalledTimes(1));
+		const latest = updates.at(-1)!;
+		expect(latest.isAdmin).toBe(true);
+		const frontCaps = latest.cameras.find((c) => c.source_id === 'front-door')?.capabilities;
+		expect(frontCaps?.twoWayAudio).toBe(true);
+		expect(frontCaps?.talkbackDuplex).toBe('half');
+		expect(frontCaps?.quickReplies[0]?.label).toBe('Leave parcel');
+		const drivewayCaps = latest.cameras.find((c) => c.source_id === 'driveway')?.capabilities;
+		expect(drivewayCaps?.ptz.supported).toBe(true);
+		session.setAudioSources([]);
+		await vi.waitFor(() => expect(peers[0]!.unsubscribe).toHaveBeenCalledTimes(1));
 		await session.close();
 	});
 

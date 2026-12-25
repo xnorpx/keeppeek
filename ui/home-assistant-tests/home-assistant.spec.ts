@@ -271,7 +271,7 @@ test('Home Assistant opens the real visual editor and persists its changes', asy
 	await expect(page.locator('keeppeek-card-editor')).toBeVisible();
 	await page.getByLabel('Card title', { exact: true }).fill('After edit');
 	await page.getByRole('button', { name: 'Load sources', exact: true }).click();
-	await expect(page.locator('keeppeek-card-editor datalist option')).toHaveCount(2);
+	await expect(page.locator('keeppeek-card-editor datalist#source-choices option')).toHaveCount(2);
 	expect(await page.locator('keeppeek-card-editor input[type="password"]').inputValue()).toBe('');
 	expect(
 		await page.locator('keeppeek-card-editor').evaluate((element) => element.shadowRoot!.innerHTML)

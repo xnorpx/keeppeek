@@ -12,9 +12,7 @@ flowchart LR
     K -->|Direct WebRTC video| B
 ```
 
-The package implements live video, shared connections, source selection, grid/single layouts,
-focus, and a visual editor. Audio, event ribbons, timeline playback, PTZ, and Home Assistant
-entity discovery are not implemented in this card. Use the KeepPeek application for those views.
+The package implements live video (`grid`, `single`, and `hero` layouts) with kiosk mode and adaptive focus quality. It includes H.265 preference, single-camera fullscreen, Picture-in-Picture, snapshots, live audio (RTP and AAC), and two-way talkback. It supports doorbell quick replies, chimes, hardware PTZ, presets, and digital pan and zoom. It also provides a collapsible event strip and continuous timeline scrubbing (`0.5×`–`8×`). It includes Home Assistant triggers, privacy rules, badges, actions, shared connections, and a sectioned visual editor. KeepPeek also supports opt-in Home Assistant MQTT Auto-Discovery under `[event_forwarder.mqtt.home_assistant]`.
 
 ## Installation
 
@@ -98,11 +96,11 @@ uses the same direct connection manager and does not subscribe to video by itsel
 | `sources[].title`     | Camera name/ID | Optional nonblank title, at most 160 characters.                                                                                                            |
 | `sources[].quality`   | `auto`         | `auto`, `low`, or `high`, selected by KeepPeek's advertised variants.                                                                                       |
 | `title`               | `KeepPeek`     | Optional card title, at most 160 characters.                                                                                                                |
-| `layout`              | `grid`         | `grid` or `single`. Single mode provides a camera selector.                                                                                                 |
+| `layout`              | `grid`         | `grid`, `single`, or `hero`. Single mode shows one camera selector. Hero mode shows one large camera plus a clickable strip.                                |
 | `columns`             | `2`            | Integer from 1 to 4. The grid never allocates more columns than visible cameras and stacks below 440 pixels.                                                |
-| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, or `1:1`; video is contained, not cropped.                                                                                                   |
+| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, `1:1`, or `auto`.                                                                                                                            |
 | `show_name`           | `true`         | Show camera names below video.                                                                                                                              |
-| `view`                | `live`         | Only `live` is supported.                                                                                                                                   |
+| `view`                | `live`         | `live`, `timeline`, or `events`.                                                                                                                            |
 
 The visual editor emits standard `config-changed` events and preserves unrelated Home Assistant
 configuration, including `grid_options`. Its access-key input starts empty with a configured-state
@@ -122,8 +120,9 @@ allowed_origins = [
 ```
 
 An origin is scheme, host, and port, without a path or trailing slash. Include each origin from
-which users actually open their dashboards. Restart KeepPeek after editing its direct-card
-configuration, following the normal configuration workflow.
+which users actually open their dashboards. KeepPeek reloads `[direct_card].allowed_origins` from
+`config.toml` automatically within about 1 second without a restart. If a file edit is invalid,
+KeepPeek keeps the previous valid allowlist and logs a warning.
 
 The server allows `POST` and `OPTIONS` on `/create` and `/delete`, with `Authorization`,
 `Content-Type`, and `Content-Encoding`. It returns the exact allowed origin, never `*`.
@@ -164,6 +163,25 @@ Rotation, disable, revocation, expiry, and camera-access changes invalidate the 
 sessions according to the server policy. An authentication failure stops the card's automatic
 retries. Replace its key and reconnect. No raw server error body or exception is rendered.
 
+## MQTT Auto-Discovery (optional)
+
+Add `[event_forwarder.mqtt.home_assistant]` to `config.toml` to publish retained Home Assistant
+MQTT Discovery configs for the NVR hub (`forwarder_connected`) and each camera (`motion`, `person`,
+`vehicle`, `animal`, `package`, `doorbell_press`, `camera_offline`, and `recording_interrupted`):
+
+```toml
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "homeassistant"
+event_expiry_secs = 30
+```
+
+KeepPeek publishes discovery payloads on connect and republishes them after reconnects. It clears
+retained configs when you remove a camera or turn off discovery live. If you disable discovery in
+`config.toml` and restart, clear old retained discovery topics in your broker. Saving MQTT broker
+settings in **Settings -> Integrations** keeps on-disk `[event_forwarder.mqtt.home_assistant]` edits
+and applies them live.
+
 ## Connection Ownership
 
 A browser-local manager shares one direct session per canonical endpoint and `SHA-256(token)`.
@@ -171,11 +189,7 @@ It bounds a dashboard to eight connection identities, 64 consumers per identity,
 source/quality subscriptions per connection. Cards requesting the same source and quality share
 both the peer and its media subscription. Different credentials never share media.
 
-The initial offer allocates 16 receive-only video transceivers and the three negotiated data
-channels. KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for
-local ICE gathering. The complete offer is gzip-compressed; Fetch transparently decodes the
-gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs
-map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
+The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, and 1 send-only talkback audio transceiver. It also negotiates 5 data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed. Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
 
 Current `ServerCapabilities` snapshots are control-channel **notifications** and require no ACK.
 Each snapshot replaces the previous one. Removed camera sessions or variants release their

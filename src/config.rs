@@ -5715,6 +5715,80 @@ mod tests {
     }
 
     #[test]
+    fn mqtt_home_assistant_discovery_round_trips_and_validates() {
+        let directory =
+            std::env::temp_dir().join(format!("keeppeek-mqtt-ha-config-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("config.toml");
+        write_private_file(
+            &path,
+            br#"host = "127.0.0.1"
+
+[event_forwarder.mqtt]
+enabled = false
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "ha_test"
+event_expiry_secs = 90
+"#,
+        )
+        .unwrap();
+
+        let loaded = load_config(&path).unwrap();
+        assert!(loaded.event_forwarder.mqtt.home_assistant.enabled);
+        assert_eq!(
+            loaded.event_forwarder.mqtt.home_assistant.discovery_prefix,
+            "ha_test"
+        );
+        assert_eq!(
+            loaded.event_forwarder.mqtt.home_assistant.event_expiry_secs,
+            90
+        );
+
+        let updated = update_mqtt_forwarder(
+            &path,
+            loaded.event_forwarder.mqtt,
+            MqttPasswordUpdate::Preserve,
+        )
+        .unwrap();
+        assert!(updated.event_forwarder.mqtt.home_assistant.enabled);
+        assert_eq!(
+            updated.event_forwarder.mqtt.home_assistant.discovery_prefix,
+            "ha_test"
+        );
+        assert_eq!(
+            updated
+                .event_forwarder
+                .mqtt
+                .home_assistant
+                .event_expiry_secs,
+            90
+        );
+
+        write_private_file(
+            &path,
+            br#"host = "127.0.0.1"
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "bad/+/prefix"
+"#,
+        )
+        .unwrap();
+        let invalid_table = load_configuration_table(&path).unwrap();
+        assert!(validate_configuration_table(&path, &invalid_table).is_err());
+        assert!(
+            load_config(&path)
+                .unwrap()
+                .event_forwarder
+                .mqtt
+                .validate()
+                .is_err()
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn direct_card_origins_are_exact_canonical_http_origins() {
         DirectCardConfig {
             allowed_origins: vec![
