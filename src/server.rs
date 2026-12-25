@@ -22454,6 +22454,10 @@ mod tests {
             None,
             bytes::Bytes::from_static(&[0, 0, 0, 1]),
         );
+        // Freeze the limiter clock so slow SQLite writes in CI do not refill tokens mid-burst.
+        state
+            .event_rate_limit
+            .set_now_for_tests(Some(Instant::now()));
         let handler = test_control_handler(state);
         let source_session_id = camera_source_session_id("127.0.0.1", 0);
 
@@ -22487,11 +22491,15 @@ mod tests {
             ));
         }
         let limited = publish_req(99, "rl-meta-overflow".to_owned());
-        assert!(matches!(
-            limited.response.result,
-            Some(control_response::Result::Error(proto::Error { code, .. }))
-                if code == proto::ErrorCode::Rejected as i32
-        ));
+        assert!(
+            matches!(
+                limited.response.result,
+                Some(control_response::Result::Error(proto::Error { code, .. }))
+                    if code == proto::ErrorCode::Rejected as i32
+            ),
+            "expected Rejected error on PublishEvent overflow, got {:?}",
+            limited.response.result
+        );
         assert_eq!(
             handler
                 .state
