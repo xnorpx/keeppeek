@@ -202,16 +202,14 @@
 			localTalkbackActive &&
 			!activeSources.some((source) => source.source_id === activeTalkback)
 		) {
-			localTalkbackActive = false;
-			onstoptalkback?.();
+			stopTalkback();
 		} else if (
 			localTalkbackActive &&
-			isSingleView &&
+			(isSingleView || layout === 'hero') &&
 			primarySource &&
 			primarySource.source_id !== activeTalkback
 		) {
-			localTalkbackActive = false;
-			onstoptalkback?.();
+			stopTalkback();
 		}
 	});
 
@@ -380,6 +378,16 @@
 		const nextIndex = (currentIndex + delta + activeSources.length) % activeSources.length;
 		manualFocusId = activeSources[nextIndex]!.source_id;
 		ondismisstrigger?.();
+	}
+
+	function startTalkback(sourceId: string) {
+		localTalkbackActive = true;
+		onstarttalkback?.(sourceId);
+	}
+
+	function stopTalkback() {
+		localTalkbackActive = false;
+		onstoptalkback?.();
 	}
 
 	function toggleMute(sourceId: string) {
@@ -640,8 +648,8 @@
 					actions={primarySource.actions ?? []}
 					onplaybacktime={(seconds) => timelineHandle?.updateMediaTime(seconds)}
 					ontogglemute={() => toggleMute(primarySource.source_id)}
-					onstarttalkback={() => onstarttalkback?.(primarySource.source_id)}
-					onstoptalkback={() => onstoptalkback?.()}
+					onstarttalkback={() => startTalkback(primarySource.source_id)}
+					onstoptalkback={stopTalkback}
 					onplayreply={(id) => onplayreply?.(primarySource.source_id, id)}
 					onplaychime={(id) => onplaychime?.(primarySource.source_id, id)}
 					onptzmove={(movement) => onptzmove?.(primarySource.source_id, movement)}
@@ -728,14 +736,8 @@
 								}
 							: undefined}
 						ontogglemute={() => toggleMute(source.source_id)}
-						onstarttalkback={() => {
-							localTalkbackActive = true;
-							onstarttalkback?.(source.source_id);
-						}}
-						onstoptalkback={() => {
-							localTalkbackActive = false;
-							onstoptalkback?.();
-						}}
+						onstarttalkback={() => startTalkback(source.source_id)}
+						onstoptalkback={stopTalkback}
 						onplayreply={(id) => onplayreply?.(source.source_id, id)}
 						onplaychime={(id) => onplaychime?.(source.source_id, id)}
 						onptzmove={(movement) => onptzmove?.(source.source_id, movement)}

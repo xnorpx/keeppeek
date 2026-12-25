@@ -96,11 +96,11 @@ uses the same direct connection manager and does not subscribe to video by itsel
 | `sources[].title`     | Camera name/ID | Optional nonblank title, at most 160 characters.                                                                                                            |
 | `sources[].quality`   | `auto`         | `auto`, `low`, or `high`, selected by KeepPeek's advertised variants.                                                                                       |
 | `title`               | `KeepPeek`     | Optional card title, at most 160 characters.                                                                                                                |
-| `layout`              | `grid`         | `grid` or `single`. Single mode provides a camera selector.                                                                                                 |
+| `layout`              | `grid`         | `grid`, `single`, or `hero`. Single mode shows one camera selector. Hero mode shows one large camera plus a clickable strip.                                |
 | `columns`             | `2`            | Integer from 1 to 4. The grid never allocates more columns than visible cameras and stacks below 440 pixels.                                                |
-| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, or `1:1`; video is contained, not cropped.                                                                                                   |
+| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, `1:1`, or `auto`.                                                                                                                            |
 | `show_name`           | `true`         | Show camera names below video.                                                                                                                              |
-| `view`                | `live`         | Only `live` is supported.                                                                                                                                   |
+| `view`                | `live`         | `live`, `timeline`, or `events`.                                                                                                                            |
 
 The visual editor emits standard `config-changed` events and preserves unrelated Home Assistant
 configuration, including `grid_options`. Its access-key input starts empty with a configured-state
@@ -189,7 +189,7 @@ It bounds a dashboard to eight connection identities, 64 consumers per identity,
 source/quality subscriptions per connection. Cards requesting the same source and quality share
 both the peer and its media subscription. Different credentials never share media.
 
-The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, and 1 send-only talkback audio transceiver. It also negotiates 5 data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed; Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
+The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, and 1 send-only talkback audio transceiver. It also negotiates 5 data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed. Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
 
 Current `ServerCapabilities` snapshots are control-channel **notifications** and require no ACK.
 Each snapshot replaces the previous one. Removed camera sessions or variants release their

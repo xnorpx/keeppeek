@@ -27,7 +27,7 @@ const AVAILABILITY_TEMPLATE: &str =
     "{{ 'online' if value_json.state == 'connected' else 'offline' }}";
 const CONNECTIVITY_VALUE_TEMPLATE: &str =
     "{{ 'ON' if value_json.state == 'connected' else 'OFF' }}";
-const INTERVAL_EVENT_VALUE_TEMPLATE: &str = "{{ 'OFF' if value_json.transition == 'ended' or value_json.end_timestamp_ms is defined else 'ON' }}";
+const INTERVAL_EVENT_VALUE_TEMPLATE: &str = "{{ 'OFF' if value_json.transition == 'ended' else ('ON' if value_json.transition == 'created' or value_json.end_timestamp_ms is not defined else ('ON' if this is defined and this.state == 'on' else 'OFF')) }}";
 const POINT_EVENT_VALUE_TEMPLATE: &str = "{{ 'ON' }}";
 const HEALTH_EVENT_VALUE_TEMPLATE: &str =
     "{{ 'OFF' if value_json.transition == 'ended' else 'ON' }}";
@@ -339,6 +339,10 @@ mod tests {
             event_topic(&config, "192.168.1.10", "motion")
         );
         assert_eq!(motion_json["off_delay"], 45);
+        assert_eq!(
+            motion_json["value_template"],
+            "{{ 'OFF' if value_json.transition == 'ended' else ('ON' if value_json.transition == 'created' or value_json.end_timestamp_ms is not defined else ('ON' if this is defined and this.state == 'on' else 'OFF')) }}"
+        );
         assert_eq!(motion_json["device"]["via_device"], "keeppeek_nvr_home-nvr");
 
         let front_offline = pubs

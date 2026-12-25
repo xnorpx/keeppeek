@@ -146,4 +146,94 @@ describe('DirectStoredPlayback and coverage helpers', () => {
 		expect(player.currentTimeMs).toBe(200_000);
 		await player.close();
 	});
+
+	it('waits for new generation init across codec change when fragment arrives first', async () => {
+		const onRefill = vi.fn();
+		const player = new DirectStoredPlayback('tlp-3', 100_000, {
+			onStatus: () => undefined,
+			onCloseRpc: async () => undefined,
+			onRefill
+		});
+		player.applyState(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'tlp-3',
+				generation: 1n,
+				status: StoredMediaStatus.ACTIVE,
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				requestedTime: { seconds: 100n, nanos: 0 },
+				fragmentTime: { seconds: 100n, nanos: 0 }
+			})
+		);
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'initialization',
+					value: {
+						storedMediaId: 'tlp-3',
+						generation: 1n,
+						initializationId: 1n,
+						contentType: 'video/mp4; codecs="avc1.640028"',
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([1, 2, 3])
+					}
+				}
+			})
+		);
+		player.applyState(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'tlp-3',
+				generation: 2n,
+				status: StoredMediaStatus.ACTIVE,
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				requestedTime: { seconds: 200n, nanos: 0 },
+				fragmentTime: { seconds: 200n, nanos: 0 }
+			})
+		);
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'fragment',
+					value: {
+						storedMediaId: 'tlp-3',
+						generation: 2n,
+						initializationId: 1n,
+						sequence: 1n,
+						startTime: { seconds: 200n, nanos: 0 },
+						duration: { seconds: 10n, nanos: 0 },
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([7, 8, 9])
+					}
+				}
+			})
+		);
+		player.updateMediaTime(8);
+		expect(onRefill).not.toHaveBeenCalled();
+
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'initialization',
+					value: {
+						storedMediaId: 'tlp-3',
+						generation: 2n,
+						initializationId: 1n,
+						contentType: 'video/mp4; codecs="hev1.1.6.L120.90"',
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([4, 5, 6])
+					}
+				}
+			})
+		);
+		player.updateMediaTime(8);
+		expect(onRefill).toHaveBeenCalledTimes(1);
+		expect(onRefill).toHaveBeenCalledWith(208_000);
+		await player.close();
+	});
 });

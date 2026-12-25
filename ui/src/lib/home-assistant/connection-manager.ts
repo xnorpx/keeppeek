@@ -242,6 +242,7 @@ export class KeepPeekConnectionManager {
 	private buildLease(identity: string, ownedEntry: Entry, consumer: Consumer): CardLease {
 		let released = false;
 		const session = ownedEntry.session;
+		const isReleased = () => released;
 		return {
 			updateSources: (nextSources) => {
 				if (released) return;
@@ -263,55 +264,7 @@ export class KeepPeekConnectionManager {
 				consumer.eventSourceIds = [...sourceIds].slice(0, maxSources);
 				session.setEventSources?.(desiredEventSources(ownedEntry.consumers));
 			},
-			queryTimeline: (sourceId, startMs, endMs) =>
-				released || !session.queryTimeline
-					? Promise.resolve({ ranges: [], events: [] })
-					: session.queryTimeline(sourceId, startMs, endMs),
-			openTimelinePlayback: (sourceId, timestampMs, endTimeMs, playbackRate, onstatus) =>
-				released || !session.openTimelinePlayback
-					? Promise.resolve(null)
-					: session.openTimelinePlayback(sourceId, timestampMs, endTimeMs, playbackRate, onstatus),
-			setAudioMuted: (sourceId, muted) => {
-				if (!released) session.setAudioMuted?.(sourceId, muted);
-			},
-			startTalkback: (sourceId, signal) => {
-				if (released || !session.startTalkback) return Promise.resolve();
-				ownedEntry.talkbackOwner = consumer;
-				return session.startTalkback(sourceId, signal);
-			},
-			stopTalkback: () => {
-				if (released || !session.stopTalkback || ownedEntry.talkbackOwner !== consumer) {
-					return Promise.resolve();
-				}
-				ownedEntry.talkbackOwner = null;
-				return session.stopTalkback();
-			},
-			playQuickReply: (sourceId, assetId) =>
-				released || !session.playQuickReply
-					? Promise.resolve()
-					: session.playQuickReply(sourceId, assetId),
-			playChime: (sourceId, assetId) =>
-				released || !session.playChime ? Promise.resolve() : session.playChime(sourceId, assetId),
-			ptzContinuous: (sourceId, movement) =>
-				released || !session.ptzContinuous
-					? Promise.resolve()
-					: session.ptzContinuous(sourceId, movement),
-			ptzStop: (sourceId) =>
-				released || !session.ptzStop ? Promise.resolve() : session.ptzStop(sourceId),
-			listPtzPresets: (sourceId) =>
-				released || !session.listPtzPresets
-					? Promise.resolve([])
-					: session.listPtzPresets(sourceId),
-			gotoPtzPreset: (sourceId, presetId) =>
-				released || !session.gotoPtzPreset
-					? Promise.resolve()
-					: session.gotoPtzPreset(sourceId, presetId),
-			captureSnapshot: (sourceId, maxDimension) =>
-				released || !session.captureSnapshot
-					? Promise.resolve(null)
-					: session.captureSnapshot(sourceId, maxDimension),
-			getVideoStats: (key) =>
-				released || !session.getVideoStats ? Promise.resolve(null) : session.getVideoStats(key),
+			...this.buildLeaseControls(ownedEntry, consumer, session, isReleased),
 			retry: () => {
 				if (!released) session.retry();
 			},
@@ -320,6 +273,70 @@ export class KeepPeekConnectionManager {
 				released = true;
 				await this.release(identity, ownedEntry, consumer);
 			}
+		};
+	}
+
+	private buildLeaseControls(
+		ownedEntry: Entry,
+		consumer: Consumer,
+		session: SessionAdapter,
+		isReleased: () => boolean
+	): Omit<
+		CardLease,
+		'updateSources' | 'updateAudioSources' | 'updateEventSources' | 'retry' | 'release'
+	> {
+		return {
+			queryTimeline: (sourceId, startMs, endMs) =>
+				isReleased() || !session.queryTimeline
+					? Promise.resolve({ ranges: [], events: [] })
+					: session.queryTimeline(sourceId, startMs, endMs),
+			openTimelinePlayback: (sourceId, timestampMs, endTimeMs, playbackRate, onstatus) =>
+				isReleased() || !session.openTimelinePlayback
+					? Promise.resolve(null)
+					: session.openTimelinePlayback(sourceId, timestampMs, endTimeMs, playbackRate, onstatus),
+			setAudioMuted: (sourceId, muted) => {
+				if (!isReleased()) session.setAudioMuted?.(sourceId, muted);
+			},
+			startTalkback: (sourceId, signal) => {
+				if (isReleased() || !session.startTalkback) return Promise.resolve();
+				ownedEntry.talkbackOwner = consumer;
+				return session.startTalkback(sourceId, signal);
+			},
+			stopTalkback: () => {
+				if (isReleased() || !session.stopTalkback || ownedEntry.talkbackOwner !== consumer) {
+					return Promise.resolve();
+				}
+				ownedEntry.talkbackOwner = null;
+				return session.stopTalkback();
+			},
+			playQuickReply: (sourceId, assetId) =>
+				isReleased() || !session.playQuickReply
+					? Promise.resolve()
+					: session.playQuickReply(sourceId, assetId),
+			playChime: (sourceId, assetId) =>
+				isReleased() || !session.playChime
+					? Promise.resolve()
+					: session.playChime(sourceId, assetId),
+			ptzContinuous: (sourceId, movement) =>
+				isReleased() || !session.ptzContinuous
+					? Promise.resolve()
+					: session.ptzContinuous(sourceId, movement),
+			ptzStop: (sourceId) =>
+				isReleased() || !session.ptzStop ? Promise.resolve() : session.ptzStop(sourceId),
+			listPtzPresets: (sourceId) =>
+				isReleased() || !session.listPtzPresets
+					? Promise.resolve([])
+					: session.listPtzPresets(sourceId),
+			gotoPtzPreset: (sourceId, presetId) =>
+				isReleased() || !session.gotoPtzPreset
+					? Promise.resolve()
+					: session.gotoPtzPreset(sourceId, presetId),
+			captureSnapshot: (sourceId, maxDimension) =>
+				isReleased() || !session.captureSnapshot
+					? Promise.resolve(null)
+					: session.captureSnapshot(sourceId, maxDimension),
+			getVideoStats: (key) =>
+				isReleased() || !session.getVideoStats ? Promise.resolve(null) : session.getVideoStats(key)
 		};
 	}
 
