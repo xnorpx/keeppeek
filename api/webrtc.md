@@ -943,6 +943,17 @@ still available. Publication IDs are not reusable within a connection, including
 abort, or expiry. Repeating a commit for an already committed publication returns the same
 `COMMITTED` state, making commit retry idempotent.
 
+Both event ingestion paths apply bounded per-session and per-camera token buckets to protect the
+server from runaway producers:
+
+- Envelope-only `PublishEvent` rejects excess requests before storage writes with status `429`
+  (`ERROR_CODE_REJECTED`). Higher-revision metadata-only `PublishEvent` updates preserve existing
+  attachments and thumbnails rather than failing with `409`; stale or equal revisions and source
+  mismatches remain `409`.
+- `StartEventPublication` rejects excess new image publications with status `429` and
+  `EVENT_PUBLICATION_ERROR_CODE_RATE_LIMITED`. Idempotent retries of an already-started
+  publication ID are unaffected.
+
 ## Media over data channels
 
 Media over data channels is the fallback when RTP delivery is unavailable or restricted. It uses

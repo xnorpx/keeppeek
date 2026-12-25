@@ -176,6 +176,18 @@ impl Registry {
             &event,
             request.attachment_channel,
         )?;
+        if !state
+            .event_rate_limit
+            .check_image_publication(session_id, &event.source_id)
+        {
+            return Err(publication_error(
+                &request.publication_id,
+                &event.event_id,
+                proto::EventPublicationErrorCode::RateLimited,
+                None,
+                "event image publication rate limit exceeded",
+            ));
+        }
         let expires_at_ms = now_ms.saturating_add(PUBLICATION_TTL_MS);
         let mut publications = self
             .inner
@@ -2032,7 +2044,12 @@ fn publication_error(
     current_revision: Option<u64>,
     message: &'static str,
 ) -> ControlCommandError {
-    ControlCommandError::new(proto::ErrorCode::Rejected, 409, message).with_detail(
+    let status = if code == proto::EventPublicationErrorCode::RateLimited {
+        429
+    } else {
+        409
+    };
+    ControlCommandError::new(proto::ErrorCode::Rejected, status, message).with_detail(
         prost_types::Any {
             type_url: "type.googleapis.com/keeppeek.webrtc.v1.EventPublicationError".to_owned(),
             value: proto::EventPublicationError {

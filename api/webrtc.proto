@@ -4457,6 +4457,9 @@ enum EventPublicationErrorCode {
   EVENT_PUBLICATION_ERROR_CODE_STATE_INVALID = 8;
   EVENT_PUBLICATION_ERROR_CODE_STORAGE_UNAVAILABLE = 9;
   EVENT_PUBLICATION_ERROR_CODE_ATTACHMENT_COUNT_MISMATCH = 10;
+  // Returned with HTTP-style status 429 when a session or camera exceeds its
+  // image event publication rate limit.
+  EVENT_PUBLICATION_ERROR_CODE_RATE_LIMITED = 11;
 }
 
 message PublicationError {
