@@ -134,14 +134,7 @@ pub struct ExternalAnalysisMetricsSnapshot {
     pub(crate) event_publication_commit_latency_ms_p95: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WorkerMetricsSnapshot {
-    pub(crate) reports_total: u64,
-    pub(crate) keepalives_total: u64,
-    pub(crate) workers: Vec<WorkerReportSnapshot>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkerReportSnapshot {
     pub(crate) worker_id: String,
     pub(crate) worker_version: Option<String>,
@@ -156,6 +149,12 @@ pub struct WorkerReportSnapshot {
     pub(crate) frames_dropped_total: u64,
     pub(crate) decode_time_microseconds_total: u64,
     pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) gpu_handoff_time_microseconds_total: u64,
+    pub(crate) motion_time_microseconds_total: u64,
+    pub(crate) preprocessing_time_microseconds_total: u64,
+    pub(crate) result_readback_time_microseconds_total: u64,
+    pub(crate) postprocessing_time_microseconds_total: u64,
+    pub(crate) model_request_time_microseconds_total: u64,
     pub(crate) detections_total: u64,
     pub(crate) events_published_total: u64,
     pub(crate) events_rejected_total: u64,
@@ -165,21 +164,62 @@ pub struct WorkerReportSnapshot {
     pub(crate) scene_descriptions_skipped_known_total: u64,
     pub(crate) scene_descriptions_failed_total: u64,
     pub(crate) scene_description_time_microseconds_total: u64,
+    pub(crate) scene_queue_depth: u64,
+    pub(crate) scene_in_flight: bool,
+    pub(crate) last_scene_description_time_microseconds: u64,
+    pub(crate) models: Vec<WorkerModelMetricsSnapshot>,
     pub(crate) sources: Vec<WorkerSourceMetricsSnapshot>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerModelMetricsSnapshot {
+    pub(crate) model_id: String,
+    pub(crate) runs_total: u64,
+    pub(crate) items_total: u64,
+    pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) last_inference_time_microseconds: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkerSourceMetricsSnapshot {
     pub(crate) source_id: String,
+    pub(crate) state: String,
+    pub(crate) variant_id: Option<String>,
+    pub(crate) active_models: Vec<String>,
+    pub(crate) active_classes: Vec<String>,
     pub(crate) frames_decoded_total: u64,
     pub(crate) frames_inferred_total: u64,
     pub(crate) frames_dropped_total: u64,
     pub(crate) decode_time_microseconds_total: u64,
     pub(crate) inference_time_microseconds_total: u64,
+    pub(crate) gpu_handoff_time_microseconds_total: u64,
+    pub(crate) motion_time_microseconds_total: u64,
+    pub(crate) preprocessing_time_microseconds_total: u64,
+    pub(crate) result_readback_time_microseconds_total: u64,
+    pub(crate) postprocessing_time_microseconds_total: u64,
+    pub(crate) model_request_time_microseconds_total: u64,
+    pub(crate) last_decode_time_microseconds: u64,
+    pub(crate) last_inference_time_microseconds: u64,
+    pub(crate) last_gpu_handoff_time_microseconds: u64,
+    pub(crate) last_motion_time_microseconds: u64,
+    pub(crate) last_preprocessing_time_microseconds: u64,
+    pub(crate) last_result_readback_time_microseconds: u64,
+    pub(crate) last_postprocessing_time_microseconds: u64,
+    pub(crate) last_model_request_time_microseconds: u64,
+    pub(crate) latency_p50_microseconds: u64,
+    pub(crate) latency_p95_microseconds: u64,
+    pub(crate) effective_fps: f64,
     pub(crate) detections_total: u64,
     pub(crate) active_tracks: u64,
     pub(crate) faces_recognized_total: u64,
     pub(crate) faces_unknown_total: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerMetricsSnapshot {
+    pub(crate) reports_total: u64,
+    pub(crate) keepalives_total: u64,
+    pub(crate) workers: Vec<WorkerReportSnapshot>,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -196,9 +236,56 @@ struct WorkerLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerStageLabels {
+    worker_id: String,
+    stage: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerModelLabels {
+    worker_id: String,
+    model_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct WorkerSourceLabels {
     worker_id: String,
     source_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceStateLabels {
+    worker_id: String,
+    source_id: String,
+    state: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceModelLabels {
+    worker_id: String,
+    source_id: String,
+    model_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceClassLabels {
+    worker_id: String,
+    source_id: String,
+    class: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceStageLabels {
+    worker_id: String,
+    source_id: String,
+    stage: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceQuantileLabels {
+    worker_id: String,
+    source_id: String,
+    quantile: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1027,7 +1114,22 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
     let scene_skipped_known = Family::<WorkerLabels, Counter>::default();
     let scene_failed = Family::<WorkerLabels, Counter>::default();
     let scene_us = Family::<WorkerLabels, Counter>::default();
+    let scene_queue_depth = Family::<WorkerLabels, Gauge>::default();
+    let scene_in_flight = Family::<WorkerLabels, Gauge>::default();
+    let scene_last_us = Family::<WorkerLabels, Gauge>::default();
+    let stage_time_us = Family::<WorkerStageLabels, Counter>::default();
+    let model_runs = Family::<WorkerModelLabels, Counter>::default();
+    let model_items = Family::<WorkerModelLabels, Counter>::default();
+    let model_infer_us = Family::<WorkerModelLabels, Counter>::default();
+    let model_last_infer_us = Family::<WorkerModelLabels, Gauge>::default();
 
+    let src_state = Family::<WorkerSourceStateLabels, Gauge>::default();
+    let src_active_model = Family::<WorkerSourceModelLabels, Gauge>::default();
+    let src_active_class = Family::<WorkerSourceClassLabels, Gauge>::default();
+    let src_effective_fps = Family::<WorkerSourceLabels, FloatGauge>::default();
+    let src_latency_us = Family::<WorkerSourceQuantileLabels, Gauge>::default();
+    let src_stage_us = Family::<WorkerSourceStageLabels, Counter>::default();
+    let src_last_stage_us = Family::<WorkerSourceStageLabels, Gauge>::default();
     let src_frames_decoded = Family::<WorkerSourceLabels, Counter>::default();
     let src_frames_inferred = Family::<WorkerSourceLabels, Counter>::default();
     let src_frames_dropped = Family::<WorkerSourceLabels, Counter>::default();
@@ -1110,12 +1212,168 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
         scene_us
             .get_or_create(&labels)
             .inc_by(worker.scene_description_time_microseconds_total);
+        scene_queue_depth
+            .get_or_create(&labels)
+            .set(saturating_i64(worker.scene_queue_depth));
+        scene_in_flight
+            .get_or_create(&labels)
+            .set(i64::from(worker.scene_in_flight));
+        scene_last_us.get_or_create(&labels).set(saturating_i64(
+            worker.last_scene_description_time_microseconds,
+        ));
+
+        for (stage, value) in [
+            ("decode", worker.decode_time_microseconds_total),
+            ("gpu_handoff", worker.gpu_handoff_time_microseconds_total),
+            ("motion", worker.motion_time_microseconds_total),
+            (
+                "preprocessing",
+                worker.preprocessing_time_microseconds_total,
+            ),
+            ("inference", worker.inference_time_microseconds_total),
+            (
+                "result_readback",
+                worker.result_readback_time_microseconds_total,
+            ),
+            (
+                "postprocessing",
+                worker.postprocessing_time_microseconds_total,
+            ),
+            (
+                "model_request",
+                worker.model_request_time_microseconds_total,
+            ),
+            (
+                "scene_description",
+                worker.scene_description_time_microseconds_total,
+            ),
+        ] {
+            stage_time_us
+                .get_or_create(&WorkerStageLabels {
+                    worker_id: worker.worker_id.clone(),
+                    stage,
+                })
+                .inc_by(value);
+        }
+
+        for model in &worker.models {
+            let model_labels = WorkerModelLabels {
+                worker_id: worker.worker_id.clone(),
+                model_id: model.model_id.clone(),
+            };
+            model_runs
+                .get_or_create(&model_labels)
+                .inc_by(model.runs_total);
+            model_items
+                .get_or_create(&model_labels)
+                .inc_by(model.items_total);
+            model_infer_us
+                .get_or_create(&model_labels)
+                .inc_by(model.inference_time_microseconds_total);
+            model_last_infer_us
+                .get_or_create(&model_labels)
+                .set(saturating_i64(model.last_inference_time_microseconds));
+        }
 
         for source in &worker.sources {
             let source_labels = WorkerSourceLabels {
                 worker_id: worker.worker_id.clone(),
                 source_id: source.source_id.clone(),
             };
+            src_state
+                .get_or_create(&WorkerSourceStateLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    state: source.state.clone(),
+                })
+                .set(1);
+            for model_id in &source.active_models {
+                src_active_model
+                    .get_or_create(&WorkerSourceModelLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        model_id: model_id.clone(),
+                    })
+                    .set(1);
+            }
+            for class in &source.active_classes {
+                src_active_class
+                    .get_or_create(&WorkerSourceClassLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        class: class.clone(),
+                    })
+                    .set(1);
+            }
+            src_effective_fps
+                .get_or_create(&source_labels)
+                .set(source.effective_fps);
+            src_latency_us
+                .get_or_create(&WorkerSourceQuantileLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    quantile: "p50",
+                })
+                .set(saturating_i64(source.latency_p50_microseconds));
+            src_latency_us
+                .get_or_create(&WorkerSourceQuantileLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    quantile: "p95",
+                })
+                .set(saturating_i64(source.latency_p95_microseconds));
+            for (stage, total_us, last_us) in [
+                (
+                    "decode",
+                    source.decode_time_microseconds_total,
+                    source.last_decode_time_microseconds,
+                ),
+                (
+                    "gpu_handoff",
+                    source.gpu_handoff_time_microseconds_total,
+                    source.last_gpu_handoff_time_microseconds,
+                ),
+                (
+                    "motion",
+                    source.motion_time_microseconds_total,
+                    source.last_motion_time_microseconds,
+                ),
+                (
+                    "preprocessing",
+                    source.preprocessing_time_microseconds_total,
+                    source.last_preprocessing_time_microseconds,
+                ),
+                (
+                    "inference",
+                    source.inference_time_microseconds_total,
+                    source.last_inference_time_microseconds,
+                ),
+                (
+                    "result_readback",
+                    source.result_readback_time_microseconds_total,
+                    source.last_result_readback_time_microseconds,
+                ),
+                (
+                    "postprocessing",
+                    source.postprocessing_time_microseconds_total,
+                    source.last_postprocessing_time_microseconds,
+                ),
+                (
+                    "model_request",
+                    source.model_request_time_microseconds_total,
+                    source.last_model_request_time_microseconds,
+                ),
+            ] {
+                let stage_labels = WorkerSourceStageLabels {
+                    worker_id: worker.worker_id.clone(),
+                    source_id: source.source_id.clone(),
+                    stage,
+                };
+                src_stage_us.get_or_create(&stage_labels).inc_by(total_us);
+                src_last_stage_us
+                    .get_or_create(&stage_labels)
+                    .set(saturating_i64(last_us));
+            }
             src_frames_decoded
                 .get_or_create(&source_labels)
                 .inc_by(source.frames_decoded_total);
@@ -1302,6 +1560,81 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
         "external_analysis_worker_source_active_tracks",
         "Current active tracks per worker and source",
         src_active_tracks,
+    );
+    registry.register(
+        "external_analysis_worker_scene_queue_depth",
+        "Current pending scene description jobs on the external analysis worker",
+        scene_queue_depth,
+    );
+    registry.register(
+        "external_analysis_worker_scene_in_flight",
+        "Whether the external analysis worker is currently executing a scene description (1=yes, 0=no)",
+        scene_in_flight,
+    );
+    registry.register(
+        "external_analysis_worker_last_scene_description_time_microseconds",
+        "Duration of the most recent scene description in microseconds",
+        scene_last_us,
+    );
+    registry.register(
+        "external_analysis_worker_stage_time_microseconds",
+        "Cumulative pipeline stage time reported by the external analysis worker",
+        stage_time_us,
+    );
+    registry.register(
+        "external_analysis_worker_model_runs",
+        "Cumulative invocations per worker and model",
+        model_runs,
+    );
+    registry.register(
+        "external_analysis_worker_model_items",
+        "Cumulative items processed per worker and model",
+        model_items,
+    );
+    registry.register(
+        "external_analysis_worker_model_inference_time_microseconds",
+        "Cumulative inference time in microseconds per worker and model",
+        model_infer_us,
+    );
+    registry.register(
+        "external_analysis_worker_model_last_inference_time_microseconds",
+        "Most recent inference duration in microseconds per worker and model",
+        model_last_infer_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_state",
+        "Current runtime state of each source assigned to an external analysis worker",
+        src_state,
+    );
+    registry.register(
+        "external_analysis_worker_source_active_model",
+        "Models currently active on each worker source",
+        src_active_model,
+    );
+    registry.register(
+        "external_analysis_worker_source_active_class",
+        "Object classes with active tracks on each worker source",
+        src_active_class,
+    );
+    registry.register(
+        "external_analysis_worker_source_effective_fps",
+        "Recent effective detection frame rate per worker and source",
+        src_effective_fps,
+    );
+    registry.register(
+        "external_analysis_worker_source_latency_microseconds",
+        "Recent fresh detection latency quantiles in microseconds per worker and source",
+        src_latency_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_stage_time_microseconds",
+        "Cumulative pipeline stage time in microseconds per worker and source",
+        src_stage_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_last_stage_time_microseconds",
+        "Most recent pipeline stage duration in microseconds per worker and source",
+        src_last_stage_us,
     );
 }
 

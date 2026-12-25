@@ -325,6 +325,12 @@ fn renders_external_analysis_worker_and_source_metrics() {
                     frames_dropped_total: 3,
                     decode_time_microseconds_total: 500_000,
                     inference_time_microseconds_total: 1_200_000,
+                    gpu_handoff_time_microseconds_total: 40_000,
+                    motion_time_microseconds_total: 30_000,
+                    preprocessing_time_microseconds_total: 60_000,
+                    result_readback_time_microseconds_total: 15_000,
+                    postprocessing_time_microseconds_total: 80_000,
+                    model_request_time_microseconds_total: 1_275_000,
                     detections_total: 18,
                     events_published_total: 5,
                     events_rejected_total: 1,
@@ -334,13 +340,44 @@ fn renders_external_analysis_worker_and_source_metrics() {
                     scene_descriptions_skipped_known_total: 6,
                     scene_descriptions_failed_total: 0,
                     scene_description_time_microseconds_total: 1_700_000,
+                    scene_queue_depth: 1,
+                    scene_in_flight: true,
+                    last_scene_description_time_microseconds: 834_000,
+                    models: vec![super::WorkerModelMetricsSnapshot {
+                        model_id: "rtdetrv4".to_owned(),
+                        runs_total: 120,
+                        items_total: 120,
+                        inference_time_microseconds_total: 1_200_000,
+                        last_inference_time_microseconds: 9_800,
+                    }],
                     sources: vec![super::WorkerSourceMetricsSnapshot {
                         source_id: "cam-front".to_owned(),
+                        state: "detecting".to_owned(),
+                        variant_id: Some("sub".to_owned()),
+                        active_models: vec!["rtdetrv4".to_owned()],
+                        active_classes: vec!["person".to_owned()],
                         frames_decoded_total: 240,
                         frames_inferred_total: 120,
                         frames_dropped_total: 3,
                         decode_time_microseconds_total: 500_000,
                         inference_time_microseconds_total: 1_200_000,
+                        gpu_handoff_time_microseconds_total: 40_000,
+                        motion_time_microseconds_total: 30_000,
+                        preprocessing_time_microseconds_total: 60_000,
+                        result_readback_time_microseconds_total: 15_000,
+                        postprocessing_time_microseconds_total: 80_000,
+                        model_request_time_microseconds_total: 1_275_000,
+                        last_decode_time_microseconds: 2_100,
+                        last_inference_time_microseconds: 9_800,
+                        last_gpu_handoff_time_microseconds: 300,
+                        last_motion_time_microseconds: 250,
+                        last_preprocessing_time_microseconds: 500,
+                        last_result_readback_time_microseconds: 120,
+                        last_postprocessing_time_microseconds: 650,
+                        last_model_request_time_microseconds: 10_420,
+                        latency_p50_microseconds: 11_500,
+                        latency_p95_microseconds: 16_800,
+                        effective_fps: 14.5,
                         detections_total: 18,
                         active_tracks: 2,
                         faces_recognized_total: 6,
@@ -373,9 +410,98 @@ fn renders_external_analysis_worker_and_source_metrics() {
         "keeppeek_external_analysis_worker_scene_descriptions_skipped_known_total{worker_id=\"worker-1\",backend=\"cuda\"} 6\n"
     ));
     assert!(output.contains(
+        "keeppeek_external_analysis_worker_scene_queue_depth{worker_id=\"worker-1\",backend=\"cuda\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_scene_in_flight{worker_id=\"worker-1\",backend=\"cuda\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_last_scene_description_time_microseconds{worker_id=\"worker-1\",backend=\"cuda\"} 834000\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_stage_time_microseconds_total{worker_id=\"worker-1\",stage=\"preprocessing\"} 60000\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_stage_time_microseconds_total{worker_id=\"worker-1\",stage=\"scene_description\"} 1700000\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_model_runs_total{worker_id=\"worker-1\",model_id=\"rtdetrv4\"} 120\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_model_last_inference_time_microseconds{worker_id=\"worker-1\",model_id=\"rtdetrv4\"} 9800\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_state{worker_id=\"worker-1\",source_id=\"cam-front\",state=\"detecting\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_active_model{worker_id=\"worker-1\",source_id=\"cam-front\",model_id=\"rtdetrv4\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_active_class{worker_id=\"worker-1\",source_id=\"cam-front\",class=\"person\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_effective_fps{worker_id=\"worker-1\",source_id=\"cam-front\"} 14.5\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_latency_microseconds{worker_id=\"worker-1\",source_id=\"cam-front\",quantile=\"p50\"} 11500\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_latency_microseconds{worker_id=\"worker-1\",source_id=\"cam-front\",quantile=\"p95\"} 16800\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_stage_time_microseconds_total{worker_id=\"worker-1\",source_id=\"cam-front\",stage=\"postprocessing\"} 80000\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_last_stage_time_microseconds{worker_id=\"worker-1\",source_id=\"cam-front\",stage=\"inference\"} 9800\n"
+    ));
+    assert!(output.contains(
         "keeppeek_external_analysis_worker_source_detections_total{worker_id=\"worker-1\",source_id=\"cam-front\"} 18\n"
     ));
     assert!(output.contains(
         "keeppeek_external_analysis_worker_source_active_tracks{worker_id=\"worker-1\",source_id=\"cam-front\"} 2\n"
     ));
+}
+
+#[test]
+fn handles_worker_metric_defaults_escaping_and_extreme_values() {
+    let health = fixtures::health();
+    let output = super::encode_health_with_events(
+        &health,
+        super::HealthMetricSnapshots {
+            worker_metrics: Some(super::WorkerMetricsSnapshot {
+                reports_total: u64::MAX,
+                keepalives_total: 0,
+                workers: vec![super::WorkerReportSnapshot {
+                    worker_id: "worker-\"a\"\\1".to_owned(),
+                    worker_version: None,
+                    keepalive: false,
+                    uptime_seconds: u64::MAX,
+                    memory_bytes: u64::MAX,
+                    active_sources: 1,
+                    compute_backend: "unknown".to_owned(),
+                    frames_decoded_total: u64::MAX,
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        },
+        &[],
+    )
+    .expect("worker edge-case metrics encode");
+
+    assert!(output.contains(&format!(
+        "keeppeek_external_analysis_worker_reports_total {}\n",
+        u64::MAX
+    )));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_info{worker_id=\"worker-\\\"a\\\"\\\\1\",version=\"unknown\",backend=\"unknown\"} 1\n"
+    ));
+    assert!(output.contains(&format!(
+        "keeppeek_external_analysis_worker_uptime_seconds{{worker_id=\"worker-\\\"a\\\"\\\\1\",backend=\"unknown\"}} {}\n",
+        i64::MAX
+    )));
+    assert!(output.contains(&format!(
+        "keeppeek_external_analysis_worker_frames_decoded_total{{worker_id=\"worker-\\\"a\\\"\\\\1\",backend=\"unknown\"}} {}\n",
+        u64::MAX
+    )));
 }

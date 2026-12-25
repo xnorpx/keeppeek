@@ -2202,6 +2202,18 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   if any overlapping finalized recording is already claimed for cleanup/eviction, creation fails
   without persisting an unprotected pin. `delete` removes the pin and clears protection on
   overlapping recordings only when no remaining pin or manual protection covers them.
+- **External analysis worker metrics (`ReportWorkerMetrics`, tag `42`)**:
+  Administrator-only fire-and-forget command (returns empty `Ok`) that lets an external analysis
+  worker report what it is currently working on (per-source `state`, `variant_id`, `active_models`,
+  `active_classes`, active tracks, scene queue depth, and `scene_in_flight`), cumulative counters,
+  per-model runs/items/timings (`WorkerModelMetrics`), cumulative and latest per-stage timings
+  (`decode`, `gpu_handoff`, `motion`, `preprocessing`, `inference`, `result_readback`,
+  `postprocessing`, `model_request`, `scene_description`), and per-source rolling `effective_fps`
+  and p50/p95 latency every ~60 seconds. Each report replaces the worker's stored snapshot keyed
+  by `worker_id` (reconnecting transfers ownership to the new session; idle `keepalive = true`
+  reports must still carry current cumulative totals). Transient `Rejected` (`409`) errors during
+  concurrent session admission are retryable. Active entries (fresh within 180s) are exported on
+  KeepPeek's Prometheus `/metrics` endpoint under `external_analysis_worker_*`.
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).

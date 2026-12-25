@@ -18626,6 +18626,7 @@ mod tests {
             control_request::Command::MqttIntegrationCommand(
                 proto::MqttIntegrationCommand::default(),
             ),
+            control_request::Command::ReportWorkerMetrics(proto::ReportWorkerMetrics::default()),
             control_request::Command::LoggingCommand(proto::LoggingCommand::default()),
             control_request::Command::ServerCommand(proto::ServerCommand::default()),
             control_request::Command::HealthCommand(proto::HealthCommand::default()),

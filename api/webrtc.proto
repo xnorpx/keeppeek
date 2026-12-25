@@ -6398,6 +6398,10 @@ message RetentionBookmarkResult {
   }
 }
 
+// Replaces the worker's latest cumulative metrics snapshot (Administrator only).
+// Idle keepalive reports (`keepalive = true`) replace the stored snapshot too, so
+// callers must continue sending current cumulative totals. Callers should treat
+// transient `Rejected` (409) errors during concurrent session admission as retryable.
 message ReportWorkerMetrics {
   string worker_id = 1;
   optional string worker_version = 2;
@@ -6421,6 +6425,16 @@ message ReportWorkerMetrics {
   uint64 scene_descriptions_failed_total = 20;
   uint64 scene_description_time_microseconds_total = 21;
   repeated WorkerSourceMetrics sources = 22;
+  uint64 gpu_handoff_time_microseconds_total = 23;
+  uint64 motion_time_microseconds_total = 24;
+  uint64 preprocessing_time_microseconds_total = 25;
+  uint64 result_readback_time_microseconds_total = 26;
+  uint64 postprocessing_time_microseconds_total = 27;
+  uint64 model_request_time_microseconds_total = 28;
+  uint32 scene_queue_depth = 29;
+  bool scene_in_flight = 30;
+  uint64 last_scene_description_time_microseconds = 31;
+  repeated WorkerModelMetrics models = 32;
 }
 
 message WorkerSourceMetrics {
@@ -6434,4 +6448,33 @@ message WorkerSourceMetrics {
   uint32 active_tracks = 8;
   uint64 faces_recognized_total = 9;
   uint64 faces_unknown_total = 10;
+  string state = 11;
+  optional string variant_id = 12;
+  repeated string active_models = 13;
+  repeated string active_classes = 14;
+  uint64 gpu_handoff_time_microseconds_total = 15;
+  uint64 motion_time_microseconds_total = 16;
+  uint64 preprocessing_time_microseconds_total = 17;
+  uint64 result_readback_time_microseconds_total = 18;
+  uint64 postprocessing_time_microseconds_total = 19;
+  uint64 model_request_time_microseconds_total = 20;
+  uint64 last_decode_time_microseconds = 21;
+  uint64 last_inference_time_microseconds = 22;
+  uint64 last_gpu_handoff_time_microseconds = 23;
+  uint64 last_motion_time_microseconds = 24;
+  uint64 last_preprocessing_time_microseconds = 25;
+  uint64 last_result_readback_time_microseconds = 26;
+  uint64 last_postprocessing_time_microseconds = 27;
+  uint64 last_model_request_time_microseconds = 28;
+  uint64 latency_p50_microseconds = 29;
+  uint64 latency_p95_microseconds = 30;
+  float effective_fps = 31;
+}
+
+message WorkerModelMetrics {
+  string model_id = 1;
+  uint64 runs_total = 2;
+  uint64 items_total = 3;
+  uint64 inference_time_microseconds_total = 4;
+  uint64 last_inference_time_microseconds = 5;
 }
