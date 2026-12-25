@@ -2388,11 +2388,11 @@ impl ServerControlHandler {
         })?;
         validate_client_id(&event.event_id, "event ID")?;
         validate_client_id(&event.source_id, "event source ID")?;
-        if event.revision != 1 {
+        if event.revision == 0 {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
                 400,
-                "envelope-only event revision must be one",
+                "published event revision must be at least one",
             ));
         }
         if event.subscription_id.is_some() || !event.attachments.is_empty() {
@@ -2522,6 +2522,26 @@ impl ServerControlHandler {
             })
             .filter(|stream| matches!(*stream, "main" | "sub"))
             .map(str::to_owned);
+        let object = event
+            .object
+            .as_ref()
+            .map(event_publication::proto_event_object_to_metadata)
+            .transpose()
+            .map_err(|message| {
+                ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, message)
+            })?;
+        let related_objects =
+            event_publication::proto_related_objects_to_metadata(&event.related_objects).map_err(
+                |message| ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, message),
+            )?;
+        let scene = event
+            .scene
+            .as_ref()
+            .map(event_publication::proto_scene_to_metadata)
+            .transpose()
+            .map_err(|message| {
+                ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, message)
+            })?;
         let icon =
             crate::storage::metadata::event_icon(event.icon_key.as_deref(), &event.event_type);
         let published_event = event.clone();
@@ -2545,6 +2565,9 @@ impl ServerControlHandler {
             icon_key: icon.key.to_owned(),
             rejected_icon_key: icon.rejected,
             thumbnail_filename: None,
+            object,
+            related_objects,
+            scene,
         };
         let events = self.state.events.as_ref().ok_or_else(|| {
             ControlCommandError::new(
@@ -2560,21 +2583,41 @@ impl ServerControlHandler {
                 format!("unable to read existing event: {error}"),
             )
         })? {
-            return if existing == stored_event {
+            if existing == stored_event {
                 if let Err(error) = self.forward_published_event(&existing, start_time_ms) {
                     tracing::warn!(
                         message = %error.message,
                         "committed event MQTT retry failed"
                     );
                 }
-                Ok(())
-            } else {
-                Err(ControlCommandError::new(
+                return Ok(());
+            }
+            if stored_event.revision <= existing.revision
+                || stored_event.camera_id != existing.camera_id
+                || stored_event.source != existing.source
+            {
+                return Err(ControlCommandError::new(
                     proto::ErrorCode::Rejected,
                     409,
                     "event ID already exists with different content",
-                ))
-            };
+                ));
+            }
+            events.insert(stored_event.clone()).map_err(|error| {
+                ControlCommandError::new(
+                    proto::ErrorCode::Unavailable,
+                    503,
+                    format!("unable to update published event: {error}"),
+                )
+            })?;
+            self.route_committed_event(published_event, stored_event, None);
+            return Ok(());
+        }
+        if stored_event.revision != 1 {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "new published event revision must be one",
+            ));
         }
         events.insert(stored_event.clone()).map_err(|error| {
             ControlCommandError::new(
@@ -8431,6 +8474,19 @@ fn query_stored_events(
                     rejected_icon_key: event.rejected_icon_key,
                     bounding_box_attachment_id: event.bbox_attachment_id,
                     image_availability,
+                    object: event
+                        .object
+                        .as_ref()
+                        .map(event_publication::metadata_event_object_to_proto),
+                    related_objects: event
+                        .related_objects
+                        .iter()
+                        .map(event_publication::metadata_event_object_to_proto)
+                        .collect(),
+                    scene: event
+                        .scene
+                        .as_ref()
+                        .map(event_publication::metadata_scene_to_proto),
                 },
                 attachment: stored_attachment,
             });
@@ -21860,6 +21916,9 @@ mod tests {
             rejected_icon_key: None,
             bounding_box_attachment_id: None,
             image_availability: proto::EventImageAvailability::None as i32,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         };
         let request = proto::Request {
             request_id: 41,
@@ -21925,6 +21984,186 @@ mod tests {
             stored.rejected_icon_key.as_deref(),
             Some("<svg?onload=alert(1)>")
         );
+
+        drop(handler);
+        drop(handle);
+        drop(catalog);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn publish_event_accepts_monotonic_revisions_with_object_and_scene() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-publish-event-revisions-{}",
+            rand::random::<u64>()
+        ));
+        let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        let events = EventStore::new(handle.clone(), &directory.join("thumbnails"), 0).unwrap();
+        let mut state = media_test_state();
+        state.events = Some(events);
+        state.catalog = Some(handle.clone());
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(SessionId::from_u64(7), local_test_session());
+        state.webrtc.live().publish(
+            crate::webrtc::Source {
+                camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                stream: StreamKind::Sub,
+            },
+            crate::storage::VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            bytes::Bytes::from_static(&[0, 0, 0, 1]),
+        );
+        let handler = test_control_handler(state);
+        let base_event =
+            |revision: u64, object: proto::EventObject, scene: Option<proto::SceneDescription>| {
+                proto::Event {
+                    event_id: "detector-event-rev-1".to_owned(),
+                    revision,
+                    source_id: "127.0.0.1".to_owned(),
+                    media_kind: Some(proto::MediaKind::Video as i32),
+                    origin: proto::EventOrigin::Keeppeek as i32,
+                    event_type: "person".to_owned(),
+                    start_time: Some(millis_timestamp(20_000)),
+                    end_time: None,
+                    confidence: Some(0.92),
+                    bounding_box: Some(proto::EventBoundingBox {
+                        x: 0.1,
+                        y: 0.2,
+                        width: 0.3,
+                        height: 0.5,
+                    }),
+                    zone: Some("porch".to_owned()),
+                    text: None,
+                    payload: None,
+                    attachments: Vec::new(),
+                    source_session_id: Some(camera_source_session_id("127.0.0.1", 0)),
+                    subscription_id: None,
+                    canonical_attachment_id: None,
+                    icon_key: None,
+                    rejected_icon_key: None,
+                    bounding_box_attachment_id: None,
+                    image_availability: proto::EventImageAvailability::None as i32,
+                    object: Some(object),
+                    related_objects: Vec::new(),
+                    scene,
+                }
+            };
+        let send = |request_id: u64, event: proto::Event| {
+            handler.handle_for_session(
+                SessionId::from_u64(7),
+                proto::Request {
+                    request_id,
+                    command: Some(control_request::Command::PublishEvent(
+                        proto::PublishEvent { event: Some(event) },
+                    )),
+                },
+            )
+        };
+
+        let rev1_obj = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: None,
+            confidence: Some(0.92),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::NotEvaluated as i32,
+                person_id: None,
+                name: None,
+                match_confidence: None,
+                face_box: None,
+            })),
+        };
+        assert!(matches!(
+            send(1, base_event(1, rev1_obj, None)).response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+
+        let rev2_obj = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: Some("Alice".to_owned()),
+            confidence: Some(0.94),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::Known as i32,
+                person_id: Some("p-alice".to_owned()),
+                name: Some("Alice".to_owned()),
+                match_confidence: Some(0.89),
+                face_box: Some(proto::EventBoundingBox {
+                    x: 0.2,
+                    y: 0.25,
+                    width: 0.1,
+                    height: 0.12,
+                }),
+            })),
+        };
+        assert!(matches!(
+            send(2, base_event(2, rev2_obj.clone(), None))
+                .response
+                .result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let face_search = {
+            let mut query = crate::storage::EventTextSearchQuery::new("alice", "sub", 0, 60_000);
+            query.field = Some(crate::storage::EventSearchField::FaceName);
+            handle.search_event_text(query).unwrap()
+        };
+        assert_eq!(face_search.hits.len(), 1);
+        assert_eq!(face_search.hits[0].event_id, "detector-event-rev-1");
+
+        let scene = proto::SceneDescription {
+            summary: "Alice left a box at the door".to_owned(),
+            detail: Some("She placed a cardboard parcel on the porch mat.".to_owned()),
+            tags: vec!["delivery".to_owned()],
+            model_id: Some("qwen3-vl-2b-instruct".to_owned()),
+            generated_at: Some(millis_timestamp(22_000)),
+        };
+        assert!(matches!(
+            send(3, base_event(3, rev2_obj, Some(scene)))
+                .response
+                .result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let stored = handle.event_by_id("detector-event-rev-1").unwrap().unwrap();
+        assert_eq!(stored.revision, 3);
+        assert_eq!(
+            stored.object.as_ref().and_then(|o| o.label.as_deref()),
+            Some("Alice")
+        );
+        assert_eq!(
+            stored.scene.as_ref().map(|s| s.summary.as_str()),
+            Some("Alice left a box at the door")
+        );
+        for term in ["delivery", "box"] {
+            let mut query = crate::storage::EventTextSearchQuery::new(term, "sub", 0, 60_000);
+            query.field = Some(crate::storage::EventSearchField::Text);
+            let hits = handle.search_event_text(query).unwrap();
+            assert_eq!(hits.hits.len(), 1);
+        }
+
+        // Stale revision with different content must be rejected.
+        let stale_obj = proto::EventObject {
+            class_name: "person".to_owned(),
+            label: Some("unknown".to_owned()),
+            confidence: Some(0.9),
+            bounding_box: None,
+            details: Some(proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: proto::PersonIdentityStatus::Unknown as i32,
+                person_id: None,
+                name: None,
+                match_confidence: None,
+                face_box: None,
+            })),
+        };
+        assert!(matches!(
+            send(4, base_event(2, stale_obj, None)).response.result,
+            Some(control_response::Result::Error(_))
+        ));
 
         drop(handler);
         drop(handle);
@@ -22663,6 +22902,9 @@ mod tests {
                 icon_key: "motion".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         let mut foreign_revision = start.clone();
@@ -22972,6 +23214,9 @@ mod tests {
                 icon_key: "motion".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         let mut state = media_test_state();
@@ -23253,6 +23498,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: Some("face-1.jpg".to_owned()),
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         handle
@@ -24812,6 +25060,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         let mut export_event = event_store.event_by_id("export-event").unwrap().unwrap();
@@ -28512,6 +28763,9 @@ mod tests {
                     icon_key: "person".to_owned(),
                     rejected_icon_key: None,
                     thumbnail_filename: None,
+                    object: None,
+                    related_objects: Vec::new(),
+                    scene: None,
                 })
                 .unwrap();
         }

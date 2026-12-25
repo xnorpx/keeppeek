@@ -2653,6 +2653,62 @@ message Event {
   // Attachment whose image coordinate space owns bounding_box.
   optional string bounding_box_attachment_id = 20;
   EventImageAvailability image_availability = 21;
+  optional EventObject object = 22;
+  repeated EventObject related_objects = 23;
+  optional SceneDescription scene = 24;
+}
+
+message EventObject {
+  string class_name = 1;
+  optional string label = 2;
+  optional double confidence = 3;
+  optional EventBoundingBox bounding_box = 4;
+  oneof details {
+    PersonDetails person = 10;
+    VehicleDetails vehicle = 11;
+    AnimalDetails animal = 12;
+    PackageDetails package = 13;
+  }
+}
+
+enum PersonIdentityStatus {
+  PERSON_IDENTITY_STATUS_UNSPECIFIED = 0;
+  PERSON_IDENTITY_STATUS_NOT_EVALUATED = 1;
+  PERSON_IDENTITY_STATUS_UNKNOWN = 2;
+  PERSON_IDENTITY_STATUS_KNOWN = 3;
+}
+
+message PersonDetails {
+  PersonIdentityStatus identity_status = 1;
+  optional string person_id = 2;
+  optional string name = 3;
+  optional double match_confidence = 4;
+  optional EventBoundingBox face_box = 5;
+}
+
+message VehicleDetails {
+  optional string license_plate = 1;
+  optional string color = 2;
+  optional string make = 3;
+  optional string model = 4;
+}
+
+message AnimalDetails {
+  optional string species = 1;
+  optional string name = 2;
+}
+
+message PackageDetails {
+  optional string carrier = 1;
+  optional string state = 2;
+}
+
+message SceneDescription {
+  string summary = 1;
+  optional string detail = 2;
+  repeated string tags = 3;
+  optional string model_id = 4;
+  optional google.protobuf.Timestamp generated_at = 5;
 }
 
 message EventAttachmentDescriptor {

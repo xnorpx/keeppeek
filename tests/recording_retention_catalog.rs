@@ -81,6 +81,9 @@ fn event(id: &str, kind: &str) -> TimelineEvent {
         icon_key: "motion".into(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

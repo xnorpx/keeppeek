@@ -7,7 +7,11 @@ use super::{
 use crate::{
     api::proto::{self, event_publication_command},
     storage::events::{PublishedImageCommit, PublishedImageCommitError},
-    storage::metadata::{EventAttachment, EventSource, TimelineEvent},
+    storage::metadata::{
+        AnimalDetails, EventAttachment, EventObject, EventObjectDetails, EventSource,
+        PackageDetails, PersonDetails, PersonIdentityStatus, SceneDescription, TimelineEvent,
+        VehicleDetails,
+    },
     webrtc::SessionId,
 };
 use prost::Message as _;
@@ -1158,6 +1162,44 @@ fn timeline_event(event: &proto::Event) -> Result<TimelineEvent, ControlCommandE
             })
         })
         .collect::<Result<Vec<_>, ControlCommandError>>()?;
+    let object = event
+        .object
+        .as_ref()
+        .map(proto_event_object_to_metadata)
+        .transpose()
+        .map_err(|message| {
+            publication_error(
+                "",
+                &event.event_id,
+                proto::EventPublicationErrorCode::EventInvalid,
+                None,
+                message,
+            )
+        })?;
+    let related_objects =
+        proto_related_objects_to_metadata(&event.related_objects).map_err(|message| {
+            publication_error(
+                "",
+                &event.event_id,
+                proto::EventPublicationErrorCode::EventInvalid,
+                None,
+                message,
+            )
+        })?;
+    let scene = event
+        .scene
+        .as_ref()
+        .map(proto_scene_to_metadata)
+        .transpose()
+        .map_err(|message| {
+            publication_error(
+                "",
+                &event.event_id,
+                proto::EventPublicationErrorCode::EventInvalid,
+                None,
+                message,
+            )
+        })?;
     let icon = crate::storage::metadata::event_icon(event.icon_key.as_deref(), &event.event_type);
     Ok(TimelineEvent {
         id: event.event_id.clone(),
@@ -1194,6 +1236,9 @@ fn timeline_event(event: &proto::Event) -> Result<TimelineEvent, ControlCommandE
         icon_key: icon.key.to_owned(),
         rejected_icon_key: icon.rejected,
         thumbnail_filename: None,
+        object,
+        related_objects,
+        scene,
     })
 }
 
@@ -1329,10 +1374,292 @@ fn validate_event_values(
         || invalid_confidence
         || invalid_box
         || !text_and_payload_valid(event)
+        || event
+            .object
+            .as_ref()
+            .is_some_and(|object| proto_event_object_to_metadata(object).is_err())
+        || proto_related_objects_to_metadata(&event.related_objects).is_err()
+        || event
+            .scene
+            .as_ref()
+            .is_some_and(|scene| proto_scene_to_metadata(scene).is_err())
     {
         return Err(invalid_event());
     }
     Ok(())
+}
+
+const MAX_OBJECT_CLASS_CHARS: usize = 64;
+const MAX_OBJECT_LABEL_CHARS: usize = 80;
+const MAX_RELATED_OBJECTS: usize = 16;
+const MAX_SCENE_SUMMARY_CHARS: usize = 256;
+const MAX_SCENE_DETAIL_CHARS: usize = 2048;
+const MAX_SCENE_TAGS: usize = 16;
+const MAX_SCENE_TAG_CHARS: usize = 64;
+const MAX_SCENE_MODEL_ID_CHARS: usize = 128;
+
+fn valid_unit_score(value: f64) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value)
+}
+
+fn convert_bbox(bbox: &proto::EventBoundingBox) -> Result<[f32; 4], &'static str> {
+    let values = [bbox.x, bbox.y, bbox.width, bbox.height];
+    if values
+        .into_iter()
+        .any(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+        || bbox.x + bbox.width > 1.0
+        || bbox.y + bbox.height > 1.0
+    {
+        return Err("event object bounding box must be normalized within the frame");
+    }
+    Ok(values)
+}
+
+fn bounded_optional_text(
+    value: &Option<String>,
+    max_chars: usize,
+    error: &'static str,
+) -> Result<Option<String>, &'static str> {
+    match value.as_deref() {
+        Some(text) if text.chars().count() > max_chars => Err(error),
+        Some(text) => Ok(Some(text.to_owned())),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn proto_related_objects_to_metadata(
+    objects: &[proto::EventObject],
+) -> Result<Vec<EventObject>, &'static str> {
+    if objects.len() > MAX_RELATED_OBJECTS {
+        return Err("event has too many related objects");
+    }
+    objects.iter().map(proto_event_object_to_metadata).collect()
+}
+
+pub(super) fn proto_event_object_to_metadata(
+    object: &proto::EventObject,
+) -> Result<EventObject, &'static str> {
+    if object.class_name.trim().is_empty()
+        || object.class_name.chars().count() > MAX_OBJECT_CLASS_CHARS
+    {
+        return Err("event object class_name must be 1 to 64 characters");
+    }
+    let label = bounded_optional_text(
+        &object.label,
+        MAX_OBJECT_LABEL_CHARS,
+        "event object label is too long",
+    )?;
+    if object
+        .confidence
+        .is_some_and(|score| !valid_unit_score(score))
+    {
+        return Err("event object confidence must be between zero and one");
+    }
+    let bounding_box = object.bounding_box.as_ref().map(convert_bbox).transpose()?;
+    let details = match object.details.as_ref() {
+        Some(proto::event_object::Details::Person(person)) => {
+            let identity_status =
+                match proto::PersonIdentityStatus::try_from(person.identity_status) {
+                    Ok(proto::PersonIdentityStatus::NotEvaluated) => {
+                        PersonIdentityStatus::NotEvaluated
+                    }
+                    Ok(proto::PersonIdentityStatus::Unknown) => PersonIdentityStatus::Unknown,
+                    Ok(proto::PersonIdentityStatus::Known) => PersonIdentityStatus::Known,
+                    _ => return Err("person identity_status is invalid"),
+                };
+            let person_id = bounded_optional_text(
+                &person.person_id,
+                MAX_OBJECT_LABEL_CHARS,
+                "person_id is too long",
+            )?;
+            let name = bounded_optional_text(
+                &person.name,
+                MAX_OBJECT_LABEL_CHARS,
+                "person name is too long",
+            )?;
+            if person
+                .match_confidence
+                .is_some_and(|score| !valid_unit_score(score))
+            {
+                return Err("person match_confidence must be between zero and one");
+            }
+            let face_box = person.face_box.as_ref().map(convert_bbox).transpose()?;
+            Some(EventObjectDetails::Person(PersonDetails {
+                identity_status,
+                person_id,
+                name,
+                match_confidence: person.match_confidence,
+                face_box,
+            }))
+        }
+        Some(proto::event_object::Details::Vehicle(vehicle)) => {
+            Some(EventObjectDetails::Vehicle(VehicleDetails {
+                license_plate: bounded_optional_text(
+                    &vehicle.license_plate,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "vehicle license_plate is too long",
+                )?,
+                color: bounded_optional_text(
+                    &vehicle.color,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "vehicle color is too long",
+                )?,
+                make: bounded_optional_text(
+                    &vehicle.make,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "vehicle make is too long",
+                )?,
+                model: bounded_optional_text(
+                    &vehicle.model,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "vehicle model is too long",
+                )?,
+            }))
+        }
+        Some(proto::event_object::Details::Animal(animal)) => {
+            Some(EventObjectDetails::Animal(AnimalDetails {
+                species: bounded_optional_text(
+                    &animal.species,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "animal species is too long",
+                )?,
+                name: bounded_optional_text(
+                    &animal.name,
+                    MAX_OBJECT_LABEL_CHARS,
+                    "animal name is too long",
+                )?,
+            }))
+        }
+        Some(proto::event_object::Details::Package(package)) => {
+            Some(EventObjectDetails::Package(PackageDetails {
+                carrier: bounded_optional_text(
+                    &package.carrier,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "package carrier is too long",
+                )?,
+                state: bounded_optional_text(
+                    &package.state,
+                    MAX_OBJECT_CLASS_CHARS,
+                    "package state is too long",
+                )?,
+            }))
+        }
+        None => None,
+    };
+    Ok(EventObject {
+        class_name: object.class_name.clone(),
+        label,
+        confidence: object.confidence,
+        bounding_box,
+        details,
+    })
+}
+
+pub(super) fn proto_scene_to_metadata(
+    scene: &proto::SceneDescription,
+) -> Result<SceneDescription, &'static str> {
+    if scene.summary.trim().is_empty() || scene.summary.chars().count() > MAX_SCENE_SUMMARY_CHARS {
+        return Err("scene summary must be 1 to 256 characters");
+    }
+    let detail = bounded_optional_text(
+        &scene.detail,
+        MAX_SCENE_DETAIL_CHARS,
+        "scene detail is too long",
+    )?;
+    if scene.tags.len() > MAX_SCENE_TAGS {
+        return Err("scene has too many tags");
+    }
+    if scene
+        .tags
+        .iter()
+        .any(|tag| tag.trim().is_empty() || tag.chars().count() > MAX_SCENE_TAG_CHARS)
+    {
+        return Err("scene tags must be 1 to 64 characters");
+    }
+    let model_id = bounded_optional_text(
+        &scene.model_id,
+        MAX_SCENE_MODEL_ID_CHARS,
+        "scene model_id is too long",
+    )?;
+    let generated_at_ms = scene
+        .generated_at
+        .as_ref()
+        .map(|timestamp| required_timestamp_ms(Some(timestamp), "scene generated_at"))
+        .transpose()
+        .map_err(|_| "scene generated_at timestamp is invalid")?;
+    Ok(SceneDescription {
+        summary: scene.summary.clone(),
+        detail,
+        tags: scene.tags.clone(),
+        model_id,
+        generated_at_ms,
+    })
+}
+
+const fn bbox_to_proto(bbox: [f32; 4]) -> proto::EventBoundingBox {
+    proto::EventBoundingBox {
+        x: bbox[0],
+        y: bbox[1],
+        width: bbox[2],
+        height: bbox[3],
+    }
+}
+
+pub(super) fn metadata_event_object_to_proto(object: &EventObject) -> proto::EventObject {
+    let details = object.details.as_ref().map(|details| match details {
+        EventObjectDetails::Person(person) => {
+            proto::event_object::Details::Person(proto::PersonDetails {
+                identity_status: match person.identity_status {
+                    PersonIdentityStatus::NotEvaluated => {
+                        proto::PersonIdentityStatus::NotEvaluated as i32
+                    }
+                    PersonIdentityStatus::Unknown => proto::PersonIdentityStatus::Unknown as i32,
+                    PersonIdentityStatus::Known => proto::PersonIdentityStatus::Known as i32,
+                },
+                person_id: person.person_id.clone(),
+                name: person.name.clone(),
+                match_confidence: person.match_confidence,
+                face_box: person.face_box.map(bbox_to_proto),
+            })
+        }
+        EventObjectDetails::Vehicle(vehicle) => {
+            proto::event_object::Details::Vehicle(proto::VehicleDetails {
+                license_plate: vehicle.license_plate.clone(),
+                color: vehicle.color.clone(),
+                make: vehicle.make.clone(),
+                model: vehicle.model.clone(),
+            })
+        }
+        EventObjectDetails::Animal(animal) => {
+            proto::event_object::Details::Animal(proto::AnimalDetails {
+                species: animal.species.clone(),
+                name: animal.name.clone(),
+            })
+        }
+        EventObjectDetails::Package(package) => {
+            proto::event_object::Details::Package(proto::PackageDetails {
+                carrier: package.carrier.clone(),
+                state: package.state.clone(),
+            })
+        }
+    });
+    proto::EventObject {
+        class_name: object.class_name.clone(),
+        label: object.label.clone(),
+        confidence: object.confidence,
+        bounding_box: object.bounding_box.map(bbox_to_proto),
+        details,
+    }
+}
+
+pub(super) fn metadata_scene_to_proto(scene: &SceneDescription) -> proto::SceneDescription {
+    proto::SceneDescription {
+        summary: scene.summary.clone(),
+        detail: scene.detail.clone(),
+        tags: scene.tags.clone(),
+        model_id: scene.model_id.clone(),
+        generated_at: scene.generated_at_ms.map(millis_timestamp),
+    }
 }
 
 pub(super) fn text_and_payload_valid(event: &proto::Event) -> bool {

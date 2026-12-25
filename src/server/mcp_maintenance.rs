@@ -1347,6 +1347,9 @@ mod tests {
                 icon_key: kind.to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: thumbnail_filename.map(ToOwned::to_owned),
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
     }

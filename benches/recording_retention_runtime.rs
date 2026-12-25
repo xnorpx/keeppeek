@@ -211,6 +211,9 @@ fn late_events(handle: &RecordingCatalogHandle, days: u32) -> Result<serde_json:
             icon_key: "event".into(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         })?;
         let mut complete = false;
         for _ in 0..16 {

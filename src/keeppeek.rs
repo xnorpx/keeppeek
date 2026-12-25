@@ -4392,6 +4392,9 @@ mod tests {
             icon_key: String::new(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         };
         let first = make("front-door", "bc-1", "doorbell_press", 10_000);
         let dup_onvif = make("front-door", "onvif-1", "doorbell_press", 11_200);
