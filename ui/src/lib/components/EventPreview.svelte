@@ -75,10 +75,21 @@
 					style:left={`${event.bbox[0] * 100}%`}
 					style:top={`calc(${event.bbox[1] * 100}% - 20px)`}
 				>
-					{event.kind}
+					{event.object?.person?.name ?? event.object?.label ?? event.kind}
 					{event.confidence.toFixed(2)}
 				</span>
 			{/if}
+		{/if}
+		{#if showBoundingBox && eventOwnsCanonicalBoundingBox(event) && event.object?.person?.face_bbox}
+			{@const fbox = event.object.person.face_bbox}
+			<span
+				data-event-face-bounding-box
+				class="pointer-events-none absolute border-2 border-healthy"
+				style:left={`${fbox[0] * 100}%`}
+				style:top={`${fbox[1] * 100}%`}
+				style:width={`${fbox[2] * 100}%`}
+				style:height={`${fbox[3] * 100}%`}
+			></span>
 		{/if}
 	{:else if !hasImage}
 		<div

@@ -94,6 +94,21 @@
 	function recordKey(): string {
 		return `${encodeURIComponent(record.camera.id)}:${encodeURIComponent(record.event.id)}`;
 	}
+
+	function identityBadgeLabel(): string | null {
+		const obj = record.event.object;
+		if (obj?.person) {
+			if (obj.person.identity_status === 'known' && obj.person.name) return obj.person.name;
+			if (obj.person.identity_status === 'unknown') return 'Unknown person';
+		}
+		const carrier = obj?.package?.carrier ?? record.event.carrier;
+		const hasPackage = Boolean(obj?.package) || record.event.carrying_package;
+		if (carrier && hasPackage) return `${carrier.toUpperCase()} · Package`;
+		if (carrier) return carrier.toUpperCase();
+		if (hasPackage) return 'Package';
+		if (obj?.label) return obj.label;
+		return null;
+	}
 </script>
 
 <button
@@ -182,6 +197,19 @@
 			>
 				{eventLabel()}
 			</p>
+			{#if identityBadgeLabel()}
+				<p
+					data-event-identity-badge
+					class="inline-flex max-w-full truncate rounded-sm border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-2xs font-medium text-primary"
+				>
+					{identityBadgeLabel()}
+				</p>
+			{/if}
+			{#if record.event.scene?.summary}
+				<p data-event-scene-summary class="truncate text-xs text-text-muted">
+					{record.event.scene.summary}
+				</p>
+			{/if}
 			<p
 				class="truncate text-xs text-text-muted {mobileVariant === 'row'
 					? 'max-md:leading-[15px]'

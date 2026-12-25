@@ -170,6 +170,9 @@ import {
 	EventImageFilter as ProtoEventImageFilter,
 	EventMetadataSearchSchema,
 	EventOrigin,
+	PersonIdentityStatus,
+	type EventObject as ProtoEventObject,
+	type SceneDescription as ProtoSceneDescription,
 	EventSearchCommandSchema,
 	EventSearchField,
 	EventSearchMediaObjectSchema,
@@ -6284,8 +6287,122 @@ function recordingEvent(
 		image_availability: eventImageAvailability(
 			event.imageAvailability,
 			canonicalAttachment !== null
-		)
+		),
+		object: event.object ? recordingEventObject(event.object) : null,
+		related_objects: event.relatedObjects.map(recordingEventObject),
+		scene: event.scene ? recordingEventScene(event.scene) : null,
+		visual_questions: recordingEventVisualQuestions(event.payload),
+		carrier: payloadStringField(event.payload, 'carrier'),
+		carrying_package: payloadBoolField(event.payload, 'carrying_package')
 	};
+}
+
+function recordingEventObject(object: ProtoEventObject): NonNullable<RecordingEvent['object']> {
+	const details = object.details;
+	return {
+		class_name: object.className,
+		label: object.label ?? null,
+		confidence: object.confidence ?? null,
+		bbox: object.boundingBox
+			? [
+					object.boundingBox.x,
+					object.boundingBox.y,
+					object.boundingBox.width,
+					object.boundingBox.height
+				]
+			: null,
+		person:
+			details.case === 'person'
+				? {
+						identity_status:
+							details.value.identityStatus === PersonIdentityStatus.KNOWN
+								? 'known'
+								: details.value.identityStatus === PersonIdentityStatus.UNKNOWN
+									? 'unknown'
+									: 'not_evaluated',
+						person_id: details.value.personId ?? null,
+						name: details.value.name ?? null,
+						match_confidence: details.value.matchConfidence ?? null,
+						face_bbox: details.value.faceBox
+							? [
+									details.value.faceBox.x,
+									details.value.faceBox.y,
+									details.value.faceBox.width,
+									details.value.faceBox.height
+								]
+							: null
+					}
+				: null,
+		vehicle:
+			details.case === 'vehicle'
+				? {
+						license_plate: details.value.licensePlate ?? null,
+						color: details.value.color ?? null,
+						make: details.value.make ?? null,
+						model: details.value.model ?? null
+					}
+				: null,
+		animal:
+			details.case === 'animal'
+				? {
+						species: details.value.species ?? null,
+						name: details.value.name ?? null
+					}
+				: null,
+		package:
+			details.case === 'package'
+				? {
+						carrier: details.value.carrier ?? null,
+						state: details.value.state ?? null
+					}
+				: null
+	};
+}
+
+function recordingEventScene(scene: ProtoSceneDescription): NonNullable<RecordingEvent['scene']> {
+	return {
+		summary: scene.summary,
+		detail: scene.detail ?? null,
+		tags: [...scene.tags],
+		model_id: scene.modelId ?? null,
+		generated_at_ms: scene.generatedAt ? timestampDate(scene.generatedAt).getTime() : null
+	};
+}
+
+function payloadStringField(payload: unknown, key: string): string | null {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+	const value = (payload as Record<string, unknown>)[key];
+	return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function payloadBoolField(payload: unknown, key: string): boolean {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+	return (payload as Record<string, unknown>)[key] === true;
+}
+
+function recordingEventVisualQuestions(
+	payload: unknown
+): NonNullable<RecordingEvent['visual_questions']> {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+	const list = (payload as Record<string, unknown>).visual_questions;
+	if (!Array.isArray(list)) return [];
+	const out: Array<NonNullable<RecordingEvent['visual_questions']>[number]> = [];
+	for (const entry of list) {
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		const f = entry as Record<string, unknown>;
+		const id = payloadStringField(f, 'id');
+		const question = payloadStringField(f, 'question');
+		const answer = payloadStringField(f, 'answer');
+		if (!id || !question || !answer) continue;
+		out.push({
+			id,
+			question,
+			answer,
+			confidence: typeof f.confidence === 'number' ? f.confidence : null,
+			matched: f.matched === true
+		});
+	}
+	return out;
 }
 
 function recordingEventAttachment(

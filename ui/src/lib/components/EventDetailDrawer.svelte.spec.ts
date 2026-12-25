@@ -311,4 +311,60 @@ describe('EventDetailDrawer', () => {
 		expect(container.querySelector('button[data-retention-pin-toggle="pin"]')).not.toBeNull();
 		expect(container.querySelector('button[data-retention-pin-toggle="unpin"]')).toBeNull();
 	});
+
+	it('renders recognized person identity, carrier package details, scene summary, and visual answers', async () => {
+		const record = sampleRecord('event-rich');
+		record.event = {
+			...record.event,
+			object: {
+				class_name: 'person',
+				label: 'Alice',
+				confidence: 0.94,
+				bbox: [0.1, 0.2, 0.3, 0.5],
+				person: {
+					identity_status: 'known',
+					person_id: 'alice-1',
+					name: 'Alice',
+					match_confidence: 0.88,
+					face_bbox: [0.18, 0.22, 0.1, 0.12]
+				}
+			},
+			carrier: 'ups',
+			carrying_package: true,
+			scene: {
+				summary: 'Alice holding a brown cardboard box at the front door.',
+				detail: 'Wearing a dark jacket in daylight.',
+				tags: ['person', 'ups', 'package'],
+				model_id: 'smolvlm2-500m',
+				generated_at_ms: record.event.start_time_ms
+			},
+			visual_questions: [
+				{
+					id: 'kp_carrying_package',
+					question: 'Is a person holding, carrying, or leaving a parcel or package?',
+					answer: 'yes',
+					confidence: 0.91,
+					matched: true
+				}
+			]
+		};
+
+		const { container } = await render(EventDetailDrawer, {
+			props: { record }
+		});
+
+		const objectSection = container.querySelector('[data-event-object-section]');
+		expect(objectSection?.textContent).toContain('Alice');
+		expect(objectSection?.textContent).toContain('88%');
+		expect(objectSection?.textContent).toContain('UPS');
+		expect(objectSection?.textContent).toContain('Package');
+
+		const sceneSection = container.querySelector('[data-event-scene-section]');
+		expect(sceneSection?.textContent).toContain(
+			'Alice holding a brown cardboard box at the front door.'
+		);
+		expect(sceneSection?.textContent).toContain('#ups');
+		expect(sceneSection?.textContent).toContain('yes');
+		expect(sceneSection?.textContent).toContain('91%');
+	});
 });

@@ -292,6 +292,58 @@ export interface RecordingEvent {
 	icon_key?: EventIconKey;
 	rejected_icon_key?: string | null;
 	image_availability?: EventImageAvailability;
+	object?: RecordingEventObject | null;
+	related_objects?: readonly RecordingEventObject[];
+	scene?: RecordingEventScene | null;
+	visual_questions?: readonly RecordingEventQuestionAnswer[];
+	carrier?: string | null;
+	carrying_package?: boolean;
+}
+
+export type RecordingEventPersonIdentityStatus = 'not_evaluated' | 'unknown' | 'known';
+
+export interface RecordingEventObject {
+	class_name: string;
+	label: string | null;
+	confidence: number | null;
+	bbox: [number, number, number, number] | null;
+	person?: {
+		identity_status: RecordingEventPersonIdentityStatus;
+		person_id: string | null;
+		name: string | null;
+		match_confidence: number | null;
+		face_bbox: [number, number, number, number] | null;
+	} | null;
+	vehicle?: {
+		license_plate: string | null;
+		color: string | null;
+		make: string | null;
+		model: string | null;
+	} | null;
+	animal?: {
+		species: string | null;
+		name: string | null;
+	} | null;
+	package?: {
+		carrier: string | null;
+		state: string | null;
+	} | null;
+}
+
+export interface RecordingEventScene {
+	summary: string;
+	detail: string | null;
+	tags: string[];
+	model_id: string | null;
+	generated_at_ms: number | null;
+}
+
+export interface RecordingEventQuestionAnswer {
+	id: string;
+	question: string;
+	answer: string;
+	confidence: number | null;
+	matched: boolean;
 }
 
 export type OperationalEventKind =
