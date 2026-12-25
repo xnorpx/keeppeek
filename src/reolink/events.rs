@@ -274,6 +274,9 @@ impl ReolinkLoop {
             icon_key,
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         };
         let _ = self.tx.send(KeepPeekEvent::TimelineEventStarted {
             event: Box::new(event),

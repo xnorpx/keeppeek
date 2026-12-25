@@ -233,6 +233,9 @@ pub(super) fn emit_normalized_image_event_span(
         icon_key: event_icon(None, kind).key.to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     };
     if let Err(error) = send_keeppeek_event(
         tx,
@@ -278,6 +281,9 @@ pub fn emit_text_or_clip_event(
         icon_key: event_icon(None, kind).key.to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     };
     if let Err(error) = send_keeppeek_event(
         tx,

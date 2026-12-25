@@ -287,6 +287,9 @@ fn isapi_images_commit_together_and_survive_reconciliation() {
         icon_key: "vehicle".to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     };
     let bytes: Vec<_> = event
         .attachments

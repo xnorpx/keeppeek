@@ -2653,6 +2653,82 @@ message Event {
   // Attachment whose image coordinate space owns bounding_box.
   optional string bounding_box_attachment_id = 20;
   EventImageAvailability image_availability = 21;
+  // Primary detected object. PublishEvent revisions replace the full event snapshot, so callers must carry forward fields they keep.
+  optional EventObject object = 22;
+  // Additional detected objects associated with the event (at most 16).
+  repeated EventObject related_objects = 23;
+  // Optional vision-language scene description for the event snapshot.
+  optional SceneDescription scene = 24;
+}
+
+// Structured metadata for one detected object attached to an event.
+message EventObject {
+  // Detector class label (1 to 64 characters, trimmed, no control characters).
+  string class_name = 1;
+  // Display label such as a recognized person name (1 to 80 characters, at most 256 UTF-8 bytes).
+  optional string label = 2;
+  // Detection confidence in [0, 1].
+  optional double confidence = 3;
+  // Normalized object bounding box inside the event frame.
+  optional EventBoundingBox bounding_box = 4;
+  oneof details {
+    PersonDetails person = 10;
+    VehicleDetails vehicle = 11;
+    AnimalDetails animal = 12;
+    PackageDetails package = 13;
+  }
+}
+
+// Recognition status for a detected person.
+enum PersonIdentityStatus {
+  PERSON_IDENTITY_STATUS_UNSPECIFIED = 0;
+  PERSON_IDENTITY_STATUS_NOT_EVALUATED = 1;
+  PERSON_IDENTITY_STATUS_UNKNOWN = 2;
+  PERSON_IDENTITY_STATUS_KNOWN = 3;
+}
+
+// Person-specific identity metadata.
+// KNOWN requires person_id or name. UNKNOWN and NOT_EVALUATED omit identity fields and match_confidence.
+message PersonDetails {
+  PersonIdentityStatus identity_status = 1;
+  optional string person_id = 2;
+  optional string name = 3;
+  optional double match_confidence = 4;
+  optional EventBoundingBox face_box = 5;
+}
+
+// Vehicle-specific attributes.
+message VehicleDetails {
+  optional string license_plate = 1;
+  optional string color = 2;
+  optional string make = 3;
+  optional string model = 4;
+}
+
+// Animal-specific attributes.
+message AnimalDetails {
+  optional string species = 1;
+  optional string name = 2;
+}
+
+// Package-specific attributes.
+message PackageDetails {
+  optional string carrier = 1;
+  optional string state = 2;
+}
+
+// Concise scene caption generated for an event snapshot.
+message SceneDescription {
+  // One-sentence event summary (1 to 256 characters).
+  string summary = 1;
+  // Optional extended description (1 to 2048 characters).
+  optional string detail = 2;
+  // Optional deduplicated keyword tags (at most 16 entries, 1 to 64 characters each).
+  repeated string tags = 3;
+  // Optional model identifier (1 to 128 characters).
+  optional string model_id = 4;
+  // Optional caption generation timestamp.
+  optional google.protobuf.Timestamp generated_at = 5;
 }
 
 message EventAttachmentDescriptor {

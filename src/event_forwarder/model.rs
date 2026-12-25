@@ -287,6 +287,9 @@ mod tests {
             icon_key: "motion".to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: Some("motion-42.jpg".to_owned()),
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 

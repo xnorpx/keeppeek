@@ -720,6 +720,9 @@ mod tests {
             icon_key: "motion".to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 

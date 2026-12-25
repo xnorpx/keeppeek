@@ -52,8 +52,9 @@ const UPDATE_EVENT_BOOKMARKS_START_SQL: &str =
 const UPSERT_RECORDING_EVENT_SQL: &str = "INSERT INTO recording_events (
         id,camera_id,stream,source,kind,start_time_ms,end_time_ms,confidence,bbox_json,zone,
         thumbnail_filename,revision,bbox_attachment_id,attachments_json,canonical_attachment_id,
-        icon_key,rejected_icon_key,text,payload_json,publication_id,publication_fingerprint)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+        icon_key,rejected_icon_key,text,payload_json,publication_id,publication_fingerprint,
+        object_json,related_objects_json,scene_json)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)
         ON CONFLICT(id) DO UPDATE SET camera_id=excluded.camera_id,stream=excluded.stream,
         source=excluded.source,kind=excluded.kind,start_time_ms=excluded.start_time_ms,
         end_time_ms=excluded.end_time_ms,confidence=excluded.confidence,bbox_json=excluded.bbox_json,
@@ -61,7 +62,9 @@ const UPSERT_RECORDING_EVENT_SQL: &str = "INSERT INTO recording_events (
         bbox_attachment_id=excluded.bbox_attachment_id,attachments_json=excluded.attachments_json,
         canonical_attachment_id=excluded.canonical_attachment_id,icon_key=excluded.icon_key,
         rejected_icon_key=excluded.rejected_icon_key,text=excluded.text,payload_json=excluded.payload_json,
-        publication_id=excluded.publication_id,publication_fingerprint=excluded.publication_fingerprint";
+        publication_id=excluded.publication_id,publication_fingerprint=excluded.publication_fingerprint,
+        object_json=excluded.object_json,related_objects_json=excluded.related_objects_json,
+        scene_json=excluded.scene_json";
 
 pub(super) async fn write(
     connection: &turso::Connection,
@@ -113,8 +116,7 @@ async fn write_with_existing(
     }
     retention::event_index::write(connection, event).await?;
     analytics::delta::sync_event_upsert(connection, event).await?;
-    replace_intrinsic_event_terms(connection, &event.id, &event.kind, event.text.as_deref())
-        .await?;
+    replace_intrinsic_event_terms(connection, event).await?;
     if existing.is_some() {
         record_event_search_mutation(connection, &event.id).await?;
         if existing
@@ -149,6 +151,19 @@ async fn upsert(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    let object = event
+        .object
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let related_objects = (!event.related_objects.is_empty())
+        .then(|| serde_json::to_string(&event.related_objects))
+        .transpose()?;
+    let scene = event
+        .scene
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     execute_cached(
         connection,
         UPSERT_RECORDING_EVENT_SQL,
@@ -173,7 +188,10 @@ async fn upsert(
             event.text.clone(),
             payload,
             publication.map(|value| value.publication_id.clone()),
-            publication.map(|value| value.fingerprint.clone())
+            publication.map(|value| value.fingerprint.clone()),
+            object,
+            related_objects,
+            scene
         ],
     )
     .await?;

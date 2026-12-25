@@ -100,6 +100,9 @@ fn event(kind: &str, start: i64) -> TimelineEvent {
         icon_key: "event".into(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

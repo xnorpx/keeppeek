@@ -81,6 +81,9 @@ fn seed_event(seed: EventSeed<'_>) -> TimelineEvent {
         icon_key: "event".to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: seed.has_image.then(|| format!("{}.jpg", seed.id)),
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

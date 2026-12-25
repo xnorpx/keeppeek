@@ -601,6 +601,9 @@ impl Tracker {
             icon_key: event_icon(None, kind.as_str()).key.to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 

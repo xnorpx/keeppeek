@@ -305,6 +305,9 @@ fn timeline_event(
         icon_key: event_icon(None, kind).key.to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

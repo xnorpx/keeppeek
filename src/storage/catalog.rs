@@ -562,7 +562,7 @@ enum Command {
         reply: SyncSender<anyhow::Result<Vec<CatalogMediaFragment>>>,
     },
     InsertEvent {
-        event: TimelineEvent,
+        event: Box<TimelineEvent>,
         publication: Option<EventPublicationIdentity>,
         reply: SyncSender<anyhow::Result<()>>,
     },
@@ -1573,7 +1573,7 @@ impl RecordingCatalogHandle {
         let (reply, response) = mpsc::sync_channel(1);
         self.tx
             .send(Command::InsertEvent {
-                event,
+                event: Box::new(event),
                 publication: None,
                 reply,
             })
@@ -1591,7 +1591,7 @@ impl RecordingCatalogHandle {
         let (reply, response) = mpsc::sync_channel(1);
         self.tx
             .send(Command::InsertEvent {
-                event,
+                event: Box::new(event),
                 publication: Some(publication),
                 reply,
             })
@@ -2621,7 +2621,7 @@ fn run_catalog(
                 publication,
                 reply,
             } => {
-                let result = pollster::block_on(insert_event(&connection, event, publication));
+                let result = pollster::block_on(insert_event(&connection, *event, publication));
                 if result.is_ok() {
                     read_cache.invalidate_event_stats();
                 }
@@ -4201,6 +4201,9 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  icon_key TEXT NOT NULL DEFAULT 'event',
                  rejected_icon_key TEXT,
                  thumbnail_filename TEXT,
+                 object_json TEXT,
+                 related_objects_json TEXT,
+                 scene_json TEXT,
                  search_revision INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS recording_events_camera_time
@@ -4363,6 +4366,15 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
     ensure_column(connection, "recording_events", "rejected_icon_key", "TEXT").await?;
     ensure_column(connection, "recording_events", "text", "TEXT").await?;
     ensure_column(connection, "recording_events", "payload_json", "TEXT").await?;
+    ensure_column(connection, "recording_events", "object_json", "TEXT").await?;
+    ensure_column(
+        connection,
+        "recording_events",
+        "related_objects_json",
+        "TEXT",
+    )
+    .await?;
+    ensure_column(connection, "recording_events", "scene_json", "TEXT").await?;
     ensure_column(
         connection,
         "recording_events",
@@ -8092,26 +8104,35 @@ async fn insert_event_text_terms(
     text: &str,
 ) -> anyhow::Result<()> {
     const MAX_EVENT_TEXT_TOKENS: usize = 32;
-    if text.trim().is_empty() {
+    const MAX_SEARCH_DISPLAY_CHARS: usize = 256;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
         return Ok(());
     }
-    let normalized = text
+    let normalized = trimmed
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    execute_cached(
-        connection,
-        "INSERT OR IGNORE INTO recording_event_search_terms (
-             event_id, field, normalized_value, display_value
-         ) VALUES (?1, 'event_text', ?2, ?3)",
-        turso::params![event_id, normalized.clone(), text],
-    )
-    .await?;
+    let display: String = trimmed.chars().take(MAX_SEARCH_DISPLAY_CHARS).collect();
+    if normalized.len() <= crate::storage::search::MAX_TERM_BYTES {
+        execute_cached(
+            connection,
+            "INSERT OR IGNORE INTO recording_event_search_terms (
+                 event_id, field, normalized_value, display_value
+             ) VALUES (?1, 'event_text', ?2, ?3)",
+            turso::params![event_id, normalized.clone(), display.as_str()],
+        )
+        .await?;
+    }
     let mut seen_tokens = std::collections::HashSet::new();
     for token in normalized
         .split(|ch: char| !ch.is_alphanumeric())
-        .filter(|token| token.len() >= 2 && *token != normalized)
+        .filter(|token| {
+            token.len() >= 2
+                && token.len() <= crate::storage::search::MAX_TERM_BYTES
+                && *token != normalized
+        })
     {
         if seen_tokens.len() >= MAX_EVENT_TEXT_TOKENS {
             break;
@@ -8124,7 +8145,7 @@ async fn insert_event_text_terms(
             "INSERT OR IGNORE INTO recording_event_search_terms (
                  event_id, field, normalized_value, display_value
              ) VALUES (?1, 'event_text', ?2, ?3)",
-            turso::params![event_id, token, text],
+            turso::params![event_id, token, display.as_str()],
         )
         .await?;
     }
@@ -8133,14 +8154,14 @@ async fn insert_event_text_terms(
 
 async fn replace_intrinsic_event_terms(
     connection: &turso::Connection,
-    event_id: &str,
-    event_type: &str,
-    text: Option<&str>,
+    event: &TimelineEvent,
 ) -> anyhow::Result<()> {
+    let event_id = event.id.as_str();
     connection
         .execute(
             "DELETE FROM recording_event_search_terms
-             WHERE event_id = ?1 AND field IN ('event_type', 'event_text')",
+             WHERE event_id = ?1
+               AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
             turso::params![event_id],
         )
         .await?;
@@ -8149,11 +8170,51 @@ async fn replace_intrinsic_event_terms(
             "INSERT INTO recording_event_search_terms (
                  event_id, field, normalized_value, display_value
              ) VALUES (?1, 'event_type', lower(trim(?2)), ?3)",
-            turso::params![event_id, event_type, event_type],
+            turso::params![event_id, event.kind.as_str(), event.kind.as_str()],
         )
         .await?;
-    if let Some(text) = text {
+    if let Some(text) = event.text.as_deref() {
         insert_event_text_terms(connection, event_id, text).await?;
+    }
+    if let Some(scene) = &event.scene {
+        insert_event_text_terms(connection, event_id, &scene.summary).await?;
+        if let Some(detail) = scene.detail.as_deref() {
+            insert_event_text_terms(connection, event_id, detail).await?;
+        }
+        for tag in &scene.tags {
+            insert_event_text_terms(connection, event_id, tag).await?;
+        }
+    }
+    for obj in event.object.iter().chain(&event.related_objects) {
+        if let Ok(normalized) = normalize_search_text(&obj.class_name) {
+            execute_cached(
+                connection,
+                "INSERT OR IGNORE INTO recording_event_search_terms (
+                     event_id, field, normalized_value, display_value
+                 ) VALUES (?1, 'event_object_class', ?2, ?3)",
+                turso::params![event_id, normalized, obj.class_name.as_str()],
+            )
+            .await?;
+        }
+        if let Some(crate::storage::metadata::EventObjectDetails::Person(person)) = &obj.details {
+            let face_label = match person.identity_status {
+                crate::storage::metadata::PersonIdentityStatus::Known => person.name.as_deref(),
+                crate::storage::metadata::PersonIdentityStatus::Unknown => Some("unknown"),
+                crate::storage::metadata::PersonIdentityStatus::NotEvaluated => None,
+            };
+            if let Some(label) = face_label
+                && let Ok(normalized) = normalize_search_text(label)
+            {
+                execute_cached(
+                    connection,
+                    "INSERT OR IGNORE INTO recording_event_search_terms (
+                         event_id, field, normalized_value, display_value
+                     ) VALUES (?1, 'event_face_name', ?2, ?3)",
+                    turso::params![event_id, normalized, label],
+                )
+                .await?;
+            }
+        }
     }
     Ok(())
 }
@@ -8800,7 +8861,7 @@ async fn events_in_range(
                     end_time_ms, confidence, bbox_json, zone, thumbnail_filename,
                     revision, bbox_attachment_id, attachments_json,
                     canonical_attachment_id, icon_key, rejected_icon_key,
-                    text, payload_json
+                    text, payload_json, object_json, related_objects_json, scene_json
              FROM recording_events
              WHERE camera_id = ?1
                AND start_time_ms >= ?4
@@ -8821,7 +8882,7 @@ const EVENT_DETAIL_COLUMNS: &str = "id, camera_id, stream, source, kind, start_t
                     end_time_ms, confidence, bbox_json, zone, thumbnail_filename,
                     revision, bbox_attachment_id, attachments_json,
                     canonical_attachment_id, icon_key, rejected_icon_key,
-                    text, payload_json";
+                    text, payload_json, object_json, related_objects_json, scene_json";
 
 async fn event_by_id(
     connection: &turso::Connection,
@@ -9054,7 +9115,8 @@ async fn replace_event_search_terms(
         connection
             .execute(
                 "DELETE FROM recording_event_search_terms
-                 WHERE event_id = ?1 AND field NOT IN ('event_type', 'event_text')",
+                 WHERE event_id = ?1
+                   AND field NOT IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
                 turso::params![event_id],
             )
             .await?;
@@ -9617,7 +9679,10 @@ async fn search_event_text_snapshot(
         "FROM recording_events AS e
              WHERE EXISTS (SELECT 1 FROM recording_event_search_terms AS t
                WHERE t.event_id = e.id AND t.normalized_value >= ?1 AND t.normalized_value < ?2
-               AND (?3 IS NULL OR t.field = ?4 OR (?5 = 1 AND t.field = 'event_text'))
+               AND (?3 IS NULL OR t.field = ?4
+                    OR (?5 = 1 AND t.field = 'event_text')
+                    OR (?4 = 'object_class' AND t.field = 'event_object_class')
+                    OR (?4 = 'face_name' AND t.field = 'event_face_name'))
              )
                AND (?6 IS NULL OR e.camera_id = ?7)
                    AND (e.stream IS NULL OR e.stream = ?8)
@@ -11419,17 +11484,33 @@ fn event_from_row(row: &turso::Row, protocol_metadata: bool) -> anyhow::Result<T
     let bbox = bbox_json.as_deref().map(serde_json::from_str).transpose()?;
     let attachments_json = row.get::<String>(13)?;
     let attachments: Vec<EventAttachment> = serde_json::from_str(&attachments_json)?;
-    let (text, payload) = if protocol_metadata {
+    let (text, payload, object, related_objects, scene) = if protocol_metadata {
         let payload_json = row.get::<Option<String>>(18)?;
+        let object_json = row.get::<Option<String>>(19)?;
+        let related_objects_json = row.get::<Option<String>>(20)?;
+        let scene_json = row.get::<Option<String>>(21)?;
         (
             row.get(17)?,
             payload_json
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()?,
+            object_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+            related_objects_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default(),
+            scene_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
         )
     } else {
-        (None, None)
+        (None, None, None, Vec::new(), None)
     };
     Ok(TimelineEvent {
         id: row.get(0)?,
@@ -11451,6 +11532,9 @@ fn event_from_row(row: &turso::Row, protocol_metadata: bool) -> anyhow::Result<T
         icon_key: row.get(15)?,
         rejected_icon_key: row.get(16)?,
         thumbnail_filename: row.get(10)?,
+        object,
+        related_objects,
+        scene,
     })
 }
 
@@ -11772,6 +11856,9 @@ pub(crate) mod tests {
                 icon_key: "motion".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         handle.close_event("event-1", 4_000).unwrap();
@@ -12745,6 +12832,9 @@ pub(crate) mod tests {
             icon_key: "motion".to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 

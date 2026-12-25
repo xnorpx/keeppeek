@@ -431,6 +431,9 @@ fn paired_mobile_preview_resolution_enforces_authoritative_nvr_setting_binding_a
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: thumb,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
     }
