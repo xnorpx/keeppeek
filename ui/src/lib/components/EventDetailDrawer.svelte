@@ -542,6 +542,117 @@
 				<p>payload: Not reported by REST API</p>
 			</section>
 		{:else}
+			{#if record.event.object || record.event.carrier || record.event.carrying_package}
+				<section
+					data-event-object-section
+					class="shrink-0 rounded-md border border-hairline bg-raised p-3 text-xs"
+					aria-label="Detected object and identity"
+				>
+					<p class="font-mono text-[10px] tracking-caps text-text-faint uppercase">
+						Detected object &amp; identity
+					</p>
+					<div class="mt-2 flex flex-wrap items-center gap-1.5">
+						{#if record.event.object && (!record.event.object.person || record.event.object.person.identity_status !== 'known' || (record.event.object.label ?? record.event.object.class_name) !== (record.event.object.person.name ?? record.event.object.person.person_id))}
+							<span class="rounded-sm bg-surface px-2 py-0.5 font-medium text-foreground">
+								{record.event.object.label ?? record.event.object.class_name}
+							</span>
+						{/if}
+						{#if record.event.object?.person}
+							<span
+								class="rounded-sm border px-2 py-0.5 font-mono text-2xs {record.event.object.person
+									.identity_status === 'known'
+									? 'border-healthy/40 bg-healthy/10 text-healthy'
+									: 'border-hairline bg-surface text-text-muted'}"
+							>
+								{#if record.event.object.person.identity_status === 'known'}
+									{record.event.object.person.name ??
+										record.event.object.person.person_id ??
+										'Known'}
+									{#if record.event.object.person.match_confidence !== null}
+										· {Math.round(record.event.object.person.match_confidence * 100)}%
+									{/if}
+								{:else if record.event.object.person.identity_status === 'unknown'}
+									Unknown person
+								{:else}
+									Identity not evaluated
+								{/if}
+							</span>
+						{/if}
+						{#if record.event.object?.package?.carrier || record.event.carrier}
+							<span
+								class="rounded-sm border border-primary/40 bg-primary/10 px-2 py-0.5 font-mono text-2xs text-primary"
+							>
+								{(
+									record.event.object?.package?.carrier ??
+									record.event.carrier ??
+									''
+								).toUpperCase()}
+							</span>
+						{/if}
+						{#if record.event.object?.package || record.event.carrying_package}
+							<span class="rounded-sm bg-surface px-2 py-0.5 font-mono text-2xs text-foreground">
+								Package{record.event.object?.package?.state
+									? ` · ${record.event.object.package.state}`
+									: ''}
+							</span>
+						{/if}
+						{#if record.event.object?.vehicle?.license_plate}
+							<span class="rounded-sm bg-surface px-2 py-0.5 font-mono text-2xs text-foreground">
+								Plate {record.event.object.vehicle.license_plate}
+							</span>
+						{/if}
+					</div>
+				</section>
+			{/if}
+
+			{#if record.event.scene || (record.event.visual_questions?.length ?? 0) > 0}
+				<section
+					data-event-scene-section
+					class="shrink-0 rounded-md border border-hairline bg-raised p-3 text-xs"
+					aria-label="Scene description and visual answers"
+				>
+					<p class="font-mono text-[10px] tracking-caps text-text-faint uppercase">
+						Scene &amp; visual Q&amp;A
+					</p>
+					{#if record.event.scene}
+						<p class="mt-1.5 font-medium text-foreground">{record.event.scene.summary}</p>
+						{#if record.event.scene.detail}
+							<p class="mt-1 text-text-muted">{record.event.scene.detail}</p>
+						{/if}
+						{#if record.event.scene.tags.length > 0}
+							<div class="mt-2 flex flex-wrap gap-1">
+								{#each record.event.scene.tags as tag (tag)}
+									<span
+										class="rounded-sm bg-surface px-1.5 py-0.5 font-mono text-2xs text-text-muted"
+									>
+										#{tag}
+									</span>
+								{/each}
+							</div>
+						{/if}
+					{/if}
+					{#if (record.event.visual_questions?.length ?? 0) > 0}
+						<dl class="mt-2 space-y-1 {record.event.scene ? 'border-t border-hairline pt-2' : ''}">
+							{#each record.event.visual_questions ?? [] as qa, index (`${qa.id}:${index}`)}
+								<div class="flex items-baseline justify-between gap-2">
+									<dt class="min-w-0 text-text-muted">{qa.question}</dt>
+									<dd
+										class="max-w-[55%] text-right font-mono text-2xs break-words {qa.matched
+											? 'font-semibold text-primary'
+											: 'text-text-muted'}"
+									>
+										{qa.answer}
+										{#if qa.confidence !== null}
+											({Math.round(qa.confidence * 100)}%)
+										{/if}
+									</dd>
+								</div>
+							{/each}
+						</dl>
+					{/if}
+				</section>
+			{/if}
+
 			<section class="shrink-0" aria-label="Event API evidence">
 				<div
 					class="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-hairline bg-hairline text-xs"
