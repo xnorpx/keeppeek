@@ -431,6 +431,9 @@ fn renders_external_analysis_worker_and_source_metrics() {
         "keeppeek_external_analysis_worker_model_last_inference_time_microseconds{worker_id=\"worker-1\",model_id=\"rtdetrv4\"} 9800\n"
     ));
     assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_info{worker_id=\"worker-1\",source_id=\"cam-front\",variant_id=\"sub\"} 1\n"
+    ));
+    assert!(output.contains(
         "keeppeek_external_analysis_worker_source_state{worker_id=\"worker-1\",source_id=\"cam-front\",state=\"detecting\"} 1\n"
     ));
     assert!(output.contains(

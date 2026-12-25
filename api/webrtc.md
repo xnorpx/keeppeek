@@ -2213,7 +2213,7 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   by `worker_id` (reconnecting transfers ownership to the new session; idle `keepalive = true`
   reports must still carry current cumulative totals). Transient `Rejected` (`409`) errors during
   concurrent session admission are retryable. Active entries (fresh within 180s) are exported on
-  KeepPeek's Prometheus `/metrics` endpoint under `external_analysis_worker_*`.
+  KeepPeek's Prometheus `/metrics` endpoint under `keeppeek_external_analysis_worker_*`.
 - **Typed error details**: `ConfigurationError` uses
   `type_url = "type.googleapis.com/keeppeek.webrtc.v1.ConfigurationError"`; duplicate/conflicting
   notification rules return `NotificationRuleConflictError` (`type_url` under `keeppeek.webrtc.v1`).

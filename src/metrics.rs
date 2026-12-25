@@ -254,6 +254,13 @@ struct WorkerSourceLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct WorkerSourceInfoLabels {
+    worker_id: String,
+    source_id: String,
+    variant_id: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct WorkerSourceStateLabels {
     worker_id: String,
     source_id: String,
@@ -1123,6 +1130,7 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
     let model_infer_us = Family::<WorkerModelLabels, Counter>::default();
     let model_last_infer_us = Family::<WorkerModelLabels, Gauge>::default();
 
+    let src_info = Family::<WorkerSourceInfoLabels, Gauge>::default();
     let src_state = Family::<WorkerSourceStateLabels, Gauge>::default();
     let src_active_model = Family::<WorkerSourceModelLabels, Gauge>::default();
     let src_active_class = Family::<WorkerSourceClassLabels, Gauge>::default();
@@ -1280,6 +1288,15 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
                 worker_id: worker.worker_id.clone(),
                 source_id: source.source_id.clone(),
             };
+            if let Some(variant_id) = &source.variant_id {
+                src_info
+                    .get_or_create(&WorkerSourceInfoLabels {
+                        worker_id: worker.worker_id.clone(),
+                        source_id: source.source_id.clone(),
+                        variant_id: variant_id.clone(),
+                    })
+                    .set(1);
+            }
             src_state
                 .get_or_create(&WorkerSourceStateLabels {
                     worker_id: worker.worker_id.clone(),
@@ -1600,6 +1617,11 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
         "external_analysis_worker_model_last_inference_time_microseconds",
         "Most recent inference duration in microseconds per worker and model",
         model_last_infer_us,
+    );
+    registry.register(
+        "external_analysis_worker_source_info",
+        "Active stream variant metadata for each worker source",
+        src_info,
     );
     registry.register(
         "external_analysis_worker_source_state",

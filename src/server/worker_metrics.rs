@@ -63,18 +63,16 @@ impl Registry {
         now_ms: u64,
     ) -> Result<(), ControlCommandError> {
         let worker_id = validate_token("worker_id", &report.worker_id, MAX_ID_BYTES)?;
-        let worker_version = report
-            .worker_version
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| validate_token("worker_version", value, MAX_LABEL_BYTES))
-            .transpose()?;
-        let compute_backend = report
-            .compute_backend
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| validate_token("compute_backend", value, MAX_LABEL_BYTES))
-            .transpose()?;
+        let worker_version = validate_optional_token(
+            "worker_version",
+            report.worker_version.as_deref(),
+            MAX_LABEL_BYTES,
+        )?;
+        let compute_backend = validate_optional_token(
+            "compute_backend",
+            report.compute_backend.as_deref(),
+            MAX_LABEL_BYTES,
+        )?;
         if report.sources.len() > MAX_SOURCES_PER_WORKER {
             return Err(invalid("too many source entries in worker metrics report"));
         }
@@ -90,17 +88,16 @@ impl Registry {
                 return Err(invalid("duplicate source_id in worker metrics report"));
             }
             let state = validate_source_state(&source.state)?;
-            let variant_id = source
-                .variant_id
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| validate_token("variant_id", value, MAX_LABEL_BYTES))
-                .transpose()?;
+            let variant_id = validate_optional_token(
+                "variant_id",
+                source.variant_id.as_deref(),
+                MAX_LABEL_BYTES,
+            )?;
             let active_models = validate_unique_tokens(
                 "active_models",
                 source.active_models,
                 MAX_ACTIVE_MODELS_PER_SOURCE,
-                MAX_LABEL_BYTES,
+                MAX_ID_BYTES,
             )?;
             let active_classes = validate_unique_tokens(
                 "active_classes",
@@ -143,7 +140,11 @@ impl Registry {
                 last_model_request_time_microseconds: source.last_model_request_time_microseconds,
                 latency_p50_microseconds: source.latency_p50_microseconds,
                 latency_p95_microseconds: source.latency_p95_microseconds,
-                effective_fps: f64::from(source.effective_fps),
+                effective_fps: if source.effective_fps == 0.0 {
+                    0.0
+                } else {
+                    f64::from(source.effective_fps)
+                },
                 detections_total: source.detections_total,
                 active_tracks: u64::from(source.active_tracks),
                 faces_recognized_total: source.faces_recognized_total,
@@ -269,6 +270,9 @@ fn prune_stale(state: &mut State, now_ms: u64) {
 }
 
 fn validate_source_state(value: &str) -> Result<String, ControlCommandError> {
+    if value.len() > MAX_LABEL_BYTES {
+        return Err(invalid("state exceeds maximum length"));
+    }
     if value.trim().is_empty() {
         return Ok("unknown".to_owned());
     }
@@ -277,6 +281,23 @@ fn validate_source_state(value: &str) -> Result<String, ControlCommandError> {
         return Err(invalid("unsupported source state in worker metrics report"));
     }
     Ok(normalized)
+}
+
+fn validate_optional_token(
+    field: &str,
+    value: Option<&str>,
+    max_bytes: usize,
+) -> Result<Option<String>, ControlCommandError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    if raw.len() > max_bytes {
+        return Err(invalid(&format!("{field} exceeds maximum length")));
+    }
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    validate_token(field, raw, max_bytes).map(Some)
 }
 
 fn validate_unique_tokens(
@@ -620,6 +641,7 @@ mod tests {
         blank_optionals.worker_version = Some("   ".to_owned());
         blank_optionals.compute_backend = Some("   ".to_owned());
         blank_optionals.sources[0].state = "   ".to_owned();
+        blank_optionals.sources[0].variant_id = Some("   ".to_owned());
         registry.record(session, blank_optionals, 1_000).unwrap();
         let snap = registry.snapshot(2_000);
         let worker = snap
@@ -630,6 +652,25 @@ mod tests {
         assert_eq!(worker.worker_version, None);
         assert_eq!(worker.compute_backend, "unknown");
         assert_eq!(worker.sources[0].state, "unknown");
+        assert_eq!(worker.sources[0].variant_id, None);
+
+        // 128-byte model ID is accepted consistently in both models and active_models.
+        let long_model_id = "m".repeat(MAX_ID_BYTES);
+        let mut long_model = sample_report("worker-long-model", true);
+        long_model.models[0].model_id.clone_from(&long_model_id);
+        long_model.sources[0].active_models = vec![long_model_id];
+        registry.record(session, long_model, 1_500).unwrap();
+
+        // Oversized whitespace-only optional field is rejected.
+        let mut huge_blank = sample_report("worker-huge-blank", true);
+        huge_blank.worker_version = Some(" ".repeat(MAX_LABEL_BYTES + 1));
+        assert_eq!(
+            registry
+                .record(session, huge_blank, 1_500)
+                .unwrap_err()
+                .code,
+            proto::ErrorCode::InvalidRequest
+        );
 
         // Leading/trailing whitespace padding beyond max_bytes is rejected.
         let mut padded_id = sample_report(&format!("{}x", " ".repeat(MAX_ID_BYTES)), true);
