@@ -566,6 +566,10 @@ enum Command {
         publication: Option<EventPublicationIdentity>,
         reply: SyncSender<anyhow::Result<()>>,
     },
+    InsertEventPreservingAttachments {
+        event: Box<TimelineEvent>,
+        reply: SyncSender<anyhow::Result<TimelineEvent>>,
+    },
     CloseEvent {
         id: String,
         end_time_ms: i64,
@@ -1575,6 +1579,22 @@ impl RecordingCatalogHandle {
             .send(Command::InsertEvent {
                 event: Box::new(event),
                 publication: None,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    pub fn insert_event_preserving_attachments(
+        &self,
+        event: TimelineEvent,
+    ) -> anyhow::Result<TimelineEvent> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::InsertEventPreservingAttachments {
+                event: Box::new(event),
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
@@ -2622,6 +2642,16 @@ fn run_catalog(
                 reply,
             } => {
                 let result = pollster::block_on(insert_event(&connection, *event, publication));
+                if result.is_ok() {
+                    read_cache.invalidate_event_stats();
+                }
+                let _ = reply.send(result);
+            }
+            Command::InsertEventPreservingAttachments { event, reply } => {
+                let result = pollster::block_on(event_write::insert_preserving_attachments(
+                    &connection,
+                    *event,
+                ));
                 if result.is_ok() {
                     read_cache.invalidate_event_stats();
                 }

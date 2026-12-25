@@ -132,6 +132,9 @@ pub struct ExternalAnalysisMetricsSnapshot {
     pub(crate) event_publication_storage_failures: u64,
     pub(crate) event_publication_commit_latency_ms_p50: u64,
     pub(crate) event_publication_commit_latency_ms_p95: u64,
+    pub(crate) publish_events_accepted: u64,
+    pub(crate) publish_events_rate_limited: u64,
+    pub(crate) event_publication_rate_limited: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1891,6 +1894,21 @@ fn register_external_analysis_publication_counters(
             "external_analysis_event_publication_aborts",
             "External analysis event publications aborted",
             snapshot.event_publication_aborts,
+        ),
+        (
+            "external_analysis_publish_events_accepted",
+            "External analysis metadata events accepted",
+            snapshot.publish_events_accepted,
+        ),
+        (
+            "external_analysis_publish_events_rate_limited",
+            "External analysis metadata events dropped due to rate limiting",
+            snapshot.publish_events_rate_limited,
+        ),
+        (
+            "external_analysis_event_publication_rate_limited",
+            "External analysis image event publications dropped due to rate limiting",
+            snapshot.event_publication_rate_limited,
         ),
         (
             "external_analysis_event_publication_expirations",

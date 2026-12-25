@@ -107,6 +107,7 @@ mod cloud_notifications;
 mod configuration;
 mod event_maintenance;
 mod event_publication;
+mod event_rate_limit;
 mod event_search;
 mod event_search_proto;
 mod event_subscription;
@@ -1048,7 +1049,10 @@ impl ControlRequestHandler for ServerControlHandler {
                         }
                     }
                     Some(control_request::Command::PublishEvent(command)) => {
-                        self.handle_publish_event(command).map(|()| None)
+                        session_lifecycle::admit(&self.state, session_id, || {
+                            self.handle_publish_event(session_id, command)
+                        })
+                        .map(|()| None)
                     }
                     Some(control_request::Command::ReportWorkerMetrics(command)) => {
                         session_lifecycle::admit(&self.state, session_id, || {
@@ -2388,6 +2392,7 @@ impl ServerControlHandler {
 
     fn handle_publish_event(
         &self,
+        session_id: SessionId,
         command: proto::PublishEvent,
     ) -> Result<(), ControlCommandError> {
         let event = command.event.ok_or_else(|| {
@@ -2466,6 +2471,19 @@ impl ServerControlHandler {
                 proto::ErrorCode::NotFound,
                 404,
                 "published event source session is not active",
+            ));
+        }
+        // Check rate limits after validating the camera/session identity so bogus source IDs
+        // cannot fill the per-session tracked source bucket cap.
+        if !self
+            .state
+            .event_rate_limit
+            .check_publish_event(session_id, &event.source_id)
+        {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Rejected,
+                429,
+                "event publication rate limit exceeded",
             ));
         }
         let start_time_ms = required_timestamp_ms(event.start_time.as_ref(), "event start time")?;
@@ -2555,7 +2573,7 @@ impl ServerControlHandler {
             })?;
         let icon =
             crate::storage::metadata::event_icon(event.icon_key.as_deref(), &event.event_type);
-        let published_event = event.clone();
+        let mut published_event = event.clone();
         let stored_event = TimelineEvent {
             id: event.event_id,
             revision: event.revision,
@@ -2587,12 +2605,6 @@ impl ServerControlHandler {
                 "event storage is unavailable",
             )
         })?;
-        let has_attachments = |event: &TimelineEvent| {
-            event.thumbnail_filename.is_some()
-                || !event.attachments.is_empty()
-                || event.canonical_attachment_id.is_some()
-                || event.bbox_attachment_id.is_some()
-        };
         if let Some(existing) = events.event_by_id(&stored_event.id).map_err(|error| {
             ControlCommandError::new(
                 proto::ErrorCode::Unavailable,
@@ -2609,13 +2621,6 @@ impl ServerControlHandler {
                 }
                 return Ok(());
             }
-            if has_attachments(&existing) {
-                return Err(ControlCommandError::new(
-                    proto::ErrorCode::Rejected,
-                    409,
-                    "event ID already exists with attachments",
-                ));
-            }
             if stored_event.revision <= existing.revision
                 || stored_event.camera_id != existing.camera_id
                 || stored_event.source != existing.source
@@ -2628,10 +2633,9 @@ impl ServerControlHandler {
             }
             return self.commit_publish_event(
                 events,
-                published_event,
+                &mut published_event,
                 stored_event,
                 start_time_ms,
-                has_attachments,
                 "unable to update published event",
             );
         }
@@ -2644,10 +2648,9 @@ impl ServerControlHandler {
         }
         self.commit_publish_event(
             events,
-            published_event,
+            &mut published_event,
             stored_event,
             start_time_ms,
-            has_attachments,
             "unable to store published event",
         )
     }
@@ -2655,15 +2658,33 @@ impl ServerControlHandler {
     fn commit_publish_event(
         &self,
         events: &EventStore,
-        published_event: proto::Event,
+        published_event: &mut proto::Event,
         stored_event: TimelineEvent,
         start_time_ms: i64,
-        has_attachments: fn(&TimelineEvent) -> bool,
         context: &'static str,
     ) -> Result<(), ControlCommandError> {
-        match events.insert(stored_event.clone()) {
-            Ok(()) => {
-                self.route_committed_event(published_event, stored_event, None);
+        match events.insert_preserving_attachments(stored_event.clone()) {
+            Ok(committed) => {
+                // Copy any atomically preserved attachments/thumbnail descriptors onto the wire event.
+                if !committed.attachments.is_empty() {
+                    published_event.attachments = committed
+                        .attachments
+                        .iter()
+                        .map(|attachment| proto::EventAttachmentDescriptor {
+                            attachment_id: attachment.id.clone(),
+                            attachment_type: attachment.attachment_type.clone(),
+                            content_type: attachment.content_type.clone(),
+                            byte_len: attachment.byte_len,
+                            ordinal: attachment.ordinal,
+                            timestamp: attachment.timestamp_ms.map(millis_timestamp),
+                            text: attachment.text.clone(),
+                        })
+                        .collect();
+                }
+                published_event.canonical_attachment_id = committed.canonical_attachment_id.clone();
+                published_event.bounding_box_attachment_id = committed.bbox_attachment_id.clone();
+                self.state.event_rate_limit.record_publish_event_accepted();
+                self.route_committed_event(published_event.clone(), committed, None);
                 Ok(())
             }
             Err(error) => {
@@ -2679,13 +2700,6 @@ impl ServerControlHandler {
                             );
                         }
                         return Ok(());
-                    }
-                    if has_attachments(&current) {
-                        return Err(ControlCommandError::new(
-                            proto::ErrorCode::Rejected,
-                            409,
-                            "event ID already exists with attachments",
-                        ));
                     }
                     if stored_event.revision <= current.revision
                         || stored_event.camera_id != current.camera_id
@@ -2742,7 +2756,18 @@ impl ServerControlHandler {
         event.rejected_icon_key = timeline_event.rejected_icon_key.clone();
         event.image_availability = if timeline_event.canonical_attachment_id.is_none() {
             proto::EventImageAvailability::None as i32
-        } else if attachment_bytes.is_some() {
+        } else if attachment_bytes.is_some()
+            || self.state.events.as_ref().is_some_and(|store| {
+                timeline_event
+                    .canonical_attachment()
+                    .is_some_and(crate::storage::metadata::is_supported_event_image)
+                    && store
+                        .thumbnail_path(&timeline_event.camera_id, &timeline_event.id)
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
+        {
             proto::EventImageAvailability::Available as i32
         } else {
             proto::EventImageAvailability::Unavailable as i32
@@ -10159,6 +10184,7 @@ pub struct ServerState {
     export_history_error: Option<Arc<str>>,
     event_search_tasks: EventSearchTasks,
     event_publications: event_publication::Registry,
+    event_rate_limit: Arc<event_rate_limit::Registry>,
     event_subscriptions: event_subscription::Registry,
     worker_metrics: Arc<worker_metrics::Registry>,
     talkback: talkback::Registry,
@@ -10427,6 +10453,7 @@ impl ServerState {
             export_history_error: None,
             event_search_tasks: Arc::new(Mutex::new(HashMap::new())),
             event_publications: event_publication::Registry::default(),
+            event_rate_limit: Arc::new(event_rate_limit::Registry::default()),
             event_subscriptions: event_subscription::Registry::default(),
             worker_metrics: Arc::new(worker_metrics::Registry::default()),
             talkback: talkback::Registry::default(),
@@ -14346,6 +14373,7 @@ fn external_analysis_metrics_snapshot(
     health: &ServerHealthResponse,
 ) -> crate::metrics::ExternalAnalysisMetricsSnapshot {
     let publications = state.event_publications.metrics_snapshot();
+    let rate_limits = state.event_rate_limit.metrics_snapshot();
     let subscriptions = state.event_subscriptions.metrics_snapshot();
     let queue = state.webrtc.api_event_queue_metrics_snapshot();
     crate::metrics::ExternalAnalysisMetricsSnapshot {
@@ -14372,6 +14400,9 @@ fn external_analysis_metrics_snapshot(
         event_publication_storage_failures: publications.storage_failures,
         event_publication_commit_latency_ms_p50: publications.commit_latency_ms_p50,
         event_publication_commit_latency_ms_p95: publications.commit_latency_ms_p95,
+        publish_events_accepted: rate_limits.publish_events_accepted,
+        publish_events_rate_limited: rate_limits.publish_events_rate_limited,
+        event_publication_rate_limited: rate_limits.event_publication_rate_limited,
     }
 }
 
@@ -22298,25 +22329,44 @@ mod tests {
             assert_eq!(handle.search_event_text(query).unwrap().hits.len(), 1);
         }
 
-        // Envelope-only PublishEvent rev > 1 must reject overwriting an event with attachments.
+        // Envelope-only PublishEvent rev > 1 must preserve existing attachments and thumbnail,
+        // while stale rev <= stored revision must still fail with 409.
         let mut with_attachment = handle.event_by_id("detector-event-rev-1").unwrap().unwrap();
         with_attachment.id = "attached-event-1".to_owned();
         with_attachment.revision = 1;
         with_attachment.thumbnail_filename = Some("attached-event-1.jpg".to_owned());
+        with_attachment.canonical_attachment_id = Some("snap-1".to_owned());
+        with_attachment.attachments = vec![crate::storage::metadata::EventAttachment {
+            id: "snap-1".to_owned(),
+            attachment_type: "snapshot".to_owned(),
+            content_type: "image/jpeg".to_owned(),
+            byte_len: Some(1234),
+            ordinal: 0,
+            timestamp_ms: Some(20_000),
+            text: None,
+        }];
         handle.insert_event(with_attachment).unwrap();
-        let mut overwrite = base_event(2, rev1_obj_for_clear(), None);
-        overwrite.event_id = "attached-event-1".to_owned();
-        let err = send(7, overwrite).response.result;
-        assert!(matches!(err, Some(control_response::Result::Error(_))));
+        let mut update_with_att = base_event(2, rev1_obj_for_clear(), None);
+        update_with_att.event_id = "attached-event-1".to_owned();
+        assert!(matches!(
+            send(7, update_with_att).response.result,
+            Some(control_response::Result::Ok(_))
+        ));
+        let preserved = handle.event_by_id("attached-event-1").unwrap().unwrap();
+        assert_eq!(preserved.revision, 2);
         assert_eq!(
-            handle
-                .event_by_id("attached-event-1")
-                .unwrap()
-                .unwrap()
-                .thumbnail_filename
-                .as_deref(),
+            preserved.thumbnail_filename.as_deref(),
             Some("attached-event-1.jpg")
         );
+        assert_eq!(preserved.canonical_attachment_id.as_deref(), Some("snap-1"));
+        assert_eq!(preserved.attachments.len(), 1);
+        let mut stale_with_att = base_event(2, rev1_obj_for_clear(), None);
+        stale_with_att.event_id = "attached-event-1".to_owned();
+        stale_with_att.text = Some("stale overwrite".to_owned());
+        assert!(matches!(
+            send(70, stale_with_att).response.result,
+            Some(control_response::Result::Error(_))
+        ));
 
         // Contradictory PersonDetails and invalid text/tags must be rejected.
         let bad_person = proto::EventObject {
@@ -22368,6 +22418,181 @@ mod tests {
                 details: None,
             }
         }
+
+        drop(handler);
+        drop(handle);
+        drop(catalog);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn event_publication_and_publish_event_enforce_rate_limits() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-event-rate-limit-{}",
+            rand::random::<u64>()
+        ));
+        let catalog = RecordingCatalog::open(&directory.join("recordings.db")).unwrap();
+        let handle = catalog.handle();
+        let events = EventStore::new(handle.clone(), &directory.join("thumbnails"), 0).unwrap();
+        let mut state = media_test_state();
+        state.events = Some(events);
+        state.catalog = Some(handle.clone());
+        let session = SessionId::from_u64(19);
+        state
+            .api_session_owners
+            .lock()
+            .unwrap()
+            .insert(session, local_test_session());
+        state.webrtc.live().publish(
+            crate::webrtc::Source {
+                camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                stream: StreamKind::Sub,
+            },
+            crate::storage::VideoCodec::H264,
+            true,
+            Instant::now(),
+            None,
+            bytes::Bytes::from_static(&[0, 0, 0, 1]),
+        );
+        let handler = test_control_handler(state);
+        let source_session_id = camera_source_session_id("127.0.0.1", 0);
+
+        let publish_req = |req_id: u64, event_id: String| {
+            handler.handle_for_session(
+                session,
+                proto::Request {
+                    request_id: req_id,
+                    command: Some(control_request::Command::PublishEvent(
+                        proto::PublishEvent {
+                            event: Some(proto::Event {
+                                event_id,
+                                revision: 1,
+                                source_id: "127.0.0.1".to_owned(),
+                                media_kind: Some(proto::MediaKind::Video as i32),
+                                origin: proto::EventOrigin::Keeppeek as i32,
+                                event_type: "person".to_owned(),
+                                start_time: Some(millis_timestamp(20_000 + req_id as i64)),
+                                source_session_id: Some(source_session_id.clone()),
+                                ..Default::default()
+                            }),
+                        },
+                    )),
+                },
+            )
+        };
+        for i in 0..(event_rate_limit::PUBLISH_EVENT_SOURCE_BURST as u64) {
+            assert!(matches!(
+                publish_req(i + 1, format!("rl-meta-{i}")).response.result,
+                Some(control_response::Result::Ok(_))
+            ));
+        }
+        let limited = publish_req(99, "rl-meta-overflow".to_owned());
+        assert!(matches!(
+            limited.response.result,
+            Some(control_response::Result::Error(proto::Error { code, .. }))
+                if code == proto::ErrorCode::Rejected as i32
+        ));
+        assert_eq!(
+            handler
+                .state
+                .event_rate_limit
+                .metrics_snapshot()
+                .publish_events_rate_limited,
+            1
+        );
+
+        let start_req = |req_id: u64, pub_id: String, event_id: String| {
+            handler.handle_for_session(
+                session,
+                proto::Request {
+                    request_id: req_id,
+                    command: Some(control_request::Command::EventPublicationCommand(
+                        proto::EventPublicationCommand {
+                            action: Some(proto::event_publication_command::Action::Start(
+                                proto::StartEventPublication {
+                                    publication_id: pub_id,
+                                    attachment_channel: proto::DataChannelKind::ReliableData as i32,
+                                    event: Some(proto::Event {
+                                        event_id,
+                                        revision: 1,
+                                        source_id: "127.0.0.1".to_owned(),
+                                        media_kind: Some(proto::MediaKind::Video as i32),
+                                        origin: proto::EventOrigin::Keeppeek as i32,
+                                        event_type: "person".to_owned(),
+                                        start_time: Some(millis_timestamp(30_000 + req_id as i64)),
+                                        source_session_id: Some(source_session_id.clone()),
+                                        canonical_attachment_id: Some("snap".to_owned()),
+                                        image_availability: proto::EventImageAvailability::Available
+                                            as i32,
+                                        attachments: vec![proto::EventAttachmentDescriptor {
+                                            attachment_id: "snap".to_owned(),
+                                            attachment_type: "snapshot".to_owned(),
+                                            content_type: "image/jpeg".to_owned(),
+                                            byte_len: Some(64),
+                                            ordinal: 0,
+                                            timestamp: Some(millis_timestamp(
+                                                30_000 + req_id as i64,
+                                            )),
+                                            text: None,
+                                        }],
+                                        ..Default::default()
+                                    }),
+                                },
+                            )),
+                        },
+                    )),
+                },
+            )
+        };
+        for i in 0..(event_rate_limit::IMAGE_PUBLICATION_SOURCE_BURST as u64) {
+            let pub_id = format!("rl-pub-{i}");
+            assert!(matches!(
+                start_req(200 + i, pub_id.clone(), format!("rl-img-{i}"))
+                    .response
+                    .result,
+                Some(control_response::Result::Ok(_))
+            ));
+            // Abort each staged publication to stay under MAXIMUM_PUBLICATIONS_PER_SESSION (4)
+            // while still draining the per-camera rate-limit bucket.
+            let _ = handler.handle_for_session(
+                session,
+                proto::Request {
+                    request_id: 500 + i,
+                    command: Some(control_request::Command::EventPublicationCommand(
+                        proto::EventPublicationCommand {
+                            action: Some(proto::event_publication_command::Action::Abort(
+                                proto::AbortEventPublication {
+                                    publication_id: pub_id,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            );
+        }
+        let img_limited = start_req(
+            299,
+            "rl-pub-overflow".to_owned(),
+            "rl-img-overflow".to_owned(),
+        );
+        let Some(control_response::Result::Error(proto::Error { details, .. })) =
+            img_limited.response.result
+        else {
+            panic!("expected RateLimited error on 4th StartEventPublication");
+        };
+        let detail = proto::EventPublicationError::decode(details[0].value.as_slice()).unwrap();
+        assert_eq!(
+            detail.code,
+            proto::EventPublicationErrorCode::RateLimited as i32
+        );
+        assert_eq!(
+            handler
+                .state
+                .event_rate_limit
+                .metrics_snapshot()
+                .event_publication_rate_limited,
+            1
+        );
 
         drop(handler);
         drop(handle);
@@ -28230,6 +28455,9 @@ mod tests {
         assert!(body.contains("keeppeek_external_analysis_event_publication_starts_total 0"));
         assert!(body.contains("keeppeek_external_analysis_event_publication_commits_total 0"));
         assert!(body.contains("keeppeek_external_analysis_event_publication_aborts_total 0"));
+        assert!(body.contains("keeppeek_external_analysis_publish_events_accepted_total 0"));
+        assert!(body.contains("keeppeek_external_analysis_publish_events_rate_limited_total 0"));
+        assert!(body.contains("keeppeek_external_analysis_event_publication_rate_limited_total 0"));
         assert!(body.contains("keeppeek_external_analysis_event_publication_expirations_total 0"));
         assert!(body.contains("keeppeek_external_analysis_event_publication_rejections_total 0"));
         assert!(
