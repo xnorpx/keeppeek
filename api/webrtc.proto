@@ -58,6 +58,7 @@ message Request {
     CameraAccessCommand camera_access_command = 39;
     MqttIntegrationCommand mqtt_integration_command = 40;
     RetentionBookmarkCommand retention_bookmark_command = 41;
+    ReportWorkerMetrics report_worker_metrics = 42;
   }
   reserved 4, 7, 10, 11, 14, 19, 20;
   reserved "subscribe_data", "publication_command", "group_command", "publication_report", "recording_command", "live_session_command";
@@ -6395,4 +6396,42 @@ message RetentionBookmarkResult {
     RetentionBookmarkList list = 2;
     RetentionBookmarkDeleteResult delete_result = 3;
   }
+}
+
+message ReportWorkerMetrics {
+  string worker_id = 1;
+  optional string worker_version = 2;
+  bool keepalive = 3;
+  uint64 uptime_seconds = 4;
+  uint64 memory_bytes = 5;
+  uint32 active_sources = 6;
+  optional string compute_backend = 7;
+  uint64 frames_decoded_total = 8;
+  uint64 frames_inferred_total = 9;
+  uint64 frames_dropped_total = 10;
+  uint64 decode_time_microseconds_total = 11;
+  uint64 inference_time_microseconds_total = 12;
+  uint64 detections_total = 13;
+  uint64 events_published_total = 14;
+  uint64 events_rejected_total = 15;
+  uint64 faces_recognized_total = 16;
+  uint64 faces_unknown_total = 17;
+  uint64 scene_descriptions_total = 18;
+  uint64 scene_descriptions_skipped_known_total = 19;
+  uint64 scene_descriptions_failed_total = 20;
+  uint64 scene_description_time_microseconds_total = 21;
+  repeated WorkerSourceMetrics sources = 22;
+}
+
+message WorkerSourceMetrics {
+  string source_id = 1;
+  uint64 frames_decoded_total = 2;
+  uint64 frames_inferred_total = 3;
+  uint64 frames_dropped_total = 4;
+  uint64 decode_time_microseconds_total = 5;
+  uint64 inference_time_microseconds_total = 6;
+  uint64 detections_total = 7;
+  uint32 active_tracks = 8;
+  uint64 faces_recognized_total = 9;
+  uint64 faces_unknown_total = 10;
 }

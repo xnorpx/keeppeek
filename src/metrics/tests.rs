@@ -301,3 +301,81 @@ fn assert_metric(output: &str, name: &str, kind: &str, sample: &str, value: u64)
     );
     assert!(output.lines().any(|line| line == sample), "{sample}");
 }
+
+#[test]
+fn renders_external_analysis_worker_and_source_metrics() {
+    let health = fixtures::health();
+    let output = super::encode_health_with_events(
+        &health,
+        super::HealthMetricSnapshots {
+            worker_metrics: Some(super::WorkerMetricsSnapshot {
+                reports_total: 4,
+                keepalives_total: 1,
+                workers: vec![super::WorkerReportSnapshot {
+                    worker_id: "worker-1".to_owned(),
+                    worker_version: Some("1.0.0".to_owned()),
+                    keepalive: true,
+                    last_seen_timestamp_seconds: 1_700_000_000,
+                    uptime_seconds: 300,
+                    memory_bytes: 512 * 1024 * 1024,
+                    active_sources: 1,
+                    compute_backend: "cuda".to_owned(),
+                    frames_decoded_total: 240,
+                    frames_inferred_total: 120,
+                    frames_dropped_total: 3,
+                    decode_time_microseconds_total: 500_000,
+                    inference_time_microseconds_total: 1_200_000,
+                    detections_total: 18,
+                    events_published_total: 5,
+                    events_rejected_total: 1,
+                    faces_recognized_total: 6,
+                    faces_unknown_total: 2,
+                    scene_descriptions_total: 2,
+                    scene_descriptions_skipped_known_total: 6,
+                    scene_descriptions_failed_total: 0,
+                    scene_description_time_microseconds_total: 1_700_000,
+                    sources: vec![super::WorkerSourceMetricsSnapshot {
+                        source_id: "cam-front".to_owned(),
+                        frames_decoded_total: 240,
+                        frames_inferred_total: 120,
+                        frames_dropped_total: 3,
+                        decode_time_microseconds_total: 500_000,
+                        inference_time_microseconds_total: 1_200_000,
+                        detections_total: 18,
+                        active_tracks: 2,
+                        faces_recognized_total: 6,
+                        faces_unknown_total: 2,
+                    }],
+                }],
+            }),
+            ..Default::default()
+        },
+        &[],
+    )
+    .expect("worker metrics encode");
+
+    assert!(output.contains("keeppeek_external_analysis_worker_reports_total 4\n"));
+    assert!(output.contains("keeppeek_external_analysis_worker_keepalives_total 1\n"));
+    assert!(output.contains("keeppeek_external_analysis_workers_active 1\n"));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_info{worker_id=\"worker-1\",version=\"1.0.0\",backend=\"cuda\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_keepalive{worker_id=\"worker-1\",backend=\"cuda\"} 1\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_frames_decoded_total{worker_id=\"worker-1\",backend=\"cuda\"} 240\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_frames_inferred_total{worker_id=\"worker-1\",backend=\"cuda\"} 120\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_scene_descriptions_skipped_known_total{worker_id=\"worker-1\",backend=\"cuda\"} 6\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_detections_total{worker_id=\"worker-1\",source_id=\"cam-front\"} 18\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_active_tracks{worker_id=\"worker-1\",source_id=\"cam-front\"} 2\n"
+    ));
+}
