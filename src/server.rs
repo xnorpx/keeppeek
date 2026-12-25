@@ -10165,6 +10165,7 @@ pub struct ServerState {
     require_secure_remote: bool,
     api_session_policy: ApiSessionPolicy,
     allowed_origins: Arc<HashSet<String>>,
+    direct_card_origins_cache: Arc<Mutex<DirectCardOriginsCache>>,
     api_session_owners: Arc<Mutex<HashMap<SessionId, ApiSessionRecord>>>,
     session_recovery: Arc<session_recovery::Directory>,
     log_streams: Arc<Mutex<HashMap<SessionId, logging::ActiveLogStream>>>,
@@ -10432,6 +10433,7 @@ impl ServerState {
             require_secure_remote: config.access.require_secure_remote,
             api_session_policy: initial_session_policy(config),
             allowed_origins: Arc::new(config.direct_card.allowed_origins.iter().cloned().collect()),
+            direct_card_origins_cache: Arc::new(Mutex::new(DirectCardOriginsCache::default())),
             api_session_owners: Arc::new(Mutex::new(HashMap::new())),
             session_recovery: Arc::default(),
             log_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -11231,6 +11233,11 @@ fn normalize_catalog_codec(codec: &str) -> String {
 
 impl ServerState {
     pub fn with_camera_config_path(mut self, config_path: PathBuf) -> Self {
+        let initial_signature = config_file_signature(&config_path);
+        self.direct_card_origins_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_signature = initial_signature;
         self.camera_config_path = Some(config_path);
         self
     }
@@ -11352,7 +11359,36 @@ impl ServerState {
 
     pub(crate) fn with_event_forwarder(mut self, event_forwarder: EventForwarderHandle) -> Self {
         self.event_forwarder = Some(event_forwarder);
+        sync_event_forwarder_cameras(&self);
         self
+    }
+
+    pub(crate) fn is_allowed_origin(&self, origin: &str) -> bool {
+        let Some(config_path) = self.camera_config_path.as_deref() else {
+            return self.allowed_origins.contains(origin);
+        };
+        let mut cache = self
+            .direct_card_origins_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.refresh_if_due(config_path, &self.allowed_origins);
+        cache.reloaded_origins.as_ref().map_or_else(
+            || self.allowed_origins.contains(origin),
+            |set| set.contains(origin),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reload_direct_card_origins_now(&self) {
+        let Some(config_path) = self.camera_config_path.as_deref() else {
+            return;
+        };
+        let mut cache = self
+            .direct_card_origins_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.last_checked = None;
+        cache.refresh_if_due(config_path, &self.allowed_origins);
     }
 
     pub(crate) fn with_homekit(mut self, homekit: HomeKitHandle) -> Self {
@@ -12510,7 +12546,7 @@ fn preflight_with_methods(
     let Some(origin) = request.header("Origin") else {
         return api_status(403, "CORS origin is required");
     };
-    if !state.allowed_origins.contains(origin) {
+    if !state.is_allowed_origin(origin) {
         return api_status(403, "CORS origin is not allowed");
     };
     with_api_cors(Response::empty_204(), Some(origin.to_owned()))
@@ -12523,12 +12559,109 @@ fn api_request_origin(request: &Request, state: &ServerState) -> Result<Option<S
         return Ok(None);
     };
     if (local_host_matches(request) && request_origin(request).as_deref() == Some(origin))
-        || state.allowed_origins.contains(origin)
+        || state.is_allowed_origin(origin)
         || authentication::allows_origin(request, state, origin)
     {
         return Ok(Some(origin.to_owned()));
     }
     Err(api_status(403, "CORS origin is not allowed"))
+}
+
+const DIRECT_CARD_ORIGINS_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const DIRECT_CARD_MTIME_REREAD_WINDOW: Duration = Duration::from_secs(2);
+const MAX_DIRECT_CARD_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+type ConfigFileSignature = (Option<std::time::SystemTime>, u64);
+
+#[derive(Default)]
+struct DirectCardOriginsCache {
+    last_checked: Option<Instant>,
+    last_signature: Option<ConfigFileSignature>,
+    reloaded_origins: Option<HashSet<String>>,
+    last_error_signature: Option<ConfigFileSignature>,
+}
+
+impl DirectCardOriginsCache {
+    fn refresh_if_due(&mut self, path: &Path, startup_origins: &HashSet<String>) {
+        if self
+            .last_checked
+            .is_some_and(|checked| checked.elapsed() < DIRECT_CARD_ORIGINS_POLL_INTERVAL)
+        {
+            return;
+        }
+        self.last_checked = Some(Instant::now());
+        let Some(signature) = config_file_signature(path) else {
+            self.warn_once(
+                None,
+                path,
+                "unable to inspect config.toml for [direct_card] reload",
+            );
+            return;
+        };
+        if signature.1 > MAX_DIRECT_CARD_CONFIG_BYTES {
+            self.warn_once(
+                Some(signature),
+                path,
+                "config.toml exceeds size bound for [direct_card] reload",
+            );
+            return;
+        }
+        let mtime_is_recent = signature.0.is_some_and(|modified| {
+            !std::time::SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age >= DIRECT_CARD_MTIME_REREAD_WINDOW)
+        });
+        if self.last_signature == Some(signature) && !mtime_is_recent {
+            return;
+        }
+        match load_direct_card_origins(path) {
+            Ok(next) => {
+                let current = self.reloaded_origins.as_ref().unwrap_or(startup_origins);
+                if *current != next {
+                    tracing::info!(
+                        count = next.len(),
+                        "reloaded [direct_card].allowed_origins from config.toml"
+                    );
+                }
+                self.reloaded_origins = Some(next);
+                self.last_signature = Some(signature);
+                self.last_error_signature = None;
+            }
+            Err(error) => {
+                if self.last_error_signature != Some(signature) {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "keeping previous [direct_card].allowed_origins after invalid config.toml update"
+                    );
+                    self.last_error_signature = Some(signature);
+                }
+            }
+        }
+    }
+
+    fn warn_once(&mut self, signature: Option<ConfigFileSignature>, path: &Path, message: &str) {
+        if signature.is_none() || self.last_error_signature != signature {
+            tracing::warn!(path = %path.display(), "{message}");
+            self.last_error_signature = signature;
+        }
+    }
+}
+
+fn config_file_signature(path: &Path) -> Option<ConfigFileSignature> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
+fn load_direct_card_origins(path: &Path) -> anyhow::Result<HashSet<String>> {
+    let text = std::fs::read_to_string(path)?;
+    let root: toml::Table = toml::from_str(&text)?;
+    let direct_card = match root.get("direct_card") {
+        Some(value) => value.clone().try_into::<config::DirectCardConfig>()?,
+        None => config::DirectCardConfig::default(),
+    };
+    direct_card.validate()?;
+    Ok(direct_card.allowed_origins.into_iter().collect())
 }
 
 fn local_host_matches(request: &Request) -> bool {
@@ -15594,6 +15727,7 @@ fn refresh_runtime_profile_camera_ids(
     sharing::update_sources(state, &configuration)?;
     let identities = configuration.camera_profile_identities()?;
     sync_homekit_camera_targets(state, &configuration, &identities);
+    sync_event_forwarder_cameras(state);
     let profile_camera_ids = crate::keeppeek::CameraProfileIds::new(identities.clone())?;
     let next_privacy = profile_camera_ids.privacy_overrides(&configuration.runtime_profiles);
     let mut restrictive_privacy = state.privacy.profile_overrides_snapshot();
@@ -15691,6 +15825,34 @@ fn sync_homekit_camera_targets(
     if let Err(error) = homekit.apply_config(homekit.config(), Some(targets)) {
         tracing::warn!(%error, "failed to sync HomeKit camera targets after camera update");
     }
+}
+
+fn sync_event_forwarder_cameras(state: &ServerState) {
+    let Some(event_forwarder) = &state.event_forwarder else {
+        return;
+    };
+    let cameras = state
+        .cameras
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|entry| crate::event_forwarder::DiscoveryCamera {
+            source_id: entry.info.id.clone(),
+            display_name: entry
+                .info
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| entry.info.id.clone()),
+            manufacturer: entry
+                .info
+                .manufacturer
+                .clone()
+                .or_else(|| entry.reported_manufacturer.clone()),
+            model: entry.info.model.clone(),
+        })
+        .collect();
+    event_forwarder.sync_cameras(cameras);
 }
 
 fn runtime_camera_groups(config_path: &Path, camera_ip: IpAddr) -> Option<Vec<String>> {
@@ -30841,5 +31003,68 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&storage.long_term_path);
+    }
+
+    #[test]
+    fn direct_card_allowed_origins_hot_reloads_and_preserves_last_good_on_error() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-direct-card-hot-reload-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_path = directory.join("config.toml");
+        config::write_private_file(
+            &config_path,
+            br#"host = "127.0.0.1"
+
+[direct_card]
+allowed_origins = ["https://ha-initial.example"]
+"#,
+        )
+        .unwrap();
+
+        let mut state = ServerState::empty().with_camera_config_path(config_path.clone());
+        state.allowed_origins = Arc::new(HashSet::from(["https://ha-initial.example".to_owned()]));
+        assert!(state.is_allowed_origin("https://ha-initial.example"));
+        assert!(!state.is_allowed_origin("https://ha-added.example"));
+
+        config::write_private_file(
+            &config_path,
+            br#"host = "127.0.0.1"
+
+[direct_card]
+allowed_origins = ["https://ha-added.example"]
+"#,
+        )
+        .unwrap();
+        state.reload_direct_card_origins_now();
+        assert!(!state.is_allowed_origin("https://ha-initial.example"));
+        assert!(state.is_allowed_origin("https://ha-added.example"));
+
+        config::write_private_file(
+            &config_path,
+            br#"host = "127.0.0.1"
+
+[direct_card]
+allowed_origins = ["*"]
+"#,
+        )
+        .unwrap();
+        state.reload_direct_card_origins_now();
+        assert!(state.is_allowed_origin("https://ha-added.example"));
+        assert!(!state.is_allowed_origin("*"));
+
+        config::write_private_file(&config_path, b"host = [broken toml").unwrap();
+        state.reload_direct_card_origins_now();
+        assert!(state.is_allowed_origin("https://ha-added.example"));
+
+        config::write_private_file(&config_path, b"host = \"127.0.0.1\"\n").unwrap();
+        state.reload_direct_card_origins_now();
+        assert!(!state.is_allowed_origin("https://ha-added.example"));
+
+        let no_path = secured_test_state();
+        assert!(no_path.is_allowed_origin("https://home.example.net"));
+        assert!(!no_path.is_allowed_origin("https://ha-added.example"));
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

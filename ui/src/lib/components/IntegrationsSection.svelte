@@ -5,9 +5,12 @@
 	import { mcpAccessCapability } from '$lib/control-client-mcp-access';
 	import { useControlClient } from '$lib/control-context';
 	import {
+		directCardConfigToml,
 		homeAssistantCardYaml,
+		homeAssistantHacsUrl,
 		integrationsEvidence,
-		prometheusScrapeConfigYaml
+		prometheusScrapeConfigYaml,
+		type HomeAssistantCardPreset
 	} from '$lib/integrations';
 	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import CheckIcon from '@lucide/svelte/icons/check';
@@ -35,13 +38,16 @@
 	const prometheus = evidence.integrations.find((integration) => integration.id === 'prometheus')!;
 
 	let cardOrigin = $state('https://keeppeek.example.net');
+	let haOriginInput = $state('https://homeassistant.local:8123');
+	let cardPreset = $state<HomeAssistantCardPreset>('grid');
 	let scrapeHost = $state('localhost:3000');
 	let scrapeScheme = $state<'http' | 'https'>('http');
-	let copiedSnippet = $state<'home-assistant' | 'prometheus' | null>(null);
+	let copiedSnippet = $state<'home-assistant' | 'direct-card-toml' | 'prometheus' | null>(null);
 	let copyError = $state<string | null>(null);
 	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
-	let homeAssistantYaml = $derived(homeAssistantCardYaml(cardOrigin));
+	let homeAssistantYaml = $derived(homeAssistantCardYaml(cardOrigin, { preset: cardPreset }));
+	let directCardToml = $derived(directCardConfigToml(haOriginInput));
 	let prometheusYaml = $derived(prometheusScrapeConfigYaml(scrapeHost, scrapeScheme));
 
 	onMount(() => {
@@ -55,7 +61,10 @@
 		};
 	});
 
-	async function copySnippet(kind: 'home-assistant' | 'prometheus', text: string): Promise<void> {
+	async function copySnippet(
+		kind: 'home-assistant' | 'direct-card-toml' | 'prometheus',
+		text: string
+	): Promise<void> {
 		copyError = null;
 		try {
 			await navigator.clipboard.writeText(text);
@@ -139,6 +148,14 @@
 								{/if}
 							</button>
 							<a
+								href={homeAssistantHacsUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-surface px-3 text-xs font-medium text-foreground hover:bg-raised md:h-8 md:min-h-0"
+							>
+								<ExternalLinkIcon class="size-3.5" /> Add to HACS
+							</a>
+							<a
 								href="#access"
 								class="inline-flex min-h-11 items-center gap-2 rounded-sm border border-hairline-strong bg-surface px-3 text-xs font-medium text-foreground hover:bg-raised md:h-8 md:min-h-0"
 							>
@@ -180,11 +197,56 @@
 					</div>
 
 					<div class="min-w-0 space-y-2 rounded-sm border border-hairline bg-raised p-3">
-						<p class="font-mono text-2xs tracking-caps text-text-faint">DASHBOARD CARD YAML</p>
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<p class="font-mono text-2xs tracking-caps text-text-faint">DASHBOARD CARD YAML</p>
+							<select
+								aria-label="Home Assistant card preset"
+								class="h-7 rounded-xs border border-hairline bg-background px-2 text-xs text-foreground"
+								value={cardPreset}
+								onchange={(event) => {
+									cardPreset = event.currentTarget.value as HomeAssistantCardPreset;
+								}}
+							>
+								<option value="grid">Live Grid</option>
+								<option value="hero">Hero Wall</option>
+								<option value="doorbell">Doorbell</option>
+								<option value="kiosk">Kiosk</option>
+							</select>
+						</div>
 						<pre
 							class="overflow-x-auto rounded-xs border border-hairline bg-background p-2.5 font-mono text-xs leading-5 text-foreground"
 							><code>{homeAssistantYaml}</code></pre
 						>
+						<div class="space-y-1.5 border-t border-hairline pt-2">
+							<div class="flex items-center justify-between gap-2">
+								<label
+									for="ha-origin-input"
+									class="font-mono text-2xs tracking-caps text-text-faint"
+									>HOME ASSISTANT ORIGIN</label
+								>
+								<button
+									type="button"
+									class="inline-flex h-6 items-center gap-1 rounded-xs border border-hairline bg-surface px-2 text-2xs text-foreground hover:bg-raised"
+									onclick={() => void copySnippet('direct-card-toml', directCardToml)}
+								>
+									{#if copiedSnippet === 'direct-card-toml'}
+										<CheckIcon class="size-3 text-healthy" /> Copied
+									{:else}
+										<CopyIcon class="size-3" /> Copy TOML
+									{/if}
+								</button>
+							</div>
+							<input
+								id="ha-origin-input"
+								type="url"
+								bind:value={haOriginInput}
+								class="w-full rounded-xs border border-hairline bg-background px-2 py-1 font-mono text-xs text-foreground"
+							/>
+							<pre
+								class="overflow-x-auto rounded-xs border border-hairline bg-background p-2 font-mono text-2xs leading-4 text-foreground"
+								><code>{directCardToml}</code></pre
+							>
+						</div>
 						<p class="text-2xs leading-4 text-text-faint">
 							Keep a dedicated User token in Home Assistant <code>secrets.yaml</code>.
 						</p>

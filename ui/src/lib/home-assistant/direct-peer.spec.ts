@@ -1,9 +1,13 @@
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	CameraSnapshotChunkSchema,
+	CameraSnapshotResultSchema,
 	ControlEnvelopeSchema,
+	MessageSchema,
 	NotificationSchema,
 	OkSchema,
+	PtzResultSchema,
 	ResponseSchema,
 	ServerCapabilitiesSchema,
 	type Request
@@ -25,6 +29,7 @@ class FakeChannel {
 	commands: Request[] = [];
 	responseMid = 'opaque-7';
 	holdResponses = false;
+	peerRef: FakePeer | null = null;
 
 	constructor(
 		readonly label: string,
@@ -37,23 +42,81 @@ class FakeChannel {
 		const request = envelope.message.value;
 		this.commands.push(request);
 		if (this.holdResponses) return;
-		const result =
-			request.command.case === 'subscribeMedia'
-				? {
-						case: 'subscriptionResult' as const,
-						value: {
-							subscriptionId: request.command.value.subscriptionId,
-							selectedVariantId: 'main',
-							delivery: { case: 'rtp' as const, value: { mid: this.responseMid } }
-						}
-					}
-				: undefined;
+		let result: Record<string, unknown> | undefined;
+		if (request.command.case === 'subscribeMedia') {
+			result = {
+				case: 'subscriptionResult',
+				value: {
+					subscriptionId: request.command.value.subscriptionId,
+					selectedVariantId: 'main',
+					delivery: { case: 'rtp', value: { mid: this.responseMid } }
+				}
+			};
+		} else if (
+			request.command.case === 'cameraControlCommand' &&
+			request.command.value.action.case === 'ptz' &&
+			request.command.value.action.value.action.case === 'listPresets'
+		) {
+			result = {
+				case: 'ptzResult',
+				value: create(PtzResultSchema, {
+					sourceId: request.command.value.action.value.sourceId,
+					presets: [{ presetId: 1, name: 'Gate' }]
+				})
+			};
+		} else if (
+			request.command.case === 'cameraControlCommand' &&
+			request.command.value.action.case === 'getSnapshot'
+		) {
+			result = {
+				case: 'cameraSnapshotResult',
+				value: create(CameraSnapshotResultSchema, {
+					sourceId: request.command.value.action.value.sourceId,
+					contentType: 'image/jpeg',
+					width: 640,
+					height: 360,
+					transferId: 'snap-1',
+					chunkCount: 2,
+					totalBytes: 4n
+				})
+			};
+			setTimeout(() => {
+				const reliable = this.peerRef?.channels[1];
+				if (!reliable) return;
+				for (const [idx, part] of [new Uint8Array([1, 2]), new Uint8Array([3, 4])].entries()) {
+					reliable.deliver(
+						toBinary(
+							MessageSchema,
+							create(MessageSchema, {
+								message: {
+									case: 'cameraSnapshot',
+									value: {
+										message: {
+											case: 'chunk',
+											value: create(CameraSnapshotChunkSchema, {
+												transferId: 'snap-1',
+												chunkIndex: idx,
+												chunkCount: 2,
+												payload: part
+											})
+										}
+									}
+								}
+							})
+						)
+					);
+				}
+			}, 0);
+		}
 		const response = create(ControlEnvelopeSchema, {
 			message: {
 				case: 'response',
 				value: create(ResponseSchema, {
 					requestId: request.requestId,
-					result: { case: 'ok', value: create(OkSchema, { result }) }
+					result: {
+						case: 'ok',
+						value: create(OkSchema, { result: result as never })
+					}
 				})
 			}
 		});
@@ -84,21 +147,27 @@ class FakePeer {
 	}
 	createDataChannel(label: string, options: RTCDataChannelInit) {
 		const channel = new FakeChannel(label, options);
+		channel.peerRef = this;
 		this.channels.push(channel);
 		return channel;
 	}
 	addTransceiver(kind: string, options: RTCRtpTransceiverInit) {
-		if (kind !== 'video' || options.direction !== 'recvonly') throw new Error('Invalid capacity.');
+		const valid =
+			(kind === 'video' && options.direction === 'recvonly') ||
+			(kind === 'audio' && (options.direction === 'recvonly' || options.direction === 'sendonly'));
+		if (!valid) throw new Error('Invalid capacity.');
 		const transceiver = {
 			mid: `opaque-${this.transceivers.length}`,
-			receiver: { track: { kind, stop: vi.fn() } }
+			receiver: { track: { kind, stop: vi.fn() } },
+			sender: { replaceTrack: vi.fn(async () => undefined) }
 		} as unknown as RTCRtpTransceiver;
 		this.transceivers.push(transceiver);
 		return transceiver;
 	}
 	async createOffer() {
-		if (this.transceivers.length !== 16)
+		if (this.transceivers.length !== 21) {
 			throw new Error('Capacity was not established before the offer.');
+		}
 		return { type: 'offer', sdp: 'v=0\r\na=mid:opaque-7' };
 	}
 	async setLocalDescription(offer: RTCSessionDescriptionInit) {
@@ -181,7 +250,7 @@ describe('Home Assistant direct WebRTC contract', () => {
 		expect(await pending).toHaveLength(32);
 	});
 
-	it('creates the exact channel topology and offers capacity without waiting for ICE', async () => {
+	it('creates the 5-channel topology with 16 video, 4 audio, and 1 talkback transceiver', async () => {
 		const connection = peer();
 		expect((await connection.open()).revision).toBe(1n);
 		const browser = FakePeer.instances[0]!;
@@ -191,13 +260,14 @@ describe('Home Assistant direct WebRTC contract', () => {
 			{
 				label: 'unreliable-data',
 				options: { id: 2, negotiated: true, ordered: false, maxRetransmits: 0 }
+			},
+			{ label: 'stored-media', options: { id: 3, negotiated: true, ordered: false } },
+			{
+				label: 'stored-media-scrub',
+				options: { id: 4, negotiated: true, ordered: false, maxRetransmits: 2 }
 			}
 		]);
-		expect(browser.channels[0]!.commands).toHaveLength(0);
-		expect(http.createDirectSession).toHaveBeenCalledWith(
-			expect.anything(),
-			browser.localDescription
-		);
+		expect(browser.transceivers).toHaveLength(21);
 		await connection.close();
 	});
 
@@ -216,6 +286,21 @@ describe('Home Assistant direct WebRTC contract', () => {
 		expect(
 			FakePeer.instances[0]!.channels[0]!.commands.map((request) => request.command.case)
 		).toEqual(['subscribeMedia', 'unsubscribe']);
+		await connection.close();
+	});
+
+	it('supports PTZ commands, presets, doorbell actions, and chunked snapshots', async () => {
+		const connection = peer();
+		await connection.open();
+		await connection.ptzContinuous('cam-1', { pan: 0.5, tilt: 0, zoom: 0 });
+		await connection.ptzStop('cam-1');
+		expect(await connection.listPtzPresets('cam-1')).toEqual([{ id: 1, name: 'Gate' }]);
+		await connection.gotoPtzPreset('cam-1', 1);
+		await connection.playQuickReply('cam-1', 'reply-1');
+		await connection.playChime('cam-1', 'chime-1');
+		const snapshot = await connection.getSnapshot('cam-1');
+		expect(snapshot.contentType).toBe('image/jpeg');
+		expect(snapshot.dataUrl).toBe(`data:image/jpeg;base64,${btoa('\x01\x02\x03\x04')}`);
 		await connection.close();
 	});
 

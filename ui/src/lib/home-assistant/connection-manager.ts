@@ -1,39 +1,151 @@
-import { maxSources, parseEndpoint, type CardConfig, type CardSource } from './config';
+import {
+	maxAudioStreams,
+	maxSources,
+	parseEndpoint,
+	type CardConfig,
+	type CardSource
+} from './config';
+import type { CardLiveEvent } from './direct-events';
+import type { SnapshotResult, VideoTileStats } from './direct-peer';
+import type { StoredPlaybackStatus, TimelineQueryData } from './direct-stored-media';
 
-export type SourceChoice = { source_id: string; title: string; available: boolean };
+export type CameraAudioAsset = { id: string; label: string };
+export type CameraCapabilities = {
+	audio: boolean;
+	twoWayAudio: boolean;
+	talkbackDuplex: 'half' | 'full' | 'unspecified';
+	quickReplies: readonly CameraAudioAsset[];
+	chimes: readonly CameraAudioAsset[];
+	ptz: {
+		supported: boolean;
+		continuous: boolean;
+		relative: boolean;
+		presets: boolean;
+		zoom: boolean;
+	};
+	privacyActive: boolean;
+	hasRecording: boolean;
+};
+
+export type SourceChoice = {
+	source_id: string;
+	title: string;
+	available: boolean;
+	capabilities?: CameraCapabilities;
+};
+
 export type StreamState = {
 	status: 'connecting' | 'live' | 'unavailable';
 	stream: MediaStream | null;
 	message: string | null;
+	mid?: string | null;
+	activeVariant?: string | null;
 };
+
+export type AudioStreamState = {
+	status: 'connecting' | 'live' | 'unavailable';
+	stream: MediaStream | null;
+	delivery: 'rtp' | 'mediaData' | null;
+	bindingId?: string | null;
+};
+
 export type SessionSnapshot = {
 	status: 'connecting' | 'ready' | 'reconnecting' | 'error' | 'closed';
 	message: string | null;
 	cameras: readonly SourceChoice[];
 	streams: ReadonlyMap<string, StreamState>;
+	audioStreams?: ReadonlyMap<string, AudioStreamState>;
+	events?: readonly CardLiveEvent[];
+	isAdmin?: boolean;
+	talkbackSourceId?: string | null;
 };
+
+export type TimelinePlaybackHandle = {
+	seek: (timestampMs: number) => Promise<void>;
+	scrub: (timestampMs: number) => Promise<void>;
+	setPlaying: (playing: boolean) => Promise<void>;
+	setRate: (rate: number) => Promise<void>;
+	refill: (playbackTimeMs: number) => Promise<void>;
+	updateMediaTime: (currentTimeSeconds: number) => void;
+	close: () => Promise<void>;
+};
+
+export type PtzMovement = { pan: number; tilt: number; zoom: number };
+export type PtzPresetChoice = { id: number; name: string };
+
 export type SessionAdapter = {
 	configure: (sources: readonly CardSource[]) => void;
+	setAudioSources?: (sourceIds: readonly string[]) => void;
+	setAudioMuted?: (sourceId: string, muted: boolean) => void;
+	setEventSources?: (sourceIds: readonly string[]) => void;
+	queryTimeline?: (sourceId: string, startMs: number, endMs: number) => Promise<TimelineQueryData>;
+	openTimelinePlayback?: (
+		sourceId: string,
+		timestampMs: number,
+		endTimeMs: number,
+		playbackRate: number,
+		onstatus: (status: StoredPlaybackStatus) => void
+	) => Promise<TimelinePlaybackHandle | null>;
+	startTalkback?: (sourceId: string, signal?: AbortSignal) => Promise<void>;
+	stopTalkback?: () => Promise<void>;
+	playQuickReply?: (sourceId: string, assetId: string) => Promise<void>;
+	playChime?: (sourceId: string, assetId: string) => Promise<void>;
+	ptzContinuous?: (sourceId: string, movement: PtzMovement) => Promise<void>;
+	ptzStop?: (sourceId: string) => Promise<void>;
+	listPtzPresets?: (sourceId: string) => Promise<PtzPresetChoice[]>;
+	gotoPtzPreset?: (sourceId: string, presetId: number) => Promise<void>;
+	captureSnapshot?: (sourceId: string, maxDimension?: number) => Promise<SnapshotResult | null>;
+	getVideoStats?: (key: string) => Promise<VideoTileStats | null>;
 	retry: () => void;
 	close: () => Promise<void>;
 };
+
 export type SessionFactory = (
 	config: Pick<CardConfig, 'endpoint' | 'token'>,
 	onchange: (snapshot: SessionSnapshot) => void
 ) => SessionAdapter;
+
 export type CardLease = {
 	release: () => Promise<void>;
 	retry: () => void;
 	updateSources: (sources: readonly CardSource[]) => void;
+	updateAudioSources: (sourceIds: readonly string[]) => void;
+	updateEventSources: (sourceIds: readonly string[]) => void;
+	queryTimeline: (sourceId: string, startMs: number, endMs: number) => Promise<TimelineQueryData>;
+	openTimelinePlayback: (
+		sourceId: string,
+		timestampMs: number,
+		endTimeMs: number,
+		playbackRate: number,
+		onstatus: (status: StoredPlaybackStatus) => void
+	) => Promise<TimelinePlaybackHandle | null>;
+	setAudioMuted: (sourceId: string, muted: boolean) => void;
+	startTalkback: (sourceId: string, signal?: AbortSignal) => Promise<void>;
+	stopTalkback: () => Promise<void>;
+	playQuickReply: (sourceId: string, assetId: string) => Promise<void>;
+	playChime: (sourceId: string, assetId: string) => Promise<void>;
+	ptzContinuous: (sourceId: string, movement: PtzMovement) => Promise<void>;
+	ptzStop: (sourceId: string) => Promise<void>;
+	listPtzPresets: (sourceId: string) => Promise<PtzPresetChoice[]>;
+	gotoPtzPreset: (sourceId: string, presetId: number) => Promise<void>;
+	captureSnapshot: (sourceId: string, maxDimension?: number) => Promise<SnapshotResult | null>;
+	getVideoStats: (key: string) => Promise<VideoTileStats | null>;
 };
-type Consumer = { sources: readonly CardSource[]; notify: (snapshot: SessionSnapshot) => void };
+
+type Consumer = {
+	sources: readonly CardSource[];
+	audioSourceIds: readonly string[];
+	eventSourceIds: readonly string[];
+	notify: (snapshot: SessionSnapshot) => void;
+};
+
 type Entry = {
 	session: SessionAdapter;
 	consumers: Set<Consumer>;
 	snapshot: SessionSnapshot;
 };
 
-export function sourceKey(source: CardSource): string {
+export function sourceKey(source: Pick<CardSource, 'source_id' | 'quality'>): string {
 	return JSON.stringify([source.source_id, source.quality]);
 }
 
@@ -46,6 +158,22 @@ function desiredSources(consumers: Iterable<Consumer>): CardSource[] {
 		throw new Error(`A shared KeepPeek connection supports at most ${maxSources} live sources.`);
 	}
 	return [...sources.values()];
+}
+
+function desiredAudioSources(consumers: Iterable<Consumer>): string[] {
+	const ids = new Set<string>();
+	for (const consumer of consumers) {
+		for (const id of consumer.audioSourceIds) ids.add(id);
+	}
+	return [...ids].slice(0, maxAudioStreams);
+}
+
+function desiredEventSources(consumers: Iterable<Consumer>): string[] {
+	const ids = new Set<string>();
+	for (const consumer of consumers) {
+		for (const id of consumer.eventSourceIds) ids.add(id);
+	}
+	return [...ids].slice(0, maxSources);
 }
 
 export class KeepPeekConnectionManager {
@@ -86,9 +214,15 @@ export class KeepPeekConnectionManager {
 		notify: Consumer['notify']
 	): CardLease {
 		let entry = this.#entries.get(identity);
-		const consumer: Consumer = { sources: config.sources, notify };
-		if (entry && entry.consumers.size >= 64)
+		const consumer: Consumer = {
+			sources: config.sources,
+			audioSourceIds: [],
+			eventSourceIds: [],
+			notify
+		};
+		if (entry && entry.consumers.size >= 64) {
 			throw new Error('A connection supports at most 64 cards.');
+		}
 		const sources = desiredSources([...(entry?.consumers ?? []), consumer]);
 		if (!entry) {
 			if (this.#entries.size + this.#closing.size >= 8) {
@@ -102,19 +236,73 @@ export class KeepPeekConnectionManager {
 		notify(entry.snapshot);
 		entry.session.configure(sources);
 		let released = false;
+		const session = ownedEntry.session;
 		return {
 			updateSources: (nextSources) => {
 				if (released) return;
 				const next = desiredSources(
 					[...ownedEntry.consumers].map((current) =>
-						current === consumer ? { sources: nextSources, notify } : current
+						current === consumer ? { ...current, sources: nextSources } : current
 					)
 				);
 				consumer.sources = nextSources;
-				ownedEntry.session.configure(next);
+				session.configure(next);
 			},
+			updateAudioSources: (sourceIds) => {
+				if (released) return;
+				consumer.audioSourceIds = [...sourceIds].slice(0, maxAudioStreams);
+				session.setAudioSources?.(desiredAudioSources(ownedEntry.consumers));
+			},
+			updateEventSources: (sourceIds) => {
+				if (released) return;
+				consumer.eventSourceIds = [...sourceIds].slice(0, maxSources);
+				session.setEventSources?.(desiredEventSources(ownedEntry.consumers));
+			},
+			queryTimeline: (sourceId, startMs, endMs) =>
+				released || !session.queryTimeline
+					? Promise.resolve({ ranges: [], events: [] })
+					: session.queryTimeline(sourceId, startMs, endMs),
+			openTimelinePlayback: (sourceId, timestampMs, endTimeMs, playbackRate, onstatus) =>
+				released || !session.openTimelinePlayback
+					? Promise.resolve(null)
+					: session.openTimelinePlayback(sourceId, timestampMs, endTimeMs, playbackRate, onstatus),
+			setAudioMuted: (sourceId, muted) => {
+				if (!released) session.setAudioMuted?.(sourceId, muted);
+			},
+			startTalkback: (sourceId, signal) =>
+				released || !session.startTalkback
+					? Promise.resolve()
+					: session.startTalkback(sourceId, signal),
+			stopTalkback: () =>
+				released || !session.stopTalkback ? Promise.resolve() : session.stopTalkback(),
+			playQuickReply: (sourceId, assetId) =>
+				released || !session.playQuickReply
+					? Promise.resolve()
+					: session.playQuickReply(sourceId, assetId),
+			playChime: (sourceId, assetId) =>
+				released || !session.playChime ? Promise.resolve() : session.playChime(sourceId, assetId),
+			ptzContinuous: (sourceId, movement) =>
+				released || !session.ptzContinuous
+					? Promise.resolve()
+					: session.ptzContinuous(sourceId, movement),
+			ptzStop: (sourceId) =>
+				released || !session.ptzStop ? Promise.resolve() : session.ptzStop(sourceId),
+			listPtzPresets: (sourceId) =>
+				released || !session.listPtzPresets
+					? Promise.resolve([])
+					: session.listPtzPresets(sourceId),
+			gotoPtzPreset: (sourceId, presetId) =>
+				released || !session.gotoPtzPreset
+					? Promise.resolve()
+					: session.gotoPtzPreset(sourceId, presetId),
+			captureSnapshot: (sourceId, maxDimension) =>
+				released || !session.captureSnapshot
+					? Promise.resolve(null)
+					: session.captureSnapshot(sourceId, maxDimension),
+			getVideoStats: (key) =>
+				released || !session.getVideoStats ? Promise.resolve(null) : session.getVideoStats(key),
 			retry: () => {
-				if (!released) ownedEntry.session.retry();
+				if (!released) session.retry();
 			},
 			release: async () => {
 				if (released) return;
@@ -128,6 +316,8 @@ export class KeepPeekConnectionManager {
 		entry.consumers.delete(consumer);
 		if (entry.consumers.size > 0) {
 			entry.session.configure(desiredSources(entry.consumers));
+			entry.session.setAudioSources?.(desiredAudioSources(entry.consumers));
+			entry.session.setEventSources?.(desiredEventSources(entry.consumers));
 			return;
 		}
 		this.#entries.delete(identity);

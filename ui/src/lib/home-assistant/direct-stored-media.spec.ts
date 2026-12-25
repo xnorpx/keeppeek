@@ -1,0 +1,76 @@
+import { create } from '@bufbuild/protobuf';
+import { describe, expect, it, vi } from 'vitest';
+import {
+	StoredMediaMessageSchema,
+	StoredMediaMode,
+	StoredMediaStateSchema,
+	StoredMediaStatus
+} from '../proto/webrtc_pb';
+import {
+	DirectStoredPlayback,
+	mergeCoverageRanges,
+	type StoredPlaybackStatus
+} from './direct-stored-media';
+
+describe('DirectStoredPlayback and coverage helpers', () => {
+	it('merges overlapping and near-adjacent coverage ranges', () => {
+		expect(
+			mergeCoverageRanges([
+				{ startMs: 10_000, endMs: 20_000 },
+				{ startMs: 21_500, endMs: 30_000 },
+				{ startMs: 50_000, endMs: 60_000 },
+				{ startMs: 15_000, endMs: 25_000 }
+			])
+		).toEqual([
+			{ startMs: 10_000, endMs: 30_000 },
+			{ startMs: 50_000, endMs: 60_000 }
+		]);
+	});
+
+	it('tracks playback state transitions, media clock, and close cleanup', async () => {
+		const statuses: StoredPlaybackStatus[] = [];
+		const onCloseRpc = vi.fn(async () => undefined);
+		const player = new DirectStoredPlayback('tlp-1', 100_000, {
+			onStatus: (status) => statuses.push(status),
+			onCloseRpc
+		});
+		player.applyState(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'tlp-1',
+				generation: 1n,
+				status: StoredMediaStatus.ACTIVE,
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 2,
+				requestedTime: { seconds: 100n, nanos: 0 },
+				fragmentTime: { seconds: 100n, nanos: 0 }
+			})
+		);
+		expect(statuses.at(-1)).toMatchObject({
+			status: 'playing',
+			playbackRate: 2,
+			currentTimeMs: 100_000
+		});
+		player.updateMediaTime(5.5);
+		expect(player.currentTimeMs).toBe(105_500);
+
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'initialization',
+					value: {
+						storedMediaId: 'tlp-1',
+						generation: 1n,
+						initializationId: 1n,
+						contentType: 'video/mp4; codecs="avc1.640028"',
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([1, 2, 3])
+					}
+				}
+			})
+		);
+		await player.close();
+		expect(onCloseRpc).toHaveBeenCalledTimes(1);
+	});
+});

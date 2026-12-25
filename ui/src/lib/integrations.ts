@@ -55,17 +55,68 @@ const integrations = Object.freeze<IntegrationEvidence[]>([
 	}
 ]);
 
-export function homeAssistantCardYaml(origin: string): string {
+export const homeAssistantHacsUrl =
+	'https://my.home-assistant.io/redirect/hacs_repository/?owner=xnorpx&repository=keeppeek&category=plugin';
+
+export type HomeAssistantCardPreset = 'grid' | 'hero' | 'doorbell' | 'kiosk';
+
+export type HomeAssistantCardYamlOptions = {
+	preset?: HomeAssistantCardPreset;
+	sources?: readonly { source_id: string; title?: string }[];
+};
+
+export function homeAssistantCardYaml(
+	origin: string,
+	options?: HomeAssistantCardYamlOptions
+): string {
 	const endpoint = origin.trim() || 'https://keeppeek.example.net';
-	return [
+	const preset = options?.preset ?? 'grid';
+	const sources =
+		options?.sources && options.sources.length > 0
+			? options.sources.slice(0, 16)
+			: [{ source_id: '192.168.1.20' }];
+	const lines = [
 		'type: custom:keeppeek-card',
 		`endpoint: ${endpoint}`,
 		'token: !secret keeppeek_lovelace_token',
-		'title: Cameras',
-		'sources:',
-		'  - source_id: "192.168.1.20"',
-		'    quality: auto'
-	].join('\n');
+		'title: Cameras'
+	];
+	if (preset === 'hero') {
+		lines.push('layout: hero', 'focus_quality: high');
+	} else if (preset === 'doorbell') {
+		lines.push('layout: single', 'focus_quality: high', 'controls_mode: always');
+	} else if (preset === 'kiosk') {
+		lines.push(
+			'layout: hero',
+			'hide_header: true',
+			'fit: cover',
+			'cycle_seconds: 20',
+			'focus_quality: high'
+		);
+	}
+	lines.push('sources:');
+	for (const source of sources) {
+		lines.push(`  - source_id: ${JSON.stringify(source.source_id)}`);
+		if (source.title) lines.push(`    title: ${JSON.stringify(source.title)}`);
+		lines.push(`    quality: ${preset === 'hero' || preset === 'kiosk' ? 'low' : 'auto'}`);
+	}
+	return lines.join('\n');
+}
+
+export function directCardConfigToml(homeAssistantOrigin: string): string {
+	const raw = homeAssistantOrigin.trim();
+	let normalized = 'https://home.example.net';
+	if (raw) {
+		try {
+			const parsed = new URL(raw);
+			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+				normalized = parsed.origin;
+			}
+		} catch {
+			normalized = raw.replace(/\/+$/, '');
+		}
+	}
+	return `[direct_card]\nallowed_origins = [\n  ${JSON.stringify(normalized)},\n]`;
 }
 
 export function prometheusScrapeConfigYaml(host: string, scheme: 'http' | 'https'): string {

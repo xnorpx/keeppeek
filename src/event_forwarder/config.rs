@@ -5,7 +5,50 @@ use url::Url;
 const DEFAULT_OUTBOX_MAX_MB: u64 = 64;
 const DEFAULT_RETRY_MIN_MS: u64 = 250;
 const DEFAULT_RETRY_MAX_MS: u64 = 30_000;
+const DEFAULT_HOME_ASSISTANT_DISCOVERY_PREFIX: &str = "homeassistant";
+const DEFAULT_HOME_ASSISTANT_EVENT_EXPIRY_SECS: u32 = 30;
+const MIN_HOME_ASSISTANT_EVENT_EXPIRY_SECS: u32 = 5;
+const MAX_HOME_ASSISTANT_EVENT_EXPIRY_SECS: u32 = 3_600;
+const MAX_DISCOVERY_PREFIX_BYTES: usize = 128;
 pub const MQTT_PASSWORD_SECRET: &str = "MQTT_PASSWORD";
+
+/// Opt-in Home Assistant MQTT Discovery settings under `[event_forwarder.mqtt.home_assistant]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct HomeAssistantDiscoveryConfig {
+    pub enabled: bool,
+    pub discovery_prefix: String,
+    pub event_expiry_secs: u32,
+}
+
+impl HomeAssistantDiscoveryConfig {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_discovery_prefix(&self.discovery_prefix)?;
+        if !(MIN_HOME_ASSISTANT_EVENT_EXPIRY_SECS..=MAX_HOME_ASSISTANT_EVENT_EXPIRY_SECS)
+            .contains(&self.event_expiry_secs)
+        {
+            anyhow::bail!(
+                "Home Assistant MQTT event_expiry_secs must be between {MIN_HOME_ASSISTANT_EVENT_EXPIRY_SECS} and {MAX_HOME_ASSISTANT_EVENT_EXPIRY_SECS}"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Default for HomeAssistantDiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            discovery_prefix: DEFAULT_HOME_ASSISTANT_DISCOVERY_PREFIX.to_owned(),
+            event_expiry_secs: DEFAULT_HOME_ASSISTANT_EVENT_EXPIRY_SECS,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -33,6 +76,11 @@ pub struct MqttForwarderConfig {
     pub outbox_max_mb: u64,
     pub retry_min_ms: u64,
     pub retry_max_ms: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "HomeAssistantDiscoveryConfig::is_default"
+    )]
+    pub home_assistant: HomeAssistantDiscoveryConfig,
 }
 
 impl MqttForwarderConfig {
@@ -85,6 +133,7 @@ impl MqttForwarderConfig {
         if self.password.is_some() && self.username.is_none() {
             anyhow::bail!("MQTT password requires a username");
         }
+        self.home_assistant.validate()?;
         Ok(())
     }
 }
@@ -108,6 +157,7 @@ impl Default for MqttForwarderConfig {
             outbox_max_mb: DEFAULT_OUTBOX_MAX_MB,
             retry_min_ms: DEFAULT_RETRY_MIN_MS,
             retry_max_ms: DEFAULT_RETRY_MAX_MS,
+            home_assistant: HomeAssistantDiscoveryConfig::default(),
         }
     }
 }
@@ -119,6 +169,24 @@ const fn default_configuration_revision() -> u64 {
 fn validate_identifier(value: &str, label: &str) -> anyhow::Result<()> {
     if value.is_empty() || value.len() > 128 || value.contains(['\0', '/', '+', '#']) {
         anyhow::bail!("{label} must contain 1 to 128 bytes without NUL, /, +, or #");
+    }
+    Ok(())
+}
+
+fn validate_discovery_prefix(prefix: &str) -> anyhow::Result<()> {
+    let has_control = prefix.bytes().any(|byte| byte < 0x20 || byte == 0x7f);
+    let has_empty_segment = prefix.contains("//");
+    if prefix.is_empty()
+        || prefix.len() > MAX_DISCOVERY_PREFIX_BYTES
+        || prefix.starts_with('/')
+        || prefix.ends_with('/')
+        || has_empty_segment
+        || has_control
+        || prefix.contains(['+', '#', '\0'])
+    {
+        anyhow::bail!(
+            "Home Assistant MQTT discovery_prefix must contain 1 to {MAX_DISCOVERY_PREFIX_BYTES} bytes without leading, trailing, or empty slashes, control characters, +, or #"
+        );
     }
     Ok(())
 }
@@ -164,5 +232,74 @@ mod tests {
             ..MqttForwarderConfig::default()
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn home_assistant_discovery_defaults_and_skips_serialization() {
+        let config = MqttForwarderConfig::default();
+        assert!(!config.home_assistant.enabled);
+        assert_eq!(config.home_assistant.discovery_prefix, "homeassistant");
+        assert_eq!(config.home_assistant.event_expiry_secs, 30);
+        assert!(config.home_assistant.is_default());
+        let serialized = toml::Value::try_from(&config).unwrap();
+        assert!(serialized.get("home_assistant").is_none());
+    }
+
+    #[test]
+    fn home_assistant_discovery_accepts_custom_valid_settings() {
+        let config = MqttForwarderConfig {
+            home_assistant: HomeAssistantDiscoveryConfig {
+                enabled: true,
+                discovery_prefix: "ha/discovery".to_owned(),
+                event_expiry_secs: 60,
+            },
+            ..MqttForwarderConfig::default()
+        };
+        config.validate().unwrap();
+        let serialized = toml::Value::try_from(&config).unwrap();
+        assert!(serialized.get("home_assistant").is_some());
+    }
+
+    #[test]
+    fn home_assistant_discovery_rejects_invalid_prefix_and_expiry() {
+        let long_prefix = "a".repeat(MAX_DISCOVERY_PREFIX_BYTES + 1);
+        for prefix in [
+            "",
+            "/homeassistant",
+            "homeassistant/",
+            "ha//discovery",
+            "ha/+/discovery",
+            "ha/#",
+            "ha\0prefix",
+            long_prefix.as_str(),
+        ] {
+            let config = MqttForwarderConfig {
+                home_assistant: HomeAssistantDiscoveryConfig {
+                    enabled: true,
+                    discovery_prefix: prefix.to_owned(),
+                    event_expiry_secs: 30,
+                },
+                ..MqttForwarderConfig::default()
+            };
+            assert!(
+                config.validate().is_err(),
+                "expected prefix {prefix:?} to fail validation"
+            );
+        }
+
+        for expiry in [4, 3_601] {
+            let config = MqttForwarderConfig {
+                home_assistant: HomeAssistantDiscoveryConfig {
+                    enabled: true,
+                    discovery_prefix: "homeassistant".to_owned(),
+                    event_expiry_secs: expiry,
+                },
+                ..MqttForwarderConfig::default()
+            };
+            assert!(
+                config.validate().is_err(),
+                "expected expiry {expiry} to fail validation"
+            );
+        }
     }
 }

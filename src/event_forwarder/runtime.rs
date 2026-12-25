@@ -2,6 +2,9 @@ use super::{
     BrokerFailure,
     broker::{BrokerSession, probe},
     config::MqttForwarderConfig,
+    home_assistant::{
+        DiscoveryCamera, MAX_DISCOVERY_CAMERAS, clear_discovery_publication, discovery_publications,
+    },
     model::{
         EventTransition, Publication, normalize_operational_event, normalize_timeline_event,
         status_topic,
@@ -13,6 +16,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -92,6 +96,8 @@ pub struct Handle {
     sender: SyncSender<Command>,
     config: Arc<RwLock<MqttForwarderConfig>>,
     generation: Arc<AtomicU64>,
+    cameras: Arc<RwLock<Vec<DiscoveryCamera>>>,
+    camera_revision: Arc<AtomicU64>,
     status: Arc<RwLock<MqttStatus>>,
 }
 
@@ -171,6 +177,29 @@ impl Handle {
         self.generation.load(Ordering::Acquire)
     }
 
+    pub fn sync_cameras(&self, mut cameras: Vec<DiscoveryCamera>) {
+        cameras.sort_by(|left, right| left.source_id.cmp(&right.source_id));
+        cameras.dedup_by(|left, right| left.source_id == right.source_id);
+        if cameras.len() > MAX_DISCOVERY_CAMERAS {
+            tracing::warn!(
+                count = cameras.len(),
+                limit = MAX_DISCOVERY_CAMERAS,
+                "truncating Home Assistant MQTT discovery camera list to configured bound"
+            );
+            cameras.truncate(MAX_DISCOVERY_CAMERAS);
+        }
+        let mut current = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *current == cameras {
+            return;
+        }
+        *current = cameras;
+        drop(current);
+        self.camera_revision.fetch_add(1, Ordering::Release);
+    }
+
     fn enqueue(&self, publication: Publication) -> anyhow::Result<EnqueueResult> {
         let (reply, result) = mpsc::sync_channel(1);
         self.sender
@@ -200,6 +229,8 @@ impl Runtime {
         let configuration_revision = config.revision;
         let config = Arc::new(RwLock::new(config));
         let generation = Arc::new(AtomicU64::new(configuration_revision));
+        let cameras = Arc::new(RwLock::new(Vec::new()));
+        let camera_revision = Arc::new(AtomicU64::new(0));
         let status = Arc::new(RwLock::new(MqttStatus::new(
             &config
                 .read()
@@ -211,6 +242,8 @@ impl Runtime {
             sender,
             config: config.clone(),
             generation: generation.clone(),
+            cameras: cameras.clone(),
+            camera_revision: camera_revision.clone(),
             status: status.clone(),
         };
         let writer_outbox = outbox.clone();
@@ -239,6 +272,8 @@ impl Runtime {
                     publisher_outbox,
                     &publisher_config,
                     &generation,
+                    &cameras,
+                    &camera_revision,
                     &publisher_status,
                     &shutdown,
                 );
@@ -327,10 +362,15 @@ fn publisher_loop(
     outbox: Outbox,
     config: &RwLock<MqttForwarderConfig>,
     generation: &AtomicU64,
+    cameras: &RwLock<Vec<DiscoveryCamera>>,
+    camera_revision: &AtomicU64,
     status: &RwLock<MqttStatus>,
     shutdown: &Shutdown,
 ) {
     let mut applied_generation = 0;
+    let mut applied_camera_revision = 0;
+    let mut discovery_synced_for_session = false;
+    let mut published_discovery: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut session: Option<BrokerSession> = None;
     let mut retry_delay = Duration::ZERO;
     while !shutdown.is_cancelled() {
@@ -341,8 +381,12 @@ fn publisher_loop(
         let current_generation = generation.load(Ordering::Acquire);
         if current_generation != applied_generation {
             if let Some(mut previous) = session.take() {
+                if !current.home_assistant.enabled && !published_discovery.is_empty() {
+                    clear_all_discovery(&mut previous, &current, &mut published_discovery);
+                }
                 let _ = previous.disconnect(Duration::from_secs(1));
             }
+            discovery_synced_for_session = false;
             applied_generation = current_generation;
             retry_delay = Duration::ZERO;
         }
@@ -355,23 +399,45 @@ fn publisher_loop(
             break;
         }
         if session.is_none() {
-            match BrokerSession::new(&current).and_then(|mut candidate| {
-                candidate.connect(BROKER_OPERATION_TIMEOUT)?;
-                Ok(candidate)
-            }) {
-                Ok(mut connected) => {
-                    let online = status_publication(&current, "connected");
-                    if let Err(error) = connected.publish(&online, BROKER_OPERATION_TIMEOUT) {
-                        note_retry(status, &error.detail, outbox.stats().ok());
-                        retry_delay = next_retry_delay(retry_delay, &current);
-                        continue;
-                    }
+            match connect_and_announce(&current, cameras, camera_revision, &mut published_discovery)
+            {
+                Ok((connected, camera_rev)) => {
                     set_connected(status, outbox.stats().ok());
+                    applied_camera_revision = camera_rev;
+                    discovery_synced_for_session = true;
                     retry_delay = Duration::ZERO;
                     session = Some(connected);
                 }
                 Err(error) => {
                     note_retry(status, &error.detail, outbox.stats().ok());
+                    discovery_synced_for_session = false;
+                    retry_delay = next_retry_delay(retry_delay, &current);
+                    continue;
+                }
+            }
+        }
+
+        let camera_rev = camera_revision.load(Ordering::Acquire);
+        if (!discovery_synced_for_session || camera_rev != applied_camera_revision)
+            && let Some(connected) = session.as_mut()
+        {
+            let snapshot = cameras_snapshot(cameras);
+            let force = !discovery_synced_for_session;
+            match sync_discovery_session(
+                connected,
+                &current,
+                &snapshot,
+                &mut published_discovery,
+                force,
+            ) {
+                Ok(()) => {
+                    applied_camera_revision = camera_rev;
+                    discovery_synced_for_session = true;
+                }
+                Err(error) => {
+                    note_retry(status, &error.detail, outbox.stats().ok());
+                    session = None;
+                    discovery_synced_for_session = false;
                     retry_delay = next_retry_delay(retry_delay, &current);
                     continue;
                 }
@@ -397,6 +463,7 @@ fn publisher_loop(
             {
                 note_retry(status, &error.detail, outbox.stats().ok());
                 session = None;
+                discovery_synced_for_session = false;
                 retry_delay = next_retry_delay(retry_delay, &current);
             }
             continue;
@@ -435,6 +502,7 @@ fn publisher_loop(
                 }
                 note_retry(status, &error.detail, outbox.stats().ok());
                 session = None;
+                discovery_synced_for_session = false;
                 retry_delay = next_retry_delay(retry_delay, &current);
             }
         }
@@ -449,6 +517,74 @@ fn publisher_loop(
         let _ = connected.publish(&offline, Duration::from_secs(1));
         let _ = connected.disconnect(Duration::from_secs(1));
     }
+}
+
+fn connect_and_announce(
+    config: &MqttForwarderConfig,
+    cameras: &RwLock<Vec<DiscoveryCamera>>,
+    camera_revision: &AtomicU64,
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(BrokerSession, u64), BrokerFailure> {
+    let mut connected = BrokerSession::new(config)?;
+    connected.connect(BROKER_OPERATION_TIMEOUT)?;
+    let online = status_publication(config, "connected");
+    connected.publish(&online, BROKER_OPERATION_TIMEOUT)?;
+    let camera_rev = camera_revision.load(Ordering::Acquire);
+    let snapshot = cameras_snapshot(cameras);
+    sync_discovery_session(&mut connected, config, &snapshot, published_discovery, true)?;
+    Ok((connected, camera_rev))
+}
+
+fn cameras_snapshot(cameras: &RwLock<Vec<DiscoveryCamera>>) -> Vec<DiscoveryCamera> {
+    cameras
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn clear_all_discovery(
+    session: &mut BrokerSession,
+    config: &MqttForwarderConfig,
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+) {
+    let topics: Vec<String> = published_discovery.keys().cloned().collect();
+    for topic in topics {
+        let clear = clear_discovery_publication(config, topic.clone());
+        if session.publish(&clear, Duration::from_secs(2)).is_err() {
+            break;
+        }
+        published_discovery.remove(&topic);
+    }
+}
+
+fn sync_discovery_session(
+    session: &mut BrokerSession,
+    config: &MqttForwarderConfig,
+    cameras: &[DiscoveryCamera],
+    published_discovery: &mut BTreeMap<String, Vec<u8>>,
+    force_republish: bool,
+) -> Result<(), BrokerFailure> {
+    let desired: BTreeMap<String, Publication> = discovery_publications(config, cameras)
+        .into_iter()
+        .map(|publication| (publication.topic.clone(), publication))
+        .collect();
+    let stale_topics: Vec<String> = published_discovery
+        .keys()
+        .filter(|topic| !desired.contains_key(*topic))
+        .cloned()
+        .collect();
+    for topic in stale_topics {
+        let clear = clear_discovery_publication(config, topic.clone());
+        session.publish(&clear, BROKER_OPERATION_TIMEOUT)?;
+        published_discovery.remove(&topic);
+    }
+    for (topic, publication) in desired {
+        if force_republish || published_discovery.get(&topic) != Some(&publication.payload) {
+            session.publish(&publication, BROKER_OPERATION_TIMEOUT)?;
+            published_discovery.insert(topic, publication.payload);
+        }
+    }
+    Ok(())
 }
 
 fn status_publication(config: &MqttForwarderConfig, state: &str) -> Publication {
@@ -558,7 +694,7 @@ mod tests {
     use super::*;
     use crate::storage::metadata::EventSource;
     use std::{
-        io::{self, Read},
+        io::{self, Read, Write},
         net::{TcpListener, TcpStream},
         time::Instant,
     };
@@ -697,6 +833,182 @@ mod tests {
 
         shutdown.cancel();
         runtime.join();
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedPublish {
+        topic: String,
+        retain: bool,
+        payload: Vec<u8>,
+    }
+
+    fn parse_mqtt_publish(flags: u8, body: &[u8]) -> RecordedPublish {
+        let qos = (flags >> 1) & 0x03;
+        let retain = (flags & 0x01) != 0;
+        let topic_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+        let topic = std::str::from_utf8(&body[2..2 + topic_len])
+            .unwrap()
+            .to_owned();
+        let mut cursor = 2 + topic_len;
+        if qos > 0 {
+            cursor += 2;
+        }
+        let (props_len, consumed) = decode_vbi(&body[cursor..]);
+        cursor += consumed + props_len;
+        RecordedPublish {
+            topic,
+            retain,
+            payload: body[cursor..].to_vec(),
+        }
+    }
+
+    fn decode_vbi(bytes: &[u8]) -> (usize, usize) {
+        let mut multiplier = 1_usize;
+        let mut value = 0_usize;
+        for (index, byte) in bytes.iter().copied().enumerate() {
+            value += usize::from(byte & 0x7f) * multiplier;
+            if byte & 0x80 == 0 {
+                return (value, index + 1);
+            }
+            multiplier *= 128;
+        }
+        panic!("unterminated MQTT variable byte integer");
+    }
+
+    fn serve_mock_mqtt_session(stream: &mut TcpStream, tx: &mpsc::Sender<RecordedPublish>) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        while let Ok(Some((first_byte, body))) = read_frame(stream) {
+            match first_byte >> 4 {
+                1 => {
+                    stream.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+                }
+                3 => {
+                    let qos = (first_byte >> 1) & 0x03;
+                    let recorded = parse_mqtt_publish(first_byte, &body);
+                    if qos == 1 {
+                        let topic_len = usize::from(u16::from_be_bytes([body[0], body[1]]));
+                        let id_offset = 2 + topic_len;
+                        stream
+                            .write_all(&[0x40, 0x02, body[id_offset], body[id_offset + 1]])
+                            .unwrap();
+                    }
+                    let _ = tx.send(recorded);
+                }
+                12 => {
+                    stream.write_all(&[0xd0, 0x00]).unwrap();
+                }
+                14 => break,
+                _ => {}
+            }
+        }
+    }
+
+    fn recv_discovery(
+        rx: &mpsc::Receiver<RecordedPublish>,
+        expected: usize,
+    ) -> Vec<RecordedPublish> {
+        let mut received = Vec::with_capacity(expected);
+        while received.len() < expected {
+            let item = rx.recv_timeout(BROKER_OPERATION_TIMEOUT).unwrap();
+            if item.topic.starts_with("homeassistant/") {
+                received.push(item);
+            }
+        }
+        received
+    }
+
+    #[test]
+    fn discovery_publishes_clears_removed_disables_and_republishes_on_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (drop_first_tx, drop_first_rx) = mpsc::channel();
+        let broker = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let tx_first = tx.clone();
+            let reader = std::thread::spawn(move || {
+                serve_mock_mqtt_session(&mut first, &tx_first);
+            });
+            drop_first_rx
+                .recv_timeout(BROKER_OPERATION_TIMEOUT)
+                .unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            serve_mock_mqtt_session(&mut second, &tx);
+            let _ = reader.join();
+        });
+
+        let mut config = MqttForwarderConfig {
+            enabled: true,
+            broker_url: format!("mqtt://{address}"),
+            retry_min_ms: 10,
+            retry_max_ms: 40,
+            home_assistant: super::super::config::HomeAssistantDiscoveryConfig {
+                enabled: true,
+                discovery_prefix: "homeassistant".to_owned(),
+                event_expiry_secs: 30,
+            },
+            ..MqttForwarderConfig::default()
+        };
+        let shutdown = Shutdown::new();
+        let runtime = Runtime::open(config.clone(), shutdown.clone()).unwrap();
+        let handle = runtime.handle();
+        let camera = DiscoveryCamera {
+            source_id: "front".to_owned(),
+            display_name: "Front Door".to_owned(),
+            manufacturer: Some("Reolink".to_owned()),
+            model: Some("RLC-810A".to_owned()),
+        };
+        handle.sync_cameras(vec![camera.clone()]);
+
+        let initial = recv_discovery(&rx, 9);
+        assert!(
+            initial
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        handle.sync_cameras(Vec::new());
+        let cleared_cam = recv_discovery(&rx, 8);
+        assert!(
+            cleared_cam
+                .iter()
+                .all(|item| item.retain && item.payload.is_empty())
+        );
+
+        handle.sync_cameras(vec![camera]);
+        let readded = recv_discovery(&rx, 8);
+        assert!(
+            readded
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        // Force a new broker session by bumping revision so reconnect republishes discovery.
+        drop_first_tx.send(()).unwrap();
+        config.revision = 2;
+        handle.update_config(config.clone()).unwrap();
+        let republished = recv_discovery(&rx, 9);
+        assert!(
+            republished
+                .iter()
+                .all(|item| item.retain && !item.payload.is_empty())
+        );
+
+        config.revision = 3;
+        config.home_assistant.enabled = false;
+        handle.update_config(config).unwrap();
+        let cleared_all = recv_discovery(&rx, 9);
+        assert!(
+            cleared_all
+                .iter()
+                .all(|item| item.retain && item.payload.is_empty())
+        );
+
+        shutdown.cancel();
+        runtime.join();
+        broker.join().unwrap();
     }
 
     fn motion_event() -> TimelineEvent {

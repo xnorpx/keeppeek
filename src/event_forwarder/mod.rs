@@ -1,9 +1,11 @@
 mod broker;
 pub mod config;
+mod home_assistant;
 pub mod model;
 mod outbox;
 mod runtime;
 
+pub use home_assistant::DiscoveryCamera;
 pub use runtime::{Handle, MqttConnectionState, MqttStatus, Runtime};
 
 use anyhow::Context as _;
