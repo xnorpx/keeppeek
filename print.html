@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-55fde111.js";
+            window.path_to_searchindex_js = "searchindex-fda248a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -2789,7 +2789,7 @@ INFO published detection event_id=&lt;uuid&gt; class=person confidence=0.912
 <li><strong>Delivery &amp; bounds:</strong> Defaults to QoS <code>1</code> (<code>0</code>, <code>1</code>, and <code>2</code> supported, though QoS <code>2</code> does not survive restart) and <code>clean_start = false</code> with 24-hour session expiry. KeepPeek bounds delivery to 1 in-flight publish, a 256-command queue, and a 100,000-key process-local deduplication set. The default <strong>64 MiB</strong> in-memory outbox fails visibly as <code>outbox_full</code> while recording continues, and reconnect backoff runs <code>250 ms</code> → <code>30 s</code>. Restarting KeepPeek discards queued publications and deduplication history without replaying <code>recordings.db</code>.</li>
 <li><strong>Observability:</strong> Settings and Prometheus (<code>/metrics</code> <code>keeppeek_mqtt_forwarder_*</code>) expose state, redacted errors, pending items/bytes, retries, duplicates, last received/delivered times, and oldest unacknowledged work.</li>
 </ul>
-<p>For Home Assistant, the <a href="#home-assistant-card">direct camera card</a> renders live video only. Configure MQTT topics and deduplication independently in Home Assistant automations (see <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code> in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>).</p>
+<p>Use the <a href="#home-assistant-card">direct camera card</a> for live video, audio, talkback, PTZ, events, and timeline scrubbing in Home Assistant. Enable <code>[event_forwarder.mqtt.home_assistant]</code> to register NVR and camera binary sensors over MQTT 5. You can also write custom automations from <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code> in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 <h2 id="troubleshooting-5"><a class="header" href="#troubleshooting-5">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>
@@ -2825,8 +2825,8 @@ INFO published detection event_id=&lt;uuid&gt; class=person confidence=0.912
 <tr><th>Scope</th><th>Details</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Supported</strong></td><td>Live video, visual editor (<strong>Load sources</strong>), camera selection, <code>grid</code> and <code>single</code> layouts, focus, shared connections, and HA theme matching.</td></tr>
-<tr><td><strong>Not in this card</strong></td><td>Audio, PTZ, event ribbons, timeline playback, and Home Assistant entity discovery. Use KeepPeek for playback (<a href="#recording-and-evidence">Recording and evidence</a>) and MQTT for automation events (<a href="#notifications-and-integrations">Notifications and integrations</a>).</td></tr>
+<tr><td><strong>Supported</strong></td><td>Direct WebRTC live video (<code>grid</code>, <code>single</code>, and <code>hero</code> layouts). Kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen, PiP, and snapshots. Live audio (RTP and AAC), two-way talkback, doorbell quick replies, and chimes. Hardware PTZ, presets, and digital pan/zoom. Live event strip and timeline scrubbing (<code>0.5×</code>–<code>8×</code>). Home Assistant triggers, privacy, badges, and actions. Sectioned visual editor (<strong>Load sources</strong>, <strong>Add all cameras</strong>). Optional MQTT Auto-Discovery.</td></tr>
+<tr><td><strong>Not in this card</strong></td><td>Home Assistant backend media proxy and server-side video transcoding.</td></tr>
 </tbody>
 </table>
 </div>
@@ -2835,7 +2835,7 @@ INFO published detection event_id=&lt;uuid&gt; class=person confidence=0.912
 <li>Verify that the target cameras play in KeepPeek.</li>
 <li>Create a dedicated <strong>User</strong> credential with the required camera grants in <strong>Settings → Access</strong> (<a href="#authentication-and-access-control">Authentication and access control</a>).</li>
 <li>Make the KeepPeek HTTP endpoint and its advertised WebRTC addresses reachable from the dashboard browser. Home Assistant Cloud does not relay card media, so prefer a private VPN over public exposure.</li>
-<li>Add every exact Home Assistant browser origin (<code>scheme://host[:port]</code>, no path or trailing slash) to <code>[direct_card]</code> in <code>config.toml</code>, then restart KeepPeek:</li>
+<li>Add each exact Home Assistant browser origin (<code>scheme://host[:port]</code>, no path or trailing slash) to <code>[direct_card]</code> in <code>config.toml</code>. KeepPeek reloads this allowlist automatically within about 1 second with no restart:</li>
 </ol>
 <pre><code class="language-toml">[direct_card]
 allowed_origins = [
@@ -2895,15 +2895,42 @@ show_name: true
 <tr><td><code>sources[].title</code></td><td>Camera name or ID</td><td>Optional nonblank label below video (<code>&lt;= 160</code> chars).</td></tr>
 <tr><td><code>sources[].quality</code></td><td><code>auto</code></td><td><code>auto</code>, <code>low</code>, or <code>high</code> from server-advertised variants.</td></tr>
 <tr><td><code>title</code></td><td><code>KeepPeek</code></td><td>Optional card heading (<code>&lt;= 160</code> chars).</td></tr>
-<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code> renders all selected sources. <code>single</code> adds a camera selector.</td></tr>
+<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code>, <code>single</code>, or <code>hero</code> (one large primary camera plus a clickable strip).</td></tr>
 <tr><td><code>columns</code></td><td><code>2</code></td><td>Integer <code>1..4</code>, capped at visible camera count. Stacks to 1 column below <code>440 px</code>.</td></tr>
-<tr><td><code>aspect_ratio</code></td><td><code>16:9</code></td><td><code>16:9</code>, <code>4:3</code>, or <code>1:1</code> (contained, never cropped).</td></tr>
+<tr><td><code>aspect_ratio</code></td><td><code>16:9</code></td><td><code>16:9</code>, <code>4:3</code>, <code>1:1</code>, or <code>auto</code>.</td></tr>
+<tr><td><code>fit</code></td><td><code>contain</code></td><td><code>contain</code> or <code>cover</code>.</td></tr>
+<tr><td><code>hide_header</code></td><td><code>false</code></td><td>Hides the card heading for edge-to-edge kiosk walls.</td></tr>
+<tr><td><code>controls_mode</code></td><td><code>auto</code></td><td><code>auto</code> (hover/tap), <code>always</code>, or <code>never</code>.</td></tr>
 <tr><td><code>show_name</code></td><td><code>true</code></td><td>Renders camera names below video.</td></tr>
-<tr><td><code>view</code></td><td><code>live</code></td><td>Supports <code>live</code> only.</td></tr>
+<tr><td><code>show_status</code></td><td><code>true</code></td><td>Shows live/offline status text.</td></tr>
+<tr><td><code>show_stats</code></td><td><code>false</code></td><td>Shows resolution, frame rate, codec, and bitrate while playing.</td></tr>
+<tr><td><code>focus_quality</code></td><td>Same as source</td><td>Optional <code>auto</code>, <code>low</code>, or <code>high</code> upgrade for the focused camera.</td></tr>
+<tr><td><code>cycle_seconds</code></td><td><code>0</code></td><td><code>0</code> (off) or integer <code>5..300</code> for kiosk rotation in <code>single</code> or <code>hero</code> mode.</td></tr>
+<tr><td><code>keeppeek_link</code></td><td><code>false</code></td><td>Adds an <strong>Open KeepPeek</strong> link in the card header.</td></tr>
+<tr><td><code>features</code></td><td>All <code>true</code></td><td>Toggles <code>audio</code>, <code>talkback</code>, <code>doorbell</code>, <code>ptz</code>, <code>digital_zoom</code>, <code>snapshot</code>, <code>fullscreen</code>, <code>events</code>, <code>timeline</code>.</td></tr>
+<tr><td><code>view</code></td><td><code>live</code></td><td><code>live</code>, <code>timeline</code>, or <code>events</code>.</td></tr>
 </tbody>
 </table>
 </div>
 <p>The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as <code>grid_options</code>). Ready-to-adapt Lovelace card and MQTT 5 automation examples (<code>examples/integrations/home-assistant/lovelace-card.yaml</code> and <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code>) live in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<h2 id="mqtt-auto-discovery-optional"><a class="header" href="#mqtt-auto-discovery-optional">MQTT Auto-Discovery (optional)</a></h2>
+<p>KeepPeek can register binary sensors in Home Assistant over your existing MQTT 5 broker connection. Add the <code>[event_forwarder.mqtt.home_assistant]</code> section to <code>config.toml</code>:</p>
+<pre><code class="language-toml">[event_forwarder.mqtt]
+enabled = true
+broker_url = "mqtt://127.0.0.1:1883"
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "homeassistant"
+event_expiry_secs = 30
+</code></pre>
+<p>KeepPeek publishes retained discovery payloads on connect and republishes them after each reconnect. It clears retained payloads when you remove a camera or when discovery disables live. If you disable discovery by editing <code>config.toml</code> and restarting, clear old retained discovery topics in your MQTT broker.</p>
+<ul>
+<li><strong>NVR hub device:</strong> <code>forwarder_connected</code> (<code>connectivity</code>, diagnostic).</li>
+<li><strong>Per-camera device:</strong> <code>motion</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, and <code>doorbell_press</code> detection sensors (with <code>off_delay = event_expiry_secs</code>).</li>
+<li><strong>Per-camera health:</strong> <code>camera_offline</code> and <code>recording_interrupted</code> (<code>problem</code>, diagnostic). These sensors clear on recovery events.</li>
+</ul>
+<p>See <a href="#home-assistant-mqtt-discovery">Configuration reference</a> for all bounds and defaults.</p>
 <h2 id="video-walkthrough-10"><a class="header" href="#video-walkthrough-10">Video walkthrough</a></h2>
 <p>Watch the Lovelace visual editor and live <code>custom:keeppeek-card</code> <code>grid</code>, <code>single</code>, and focus controls:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.jpg" style="width: 100%; height: auto">
@@ -3659,7 +3686,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td>Root fields</td><td><code>Config</code></td><td>HTTP listener and initial access key</td><td>Operator</td><td>Restart</td><td><a href="#root-settings">Root settings</a></td></tr>
 <tr><td><code>[server]</code></td><td><code>ServerConfig</code></td><td>Optional site timezone override</td><td>Operator</td><td>Restart</td><td><a href="#server-settings">Server settings</a></td></tr>
 <tr><td><code>[access]</code></td><td><code>AccessConfig</code></td><td>Network trust, rate limits, session bounds</td><td>Operator</td><td>Restart</td><td><a href="#access-policy">Access policy</a></td></tr>
-<tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Restart</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
+<tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Live (file reload)</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
 <tr><td><code>[mcp]</code></td><td><code>McpConfig</code></td><td>Opt-in MCP server, writes, debug, and governance</td><td>Operator (server <code>enabled_at_unix_secs</code>)</td><td>Live (UI/WebRTC or MCP disable) / Restart (file)</td><td><a href="#mcp-server">MCP server</a></td></tr>
 <tr><td><code>[sharing]</code></td><td><code>sharing::SharingConfig</code></td><td>Isolated guest review deployment policy</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#guest-review-deployment-policy">Guest review deployment policy</a></td></tr>
 <tr><td><code>[external_auth]</code></td><td><code>access::external::Config</code></td><td>OIDC and identity-proxy login policy</td><td>Operator</td><td>Live (plan/apply) / Restart (file)</td><td><a href="#external-authentication-configuration">External authentication configuration</a></td></tr>
@@ -3838,7 +3865,8 @@ site_timezone = "America/Los_Angeles"
 </div>
 <p>Default <code>local_networks</code>: <code>127.0.0.0/8</code>, <code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>, <code>169.254.0.0/16</code>, <code>::1/128</code>, <code>fc00::/7</code>, <code>fe80::/10</code>. Container bridges or VPNs inside those ranges receive local trust unless you narrow this list. Forwarding headers and CORS never replace authentication. Review <a href="#authentication-and-access-control">Authentication and access control</a> before exposing the listener.</p>
 <h3 id="direct-card-origins"><a class="header" href="#direct-card-origins">Direct card origins</a></h3>
-<p><strong>Type:</strong> <code>DirectCardConfig</code> | <strong>Section:</strong> <code>[direct_card]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart</p>
+<p><strong>Type:</strong> <code>DirectCardConfig</code> | <strong>Section:</strong> <code>[direct_card]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Live (file reload)</p>
+<p>KeepPeek reloads <code>[direct_card].allowed_origins</code> from <code>config.toml</code> automatically within about 1 second. If a file edit is invalid, KeepPeek keeps the previous valid allowlist and logs a warning.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -4585,6 +4613,22 @@ maximum_attempts = 3
 </table>
 </div>
 <p>Outbox and deduplication state live in memory and reset on restart. Startup deletes the retired <code>mqtt-forwarder.db</code> without replay. See <a href="#notifications-and-integrations">Notifications and integrations</a>.</p>
+<h3 id="home-assistant-mqtt-discovery"><a class="header" href="#home-assistant-mqtt-discovery">Home Assistant MQTT Discovery</a></h3>
+<p><strong>Type:</strong> <code>HomeAssistantDiscoveryConfig</code> | <strong>Section:</strong> <code>[event_forwarder.mqtt.home_assistant]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs">src/event_forwarder/config.rs</a></p>
+<p>Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to <code>512</code> cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in <strong>Settings → Integrations</strong> preserves this section.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Publishes retained discovery payloads on connect. Clears them when a camera leaves or discovery turns off live.</td></tr>
+<tr><td><code>discovery_prefix</code></td><td><code>String</code></td><td><code>"homeassistant"</code></td><td><code>1..=128</code> B. No leading, trailing, or empty <code>/</code>, control characters, NUL, <code>+</code>, or <code>#</code>.</td></tr>
+<tr><td><code>event_expiry_secs</code></td><td><code>u32</code></td><td><code>30</code></td><td><code>5..=3600</code> s. Sets <code>off_delay</code> on detection binary sensors. Health sensors clear on recovery events.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each KeepPeek instance publishes one diagnostic <code>connectivity</code> binary sensor (<code>forwarder_connected</code>) on the status topic. Each camera publishes six detection binary sensors (<code>motion</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, <code>doorbell_press</code>). It also publishes two diagnostic <code>problem</code> binary sensors (<code>camera_offline</code>, <code>recording_interrupted</code>) linked to the NVR device through <code>via_device</code>. Saving MQTT broker settings in <strong>Settings → Integrations</strong> keeps on-disk <code>[event_forwarder.mqtt.home_assistant]</code> edits and applies them live.</p>
 <h2 id="apple-homekit-export"><a class="header" href="#apple-homekit-export">Apple HomeKit export</a></h2>
 <p><strong>Type:</strong> <code>homekit::config::HomeKitConfig</code> &amp; <code>homekit::config::CameraHomeKitConfig</code> | <strong>Sections:</strong> <code>[homekit]</code> &amp; <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/config.rs">src/homekit/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/state.rs">src/homekit/state.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a></p>
 <p>Exports explicitly opted-in KeepPeek cameras directly to Apple Home over local HAP IP (<code>_hap._tcp.local</code> Bonjour mDNS) without a cloud relay. Enabling <code>[homekit].enabled = true</code> never exports cameras whose per-camera <code>enabled</code> flag is <code>false</code> or absent. The canonical writer omits <code>[homekit]</code> when all fields match their defaults.</p>

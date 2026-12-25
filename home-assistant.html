@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-55fde111.js";
+            window.path_to_searchindex_js = "searchindex-fda248a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -196,8 +196,8 @@
 <tr><th>Scope</th><th>Details</th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Supported</strong></td><td>Live video, visual editor (<strong>Load sources</strong>), camera selection, <code>grid</code> and <code>single</code> layouts, focus, shared connections, and HA theme matching.</td></tr>
-<tr><td><strong>Not in this card</strong></td><td>Audio, PTZ, event ribbons, timeline playback, and Home Assistant entity discovery. Use KeepPeek for playback (<a href="./recording-and-evidence.html">Recording and evidence</a>) and MQTT for automation events (<a href="./notifications-and-integrations.html">Notifications and integrations</a>).</td></tr>
+<tr><td><strong>Supported</strong></td><td>Direct WebRTC live video (<code>grid</code>, <code>single</code>, and <code>hero</code> layouts). Kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen, PiP, and snapshots. Live audio (RTP and AAC), two-way talkback, doorbell quick replies, and chimes. Hardware PTZ, presets, and digital pan/zoom. Live event strip and timeline scrubbing (<code>0.5×</code>–<code>8×</code>). Home Assistant triggers, privacy, badges, and actions. Sectioned visual editor (<strong>Load sources</strong>, <strong>Add all cameras</strong>). Optional MQTT Auto-Discovery.</td></tr>
+<tr><td><strong>Not in this card</strong></td><td>Home Assistant backend media proxy and server-side video transcoding.</td></tr>
 </tbody>
 </table>
 </div>
@@ -206,7 +206,7 @@
 <li>Verify that the target cameras play in KeepPeek.</li>
 <li>Create a dedicated <strong>User</strong> credential with the required camera grants in <strong>Settings → Access</strong> (<a href="./authentication.html">Authentication and access control</a>).</li>
 <li>Make the KeepPeek HTTP endpoint and its advertised WebRTC addresses reachable from the dashboard browser. Home Assistant Cloud does not relay card media, so prefer a private VPN over public exposure.</li>
-<li>Add every exact Home Assistant browser origin (<code>scheme://host[:port]</code>, no path or trailing slash) to <code>[direct_card]</code> in <code>config.toml</code>, then restart KeepPeek:</li>
+<li>Add each exact Home Assistant browser origin (<code>scheme://host[:port]</code>, no path or trailing slash) to <code>[direct_card]</code> in <code>config.toml</code>. KeepPeek reloads this allowlist automatically within about 1 second with no restart:</li>
 </ol>
 <pre><code class="language-toml">[direct_card]
 allowed_origins = [
@@ -266,15 +266,42 @@ show_name: true
 <tr><td><code>sources[].title</code></td><td>Camera name or ID</td><td>Optional nonblank label below video (<code>&lt;= 160</code> chars).</td></tr>
 <tr><td><code>sources[].quality</code></td><td><code>auto</code></td><td><code>auto</code>, <code>low</code>, or <code>high</code> from server-advertised variants.</td></tr>
 <tr><td><code>title</code></td><td><code>KeepPeek</code></td><td>Optional card heading (<code>&lt;= 160</code> chars).</td></tr>
-<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code> renders all selected sources. <code>single</code> adds a camera selector.</td></tr>
+<tr><td><code>layout</code></td><td><code>grid</code></td><td><code>grid</code>, <code>single</code>, or <code>hero</code> (one large primary camera plus a clickable strip).</td></tr>
 <tr><td><code>columns</code></td><td><code>2</code></td><td>Integer <code>1..4</code>, capped at visible camera count. Stacks to 1 column below <code>440 px</code>.</td></tr>
-<tr><td><code>aspect_ratio</code></td><td><code>16:9</code></td><td><code>16:9</code>, <code>4:3</code>, or <code>1:1</code> (contained, never cropped).</td></tr>
+<tr><td><code>aspect_ratio</code></td><td><code>16:9</code></td><td><code>16:9</code>, <code>4:3</code>, <code>1:1</code>, or <code>auto</code>.</td></tr>
+<tr><td><code>fit</code></td><td><code>contain</code></td><td><code>contain</code> or <code>cover</code>.</td></tr>
+<tr><td><code>hide_header</code></td><td><code>false</code></td><td>Hides the card heading for edge-to-edge kiosk walls.</td></tr>
+<tr><td><code>controls_mode</code></td><td><code>auto</code></td><td><code>auto</code> (hover/tap), <code>always</code>, or <code>never</code>.</td></tr>
 <tr><td><code>show_name</code></td><td><code>true</code></td><td>Renders camera names below video.</td></tr>
-<tr><td><code>view</code></td><td><code>live</code></td><td>Supports <code>live</code> only.</td></tr>
+<tr><td><code>show_status</code></td><td><code>true</code></td><td>Shows live/offline status text.</td></tr>
+<tr><td><code>show_stats</code></td><td><code>false</code></td><td>Shows resolution, frame rate, codec, and bitrate while playing.</td></tr>
+<tr><td><code>focus_quality</code></td><td>Same as source</td><td>Optional <code>auto</code>, <code>low</code>, or <code>high</code> upgrade for the focused camera.</td></tr>
+<tr><td><code>cycle_seconds</code></td><td><code>0</code></td><td><code>0</code> (off) or integer <code>5..300</code> for kiosk rotation in <code>single</code> or <code>hero</code> mode.</td></tr>
+<tr><td><code>keeppeek_link</code></td><td><code>false</code></td><td>Adds an <strong>Open KeepPeek</strong> link in the card header.</td></tr>
+<tr><td><code>features</code></td><td>All <code>true</code></td><td>Toggles <code>audio</code>, <code>talkback</code>, <code>doorbell</code>, <code>ptz</code>, <code>digital_zoom</code>, <code>snapshot</code>, <code>fullscreen</code>, <code>events</code>, <code>timeline</code>.</td></tr>
+<tr><td><code>view</code></td><td><code>live</code></td><td><code>live</code>, <code>timeline</code>, or <code>events</code>.</td></tr>
 </tbody>
 </table>
 </div>
 <p>The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as <code>grid_options</code>). Ready-to-adapt Lovelace card and MQTT 5 automation examples (<code>examples/integrations/home-assistant/lovelace-card.yaml</code> and <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code>) live in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
+<h2 id="mqtt-auto-discovery-optional"><a class="header" href="#mqtt-auto-discovery-optional">MQTT Auto-Discovery (optional)</a></h2>
+<p>KeepPeek can register binary sensors in Home Assistant over your existing MQTT 5 broker connection. Add the <code>[event_forwarder.mqtt.home_assistant]</code> section to <code>config.toml</code>:</p>
+<pre><code class="language-toml">[event_forwarder.mqtt]
+enabled = true
+broker_url = "mqtt://127.0.0.1:1883"
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "homeassistant"
+event_expiry_secs = 30
+</code></pre>
+<p>KeepPeek publishes retained discovery payloads on connect and republishes them after each reconnect. It clears retained payloads when you remove a camera or when discovery disables live. If you disable discovery by editing <code>config.toml</code> and restarting, clear old retained discovery topics in your MQTT broker.</p>
+<ul>
+<li><strong>NVR hub device:</strong> <code>forwarder_connected</code> (<code>connectivity</code>, diagnostic).</li>
+<li><strong>Per-camera device:</strong> <code>motion</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, and <code>doorbell_press</code> detection sensors (with <code>off_delay = event_expiry_secs</code>).</li>
+<li><strong>Per-camera health:</strong> <code>camera_offline</code> and <code>recording_interrupted</code> (<code>problem</code>, diagnostic). These sensors clear on recovery events.</li>
+</ul>
+<p>See <a href="./configuration-reference.html#home-assistant-mqtt-discovery">Configuration reference</a> for all bounds and defaults.</p>
 <h2 id="video-walkthrough"><a class="header" href="#video-walkthrough">Video walkthrough</a></h2>
 <p>Watch the Lovelace visual editor and live <code>custom:keeppeek-card</code> <code>grid</code>, <code>single</code>, and focus controls:</p>
 <video controls="" crossorigin="anonymous" preload="metadata" playsinline="" poster="https://keeppeekdemos.blob.core.windows.net/demo-videos/demos/assets/home-assistant.desktop.card.jpg" style="width: 100%; height: auto">

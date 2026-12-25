@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-55fde111.js";
+            window.path_to_searchindex_js = "searchindex-fda248a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -300,7 +300,7 @@
 <li><strong>Delivery &amp; bounds:</strong> Defaults to QoS <code>1</code> (<code>0</code>, <code>1</code>, and <code>2</code> supported, though QoS <code>2</code> does not survive restart) and <code>clean_start = false</code> with 24-hour session expiry. KeepPeek bounds delivery to 1 in-flight publish, a 256-command queue, and a 100,000-key process-local deduplication set. The default <strong>64 MiB</strong> in-memory outbox fails visibly as <code>outbox_full</code> while recording continues, and reconnect backoff runs <code>250 ms</code> → <code>30 s</code>. Restarting KeepPeek discards queued publications and deduplication history without replaying <code>recordings.db</code>.</li>
 <li><strong>Observability:</strong> Settings and Prometheus (<code>/metrics</code> <code>keeppeek_mqtt_forwarder_*</code>) expose state, redacted errors, pending items/bytes, retries, duplicates, last received/delivered times, and oldest unacknowledged work.</li>
 </ul>
-<p>For Home Assistant, the <a href="./home-assistant.html">direct camera card</a> renders live video only. Configure MQTT topics and deduplication independently in Home Assistant automations (see <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code> in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>).</p>
+<p>Use the <a href="./home-assistant.html">direct camera card</a> for live video, audio, talkback, PTZ, events, and timeline scrubbing in Home Assistant. Enable <code>[event_forwarder.mqtt.home_assistant]</code> to register NVR and camera binary sensors over MQTT 5. You can also write custom automations from <code>examples/integrations/home-assistant/mqtt-porch-light-automation.yaml</code> in the <a href="https://github.com/xnorpx/keeppeek/tree/main/examples">repository examples</a>.</p>
 <h2 id="troubleshooting"><a class="header" href="#troubleshooting">Troubleshooting</a></h2>
 <div class="table-wrapper">
 <table>

@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-55fde111.js";
+            window.path_to_searchindex_js = "searchindex-fda248a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -209,7 +209,7 @@
 <tr><td>Root fields</td><td><code>Config</code></td><td>HTTP listener and initial access key</td><td>Operator</td><td>Restart</td><td><a href="#root-settings">Root settings</a></td></tr>
 <tr><td><code>[server]</code></td><td><code>ServerConfig</code></td><td>Optional site timezone override</td><td>Operator</td><td>Restart</td><td><a href="#server-settings">Server settings</a></td></tr>
 <tr><td><code>[access]</code></td><td><code>AccessConfig</code></td><td>Network trust, rate limits, session bounds</td><td>Operator</td><td>Restart</td><td><a href="#access-policy">Access policy</a></td></tr>
-<tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Restart</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
+<tr><td><code>[direct_card]</code></td><td><code>DirectCardConfig</code></td><td>Exact browser-origin allowlist</td><td>Operator</td><td>Live (file reload)</td><td><a href="#direct-card-origins">Direct card origins</a></td></tr>
 <tr><td><code>[mcp]</code></td><td><code>McpConfig</code></td><td>Opt-in MCP server, writes, debug, and governance</td><td>Operator (server <code>enabled_at_unix_secs</code>)</td><td>Live (UI/WebRTC or MCP disable) / Restart (file)</td><td><a href="#mcp-server">MCP server</a></td></tr>
 <tr><td><code>[sharing]</code></td><td><code>sharing::SharingConfig</code></td><td>Isolated guest review deployment policy</td><td>Operator (server revision)</td><td>Live (UI/API) / Restart (file)</td><td><a href="#guest-review-deployment-policy">Guest review deployment policy</a></td></tr>
 <tr><td><code>[external_auth]</code></td><td><code>access::external::Config</code></td><td>OIDC and identity-proxy login policy</td><td>Operator</td><td>Live (plan/apply) / Restart (file)</td><td><a href="#external-authentication-configuration">External authentication configuration</a></td></tr>
@@ -388,7 +388,8 @@ site_timezone = "America/Los_Angeles"
 </div>
 <p>Default <code>local_networks</code>: <code>127.0.0.0/8</code>, <code>10.0.0.0/8</code>, <code>172.16.0.0/12</code>, <code>192.168.0.0/16</code>, <code>169.254.0.0/16</code>, <code>::1/128</code>, <code>fc00::/7</code>, <code>fe80::/10</code>. Container bridges or VPNs inside those ranges receive local trust unless you narrow this list. Forwarding headers and CORS never replace authentication. Review <a href="./authentication.html">Authentication and access control</a> before exposing the listener.</p>
 <h3 id="direct-card-origins"><a class="header" href="#direct-card-origins">Direct card origins</a></h3>
-<p><strong>Type:</strong> <code>DirectCardConfig</code> | <strong>Section:</strong> <code>[direct_card]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart</p>
+<p><strong>Type:</strong> <code>DirectCardConfig</code> | <strong>Section:</strong> <code>[direct_card]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Live (file reload)</p>
+<p>KeepPeek reloads <code>[direct_card].allowed_origins</code> from <code>config.toml</code> automatically within about 1 second. If a file edit is invalid, KeepPeek keeps the previous valid allowlist and logs a warning.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1135,6 +1136,22 @@ maximum_attempts = 3
 </table>
 </div>
 <p>Outbox and deduplication state live in memory and reset on restart. Startup deletes the retired <code>mqtt-forwarder.db</code> without replay. See <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
+<h3 id="home-assistant-mqtt-discovery"><a class="header" href="#home-assistant-mqtt-discovery">Home Assistant MQTT Discovery</a></h3>
+<p><strong>Type:</strong> <code>HomeAssistantDiscoveryConfig</code> | <strong>Section:</strong> <code>[event_forwarder.mqtt.home_assistant]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs">src/event_forwarder/config.rs</a></p>
+<p>Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to <code>512</code> cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in <strong>Settings → Integrations</strong> preserves this section.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Default</th><th>Limits and notes</th></tr>
+</thead>
+<tbody>
+<tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Publishes retained discovery payloads on connect. Clears them when a camera leaves or discovery turns off live.</td></tr>
+<tr><td><code>discovery_prefix</code></td><td><code>String</code></td><td><code>"homeassistant"</code></td><td><code>1..=128</code> B. No leading, trailing, or empty <code>/</code>, control characters, NUL, <code>+</code>, or <code>#</code>.</td></tr>
+<tr><td><code>event_expiry_secs</code></td><td><code>u32</code></td><td><code>30</code></td><td><code>5..=3600</code> s. Sets <code>off_delay</code> on detection binary sensors. Health sensors clear on recovery events.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each KeepPeek instance publishes one diagnostic <code>connectivity</code> binary sensor (<code>forwarder_connected</code>) on the status topic. Each camera publishes six detection binary sensors (<code>motion</code>, <code>person</code>, <code>vehicle</code>, <code>animal</code>, <code>package</code>, <code>doorbell_press</code>). It also publishes two diagnostic <code>problem</code> binary sensors (<code>camera_offline</code>, <code>recording_interrupted</code>) linked to the NVR device through <code>via_device</code>. Saving MQTT broker settings in <strong>Settings → Integrations</strong> keeps on-disk <code>[event_forwarder.mqtt.home_assistant]</code> edits and applies them live.</p>
 <h2 id="apple-homekit-export"><a class="header" href="#apple-homekit-export">Apple HomeKit export</a></h2>
 <p><strong>Type:</strong> <code>homekit::config::HomeKitConfig</code> &amp; <code>homekit::config::CameraHomeKitConfig</code> | <strong>Sections:</strong> <code>[homekit]</code> &amp; <code>[homekit.cameras."&lt;profile_identity&gt;"]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Sources:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/config.rs">src/homekit/config.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/src/homekit/state.rs">src/homekit/state.rs</a>, <a href="https://github.com/xnorpx/keeppeek/blob/main/docs/homekit-implementation.md">docs/homekit-implementation.md</a></p>
 <p>Exports explicitly opted-in KeepPeek cameras directly to Apple Home over local HAP IP (<code>_hap._tcp.local</code> Bonjour mDNS) without a cloud relay. Enabling <code>[homekit].enabled = true</code> never exports cameras whose per-camera <code>enabled</code> flag is <code>false</code> or absent. The canonical writer omits <code>[homekit]</code> when all fields match their defaults.</p>
