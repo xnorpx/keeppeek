@@ -22480,7 +22480,7 @@ mod tests {
                 },
             )
         };
-        for i in 0..15 {
+        for i in 0..(event_rate_limit::PUBLISH_EVENT_SOURCE_BURST as u64) {
             assert!(matches!(
                 publish_req(i + 1, format!("rl-meta-{i}")).response.result,
                 Some(control_response::Result::Ok(_))
@@ -22544,13 +22544,31 @@ mod tests {
                 },
             )
         };
-        for i in 0..3 {
+        for i in 0..(event_rate_limit::IMAGE_PUBLICATION_SOURCE_BURST as u64) {
+            let pub_id = format!("rl-pub-{i}");
             assert!(matches!(
-                start_req(200 + i, format!("rl-pub-{i}"), format!("rl-img-{i}"))
+                start_req(200 + i, pub_id.clone(), format!("rl-img-{i}"))
                     .response
                     .result,
                 Some(control_response::Result::Ok(_))
             ));
+            // Abort each staged publication to stay under MAXIMUM_PUBLICATIONS_PER_SESSION (4)
+            // while still draining the per-camera rate-limit bucket.
+            let _ = handler.handle_for_session(
+                session,
+                proto::Request {
+                    request_id: 500 + i,
+                    command: Some(control_request::Command::EventPublicationCommand(
+                        proto::EventPublicationCommand {
+                            action: Some(proto::event_publication_command::Action::Abort(
+                                proto::AbortEventPublication {
+                                    publication_id: pub_id,
+                                },
+                            )),
+                        },
+                    )),
+                },
+            );
         }
         let img_limited = start_req(
             299,

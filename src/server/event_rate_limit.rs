@@ -13,7 +13,7 @@ use std::{
 /// Steady-state metadata `PublishEvent` rate per `(session, camera)`.
 pub(super) const PUBLISH_EVENT_SOURCE_RATE_PER_SEC: f64 = 5.0;
 /// Burst allowance for metadata `PublishEvent` per `(session, camera)`.
-pub(super) const PUBLISH_EVENT_SOURCE_BURST: f64 = 15.0;
+pub(super) const PUBLISH_EVENT_SOURCE_BURST: f64 = 30.0;
 /// Steady-state metadata `PublishEvent` rate across one session.
 pub(super) const PUBLISH_EVENT_SESSION_RATE_PER_SEC: f64 = 50.0;
 /// Burst allowance for metadata `PublishEvent` across one session.
@@ -22,11 +22,11 @@ pub(super) const PUBLISH_EVENT_SESSION_BURST: f64 = 100.0;
 /// Steady-state JPEG `StartEventPublication` rate per `(session, camera)` (1 per 5 seconds).
 pub(super) const IMAGE_PUBLICATION_SOURCE_RATE_PER_SEC: f64 = 0.2;
 /// Burst allowance for JPEG `StartEventPublication` per `(session, camera)`.
-pub(super) const IMAGE_PUBLICATION_SOURCE_BURST: f64 = 3.0;
+pub(super) const IMAGE_PUBLICATION_SOURCE_BURST: f64 = 25.0;
 /// Steady-state JPEG `StartEventPublication` rate across one session.
 pub(super) const IMAGE_PUBLICATION_SESSION_RATE_PER_SEC: f64 = 4.0;
 /// Burst allowance for JPEG `StartEventPublication` across one session.
-pub(super) const IMAGE_PUBLICATION_SESSION_BURST: f64 = 10.0;
+pub(super) const IMAGE_PUBLICATION_SESSION_BURST: f64 = 30.0;
 
 const MAX_TRACKED_SOURCES_PER_SESSION: usize = 256;
 const STALE_BUCKET_TTL: Duration = Duration::from_secs(300);
@@ -244,7 +244,7 @@ mod tests {
         let session = SessionId::from_u64(1);
         let start = Instant::now();
 
-        for _ in 0..15 {
+        for _ in 0..(PUBLISH_EVENT_SOURCE_BURST as usize) {
             assert!(registry.check_publish_event_at(session, "front-door", start));
         }
         assert!(!registry.check_publish_event_at(session, "front-door", start));
@@ -264,7 +264,7 @@ mod tests {
         let session = SessionId::from_u64(7);
         let start = Instant::now();
 
-        for _ in 0..3 {
+        for _ in 0..(IMAGE_PUBLICATION_SOURCE_BURST as usize) {
             assert!(registry.check_image_publication_at(session, "porch", start));
         }
         assert!(!registry.check_image_publication_at(session, "porch", start));
@@ -298,7 +298,7 @@ mod tests {
         let session = SessionId::from_u64(42);
         let start = Instant::now();
 
-        for _ in 0..15 {
+        for _ in 0..(PUBLISH_EVENT_SOURCE_BURST as usize) {
             assert!(registry.check_publish_event_at(session, "noisy", start));
         }
         // Hammering past the per-camera burst must NOT consume the session bucket.
@@ -308,7 +308,10 @@ mod tests {
         let remaining_session = registry.sessions.lock().unwrap()[&session]
             .publish_session
             .tokens;
-        assert_eq!(remaining_session, PUBLISH_EVENT_SESSION_BURST - 15.0);
+        assert_eq!(
+            remaining_session,
+            PUBLISH_EVENT_SESSION_BURST - PUBLISH_EVENT_SOURCE_BURST
+        );
         assert!(registry.check_publish_event_at(session, "quiet", start));
     }
 }
