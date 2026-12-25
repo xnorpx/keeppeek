@@ -155,6 +155,7 @@ pub struct WorkerReportSnapshot {
     pub(crate) result_readback_time_microseconds_total: u64,
     pub(crate) postprocessing_time_microseconds_total: u64,
     pub(crate) model_request_time_microseconds_total: u64,
+    pub(crate) jpeg_encode_time_microseconds_total: u64,
     pub(crate) detections_total: u64,
     pub(crate) events_published_total: u64,
     pub(crate) events_rejected_total: u64,
@@ -198,6 +199,7 @@ pub struct WorkerSourceMetricsSnapshot {
     pub(crate) result_readback_time_microseconds_total: u64,
     pub(crate) postprocessing_time_microseconds_total: u64,
     pub(crate) model_request_time_microseconds_total: u64,
+    pub(crate) jpeg_encode_time_microseconds_total: u64,
     pub(crate) last_decode_time_microseconds: u64,
     pub(crate) last_inference_time_microseconds: u64,
     pub(crate) last_gpu_handoff_time_microseconds: u64,
@@ -206,6 +208,7 @@ pub struct WorkerSourceMetricsSnapshot {
     pub(crate) last_result_readback_time_microseconds: u64,
     pub(crate) last_postprocessing_time_microseconds: u64,
     pub(crate) last_model_request_time_microseconds: u64,
+    pub(crate) last_jpeg_encode_time_microseconds: u64,
     pub(crate) latency_p50_microseconds: u64,
     pub(crate) latency_p95_microseconds: u64,
     pub(crate) effective_fps: f64,
@@ -1251,6 +1254,7 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
                 "model_request",
                 worker.model_request_time_microseconds_total,
             ),
+            ("jpeg_encode", worker.jpeg_encode_time_microseconds_total),
             (
                 "scene_description",
                 worker.scene_description_time_microseconds_total,
@@ -1379,6 +1383,11 @@ fn register_external_worker_metrics(registry: &mut Registry, snapshot: &WorkerMe
                     "model_request",
                     source.model_request_time_microseconds_total,
                     source.last_model_request_time_microseconds,
+                ),
+                (
+                    "jpeg_encode",
+                    source.jpeg_encode_time_microseconds_total,
+                    source.last_jpeg_encode_time_microseconds,
                 ),
             ] {
                 let stage_labels = WorkerSourceStageLabels {

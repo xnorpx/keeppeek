@@ -331,6 +331,7 @@ fn renders_external_analysis_worker_and_source_metrics() {
                     result_readback_time_microseconds_total: 15_000,
                     postprocessing_time_microseconds_total: 80_000,
                     model_request_time_microseconds_total: 1_275_000,
+                    jpeg_encode_time_microseconds_total: 9_400,
                     detections_total: 18,
                     events_published_total: 5,
                     events_rejected_total: 1,
@@ -367,6 +368,7 @@ fn renders_external_analysis_worker_and_source_metrics() {
                         result_readback_time_microseconds_total: 15_000,
                         postprocessing_time_microseconds_total: 80_000,
                         model_request_time_microseconds_total: 1_275_000,
+                        jpeg_encode_time_microseconds_total: 9_400,
                         last_decode_time_microseconds: 2_100,
                         last_inference_time_microseconds: 9_800,
                         last_gpu_handoff_time_microseconds: 300,
@@ -375,6 +377,7 @@ fn renders_external_analysis_worker_and_source_metrics() {
                         last_result_readback_time_microseconds: 120,
                         last_postprocessing_time_microseconds: 650,
                         last_model_request_time_microseconds: 10_420,
+                        last_jpeg_encode_time_microseconds: 880,
                         latency_p50_microseconds: 11_500,
                         latency_p95_microseconds: 16_800,
                         effective_fps: 14.5,
@@ -425,6 +428,9 @@ fn renders_external_analysis_worker_and_source_metrics() {
         "keeppeek_external_analysis_worker_stage_time_microseconds_total{worker_id=\"worker-1\",stage=\"scene_description\"} 1700000\n"
     ));
     assert!(output.contains(
+        "keeppeek_external_analysis_worker_stage_time_microseconds_total{worker_id=\"worker-1\",stage=\"jpeg_encode\"} 9400\n"
+    ));
+    assert!(output.contains(
         "keeppeek_external_analysis_worker_model_runs_total{worker_id=\"worker-1\",model_id=\"rtdetrv4\"} 120\n"
     ));
     assert!(output.contains(
@@ -456,6 +462,12 @@ fn renders_external_analysis_worker_and_source_metrics() {
     ));
     assert!(output.contains(
         "keeppeek_external_analysis_worker_source_last_stage_time_microseconds{worker_id=\"worker-1\",source_id=\"cam-front\",stage=\"inference\"} 9800\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_stage_time_microseconds_total{worker_id=\"worker-1\",source_id=\"cam-front\",stage=\"jpeg_encode\"} 9400\n"
+    ));
+    assert!(output.contains(
+        "keeppeek_external_analysis_worker_source_last_stage_time_microseconds{worker_id=\"worker-1\",source_id=\"cam-front\",stage=\"jpeg_encode\"} 880\n"
     ));
     assert!(output.contains(
         "keeppeek_external_analysis_worker_source_detections_total{worker_id=\"worker-1\",source_id=\"cam-front\"} 18\n"

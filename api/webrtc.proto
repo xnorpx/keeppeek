@@ -6435,6 +6435,7 @@ message ReportWorkerMetrics {
   bool scene_in_flight = 30;
   uint64 last_scene_description_time_microseconds = 31;
   repeated WorkerModelMetrics models = 32;
+  uint64 jpeg_encode_time_microseconds_total = 33;
 }
 
 message WorkerSourceMetrics {
@@ -6469,6 +6470,8 @@ message WorkerSourceMetrics {
   uint64 latency_p50_microseconds = 29;
   uint64 latency_p95_microseconds = 30;
   float effective_fps = 31;
+  uint64 jpeg_encode_time_microseconds_total = 32;
+  uint64 last_jpeg_encode_time_microseconds = 33;
 }
 
 message WorkerModelMetrics {

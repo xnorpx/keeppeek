@@ -2208,7 +2208,7 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
   `active_classes`, active tracks, scene queue depth, and `scene_in_flight`), cumulative counters,
   per-model runs/items/timings (`WorkerModelMetrics`), cumulative and latest per-stage timings
   (`decode`, `gpu_handoff`, `motion`, `preprocessing`, `inference`, `result_readback`,
-  `postprocessing`, `model_request`, `scene_description`), and per-source rolling `effective_fps`
+  `postprocessing`, `model_request`, `jpeg_encode`, `scene_description`), and per-source rolling `effective_fps`
   and p50/p95 latency every ~60 seconds. Each report replaces the worker's stored snapshot keyed
   by `worker_id` (reconnecting transfers ownership to the new session; idle `keepalive = true`
   reports must still carry current cumulative totals). Transient `Rejected` (`409`) errors during

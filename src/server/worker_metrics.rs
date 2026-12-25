@@ -129,6 +129,7 @@ impl Registry {
                 postprocessing_time_microseconds_total: source
                     .postprocessing_time_microseconds_total,
                 model_request_time_microseconds_total: source.model_request_time_microseconds_total,
+                jpeg_encode_time_microseconds_total: source.jpeg_encode_time_microseconds_total,
                 last_decode_time_microseconds: source.last_decode_time_microseconds,
                 last_inference_time_microseconds: source.last_inference_time_microseconds,
                 last_gpu_handoff_time_microseconds: source.last_gpu_handoff_time_microseconds,
@@ -138,6 +139,7 @@ impl Registry {
                     .last_result_readback_time_microseconds,
                 last_postprocessing_time_microseconds: source.last_postprocessing_time_microseconds,
                 last_model_request_time_microseconds: source.last_model_request_time_microseconds,
+                last_jpeg_encode_time_microseconds: source.last_jpeg_encode_time_microseconds,
                 latency_p50_microseconds: source.latency_p50_microseconds,
                 latency_p95_microseconds: source.latency_p95_microseconds,
                 effective_fps: if source.effective_fps == 0.0 {
@@ -188,6 +190,7 @@ impl Registry {
             result_readback_time_microseconds_total: report.result_readback_time_microseconds_total,
             postprocessing_time_microseconds_total: report.postprocessing_time_microseconds_total,
             model_request_time_microseconds_total: report.model_request_time_microseconds_total,
+            jpeg_encode_time_microseconds_total: report.jpeg_encode_time_microseconds_total,
             detections_total: report.detections_total,
             events_published_total: report.events_published_total,
             events_rejected_total: report.events_rejected_total,
@@ -373,6 +376,7 @@ mod tests {
             result_readback_time_microseconds_total: 5_000,
             postprocessing_time_microseconds_total: 30_000,
             model_request_time_microseconds_total: 430_000,
+            jpeg_encode_time_microseconds_total: 4_200,
             detections_total: 12,
             events_published_total: 3,
             events_rejected_total: 1,
@@ -409,6 +413,7 @@ mod tests {
                 result_readback_time_microseconds_total: 5_000,
                 postprocessing_time_microseconds_total: 30_000,
                 model_request_time_microseconds_total: 430_000,
+                jpeg_encode_time_microseconds_total: 4_200,
                 last_decode_time_microseconds: 1_500,
                 last_inference_time_microseconds: 8_100,
                 last_gpu_handoff_time_microseconds: 250,
@@ -417,6 +422,7 @@ mod tests {
                 last_result_readback_time_microseconds: 120,
                 last_postprocessing_time_microseconds: 600,
                 last_model_request_time_microseconds: 8_620,
+                last_jpeg_encode_time_microseconds: 750,
                 latency_p50_microseconds: 9_600,
                 latency_p95_microseconds: 14_200,
                 effective_fps: 12.5,
@@ -447,6 +453,11 @@ mod tests {
         assert_eq!(snap.workers[0].sources[0].state, "detecting");
         assert_eq!(snap.workers[0].sources[0].active_classes, vec!["person"]);
         assert_eq!(snap.workers[0].sources[0].latency_p95_microseconds, 14_200);
+        assert_eq!(snap.workers[0].jpeg_encode_time_microseconds_total, 4_200);
+        assert_eq!(
+            snap.workers[0].sources[0].last_jpeg_encode_time_microseconds,
+            750
+        );
 
         registry
             .record(session, sample_report("worker-a", true), 70_000)
