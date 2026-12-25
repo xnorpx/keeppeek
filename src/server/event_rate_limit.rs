@@ -164,11 +164,37 @@ pub(super) struct Registry {
     publish_events_accepted: AtomicU64,
     publish_events_rate_limited: AtomicU64,
     event_publication_rate_limited: AtomicU64,
+    #[cfg(test)]
+    fixed_now: Mutex<Option<Instant>>,
 }
 
 impl Registry {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        {
+            let fixed = *self
+                .fixed_now
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(fixed) = fixed {
+                return fixed;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = self;
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_now_for_tests(&self, now: Option<Instant>) {
+        *self
+            .fixed_now
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+    }
+
     pub(super) fn check_publish_event(&self, session_id: SessionId, source_id: &str) -> bool {
-        self.check_publish_event_at(session_id, source_id, Instant::now())
+        self.check_publish_event_at(session_id, source_id, self.now())
     }
 
     fn check_publish_event_at(&self, session_id: SessionId, source_id: &str, now: Instant) -> bool {
@@ -192,7 +218,7 @@ impl Registry {
     }
 
     pub(super) fn check_image_publication(&self, session_id: SessionId, source_id: &str) -> bool {
-        self.check_image_publication_at(session_id, source_id, Instant::now())
+        self.check_image_publication_at(session_id, source_id, self.now())
     }
 
     fn check_image_publication_at(
