@@ -28,6 +28,58 @@ pub(super) async fn insert(
     }
 }
 
+/// Inserts a metadata-only event revision atomically while preserving any existing attachments,
+/// thumbnail filename, and publication provenance inside the SQLite write transaction.
+pub(super) async fn insert_preserving_attachments(
+    connection: &turso::Connection,
+    mut event: TimelineEvent,
+) -> anyhow::Result<TimelineEvent> {
+    prepare(&mut event)?;
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        let previous = event_by_id(connection, &event.id).await?;
+        let preserve_publication = if let Some(prev) = &previous {
+            let has_att = prev.thumbnail_filename.is_some()
+                || !prev.attachments.is_empty()
+                || prev.canonical_attachment_id.is_some()
+                || prev.bbox_attachment_id.is_some();
+            if has_att
+                && event.revision > prev.revision
+                && event.camera_id == prev.camera_id
+                && event.source == prev.source
+            {
+                event.attachments = prev.attachments.clone();
+                event.canonical_attachment_id = prev.canonical_attachment_id.clone();
+                event.bbox_attachment_id = prev.bbox_attachment_id.clone();
+                event.thumbnail_filename = prev.thumbnail_filename.clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let preserved_publication = if preserve_publication {
+            event_publication_identity(connection, &event.id).await?
+        } else {
+            None
+        };
+        write_with_existing(connection, &event, preserved_publication.as_ref(), previous).await?;
+        Ok(event)
+    }
+    .await;
+    match result {
+        Ok(committed) => {
+            connection.execute_batch("COMMIT").await?;
+            Ok(committed)
+        }
+        Err(error) => {
+            connection.execute_batch("ROLLBACK").await?;
+            Err(error)
+        }
+    }
+}
+
 pub(super) fn prepare(event: &mut TimelineEvent) -> anyhow::Result<()> {
     normalize_event_presentation(event)?;
     anyhow::ensure!(!event.kind.is_empty(), "event kind must not be empty");

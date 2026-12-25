@@ -176,18 +176,6 @@ impl Registry {
             &event,
             request.attachment_channel,
         )?;
-        if !state
-            .event_rate_limit
-            .check_image_publication(session_id, &event.source_id)
-        {
-            return Err(publication_error(
-                &request.publication_id,
-                &event.event_id,
-                proto::EventPublicationErrorCode::RateLimited,
-                None,
-                "event image publication rate limit exceeded",
-            ));
-        }
         let expires_at_ms = now_ms.saturating_add(PUBLICATION_TTL_MS);
         let mut publications = self
             .inner
@@ -205,6 +193,18 @@ impl Registry {
                 proto::EventPublicationErrorCode::SizeLimitExceeded,
                 None,
                 "event publication limit reached",
+            ));
+        }
+        if !state
+            .event_rate_limit
+            .check_image_publication(session_id, &event.source_id)
+        {
+            return Err(publication_error(
+                &request.publication_id,
+                &event.event_id,
+                proto::EventPublicationErrorCode::RateLimited,
+                None,
+                "event image publication rate limit exceeded",
             ));
         }
         let publication = StagedPublication {

@@ -72,10 +72,13 @@ impl SessionBuckets {
         }
     }
 
-    fn evict_stale(&mut self, now: Instant) {
+    fn evict_stale_publish(&mut self, now: Instant) {
         self.publish_sources.retain(|_, bucket| {
             now.saturating_duration_since(bucket.last_refill) < STALE_BUCKET_TTL
         });
+    }
+
+    fn evict_stale_image(&mut self, now: Instant) {
         self.image_sources.retain(|_, bucket| {
             now.saturating_duration_since(bucket.last_refill) < STALE_BUCKET_TTL
         });
@@ -85,7 +88,7 @@ impl SessionBuckets {
         if !self.publish_sources.contains_key(source_id)
             && self.publish_sources.len() >= MAX_TRACKED_SOURCES_PER_SESSION
         {
-            self.evict_stale(now);
+            self.evict_stale_publish(now);
             if self.publish_sources.len() >= MAX_TRACKED_SOURCES_PER_SESSION {
                 return false;
             }
@@ -117,7 +120,7 @@ impl SessionBuckets {
         if !self.image_sources.contains_key(source_id)
             && self.image_sources.len() >= MAX_TRACKED_SOURCES_PER_SESSION
         {
-            self.evict_stale(now);
+            self.evict_stale_image(now);
             if self.image_sources.len() >= MAX_TRACKED_SOURCES_PER_SESSION {
                 return false;
             }

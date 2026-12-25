@@ -1048,9 +1048,12 @@ impl ControlRequestHandler for ServerControlHandler {
                             Err(error) => Err(error),
                         }
                     }
-                    Some(control_request::Command::PublishEvent(command)) => self
-                        .handle_publish_event(session_id, command)
-                        .map(|()| None),
+                    Some(control_request::Command::PublishEvent(command)) => {
+                        session_lifecycle::admit(&self.state, session_id, || {
+                            self.handle_publish_event(session_id, command)
+                        })
+                        .map(|()| None)
+                    }
                     Some(control_request::Command::ReportWorkerMetrics(command)) => {
                         session_lifecycle::admit(&self.state, session_id, || {
                             self.state
@@ -2401,17 +2404,6 @@ impl ServerControlHandler {
         })?;
         validate_client_id(&event.event_id, "event ID")?;
         validate_client_id(&event.source_id, "event source ID")?;
-        if !self
-            .state
-            .event_rate_limit
-            .check_publish_event(session_id, &event.source_id)
-        {
-            return Err(ControlCommandError::new(
-                proto::ErrorCode::Rejected,
-                429,
-                "event publication rate limit exceeded",
-            ));
-        }
         if event.revision == 0 {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::InvalidRequest,
@@ -2479,6 +2471,19 @@ impl ServerControlHandler {
                 proto::ErrorCode::NotFound,
                 404,
                 "published event source session is not active",
+            ));
+        }
+        // Check rate limits after validating the camera/session identity so bogus source IDs
+        // cannot fill the per-session tracked source bucket cap.
+        if !self
+            .state
+            .event_rate_limit
+            .check_publish_event(session_id, &event.source_id)
+        {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::Rejected,
+                429,
+                "event publication rate limit exceeded",
             ));
         }
         let start_time_ms = required_timestamp_ms(event.start_time.as_ref(), "event start time")?;
@@ -2569,7 +2574,7 @@ impl ServerControlHandler {
         let icon =
             crate::storage::metadata::event_icon(event.icon_key.as_deref(), &event.event_type);
         let mut published_event = event.clone();
-        let mut stored_event = TimelineEvent {
+        let stored_event = TimelineEvent {
             id: event.event_id,
             revision: event.revision,
             camera_id: event.source_id,
@@ -2600,35 +2605,6 @@ impl ServerControlHandler {
                 "event storage is unavailable",
             )
         })?;
-        let has_attachments = |event: &TimelineEvent| {
-            event.thumbnail_filename.is_some()
-                || !event.attachments.is_empty()
-                || event.canonical_attachment_id.is_some()
-                || event.bbox_attachment_id.is_some()
-        };
-        let preserve_attachments = |target: &mut TimelineEvent,
-                                    proto_target: &mut proto::Event,
-                                    existing: &TimelineEvent| {
-            target.attachments = existing.attachments.clone();
-            target.canonical_attachment_id = existing.canonical_attachment_id.clone();
-            target.bbox_attachment_id = existing.bbox_attachment_id.clone();
-            target.thumbnail_filename = existing.thumbnail_filename.clone();
-            proto_target.attachments = existing
-                .attachments
-                .iter()
-                .map(|attachment| proto::EventAttachmentDescriptor {
-                    attachment_id: attachment.id.clone(),
-                    attachment_type: attachment.attachment_type.clone(),
-                    content_type: attachment.content_type.clone(),
-                    byte_len: attachment.byte_len,
-                    ordinal: attachment.ordinal,
-                    timestamp: attachment.timestamp_ms.map(millis_timestamp),
-                    text: attachment.text.clone(),
-                })
-                .collect();
-            proto_target.canonical_attachment_id = existing.canonical_attachment_id.clone();
-            proto_target.bounding_box_attachment_id = existing.bbox_attachment_id.clone();
-        };
         if let Some(existing) = events.event_by_id(&stored_event.id).map_err(|error| {
             ControlCommandError::new(
                 proto::ErrorCode::Unavailable,
@@ -2655,16 +2631,11 @@ impl ServerControlHandler {
                     "event ID already exists with different content",
                 ));
             }
-            if has_attachments(&existing) {
-                preserve_attachments(&mut stored_event, &mut published_event, &existing);
-            }
             return self.commit_publish_event(
                 events,
-                published_event,
+                &mut published_event,
                 stored_event,
                 start_time_ms,
-                has_attachments,
-                preserve_attachments,
                 "unable to update published event",
             );
         }
@@ -2677,30 +2648,43 @@ impl ServerControlHandler {
         }
         self.commit_publish_event(
             events,
-            published_event,
+            &mut published_event,
             stored_event,
             start_time_ms,
-            has_attachments,
-            preserve_attachments,
             "unable to store published event",
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn commit_publish_event(
         &self,
         events: &EventStore,
-        mut published_event: proto::Event,
-        mut stored_event: TimelineEvent,
+        published_event: &mut proto::Event,
+        stored_event: TimelineEvent,
         start_time_ms: i64,
-        has_attachments: fn(&TimelineEvent) -> bool,
-        preserve_attachments: fn(&mut TimelineEvent, &mut proto::Event, &TimelineEvent),
         context: &'static str,
     ) -> Result<(), ControlCommandError> {
-        match events.insert(stored_event.clone()) {
-            Ok(()) => {
+        match events.insert_preserving_attachments(stored_event.clone()) {
+            Ok(committed) => {
+                // Copy any atomically preserved attachments/thumbnail descriptors onto the wire event.
+                if !committed.attachments.is_empty() {
+                    published_event.attachments = committed
+                        .attachments
+                        .iter()
+                        .map(|attachment| proto::EventAttachmentDescriptor {
+                            attachment_id: attachment.id.clone(),
+                            attachment_type: attachment.attachment_type.clone(),
+                            content_type: attachment.content_type.clone(),
+                            byte_len: attachment.byte_len,
+                            ordinal: attachment.ordinal,
+                            timestamp: attachment.timestamp_ms.map(millis_timestamp),
+                            text: attachment.text.clone(),
+                        })
+                        .collect();
+                }
+                published_event.canonical_attachment_id = committed.canonical_attachment_id.clone();
+                published_event.bounding_box_attachment_id = committed.bbox_attachment_id.clone();
                 self.state.event_rate_limit.record_publish_event_accepted();
-                self.route_committed_event(published_event, stored_event, None);
+                self.route_committed_event(published_event.clone(), committed, None);
                 Ok(())
             }
             Err(error) => {
@@ -2726,14 +2710,6 @@ impl ServerControlHandler {
                             409,
                             "event ID already exists with different content",
                         ));
-                    }
-                    if has_attachments(&current) {
-                        preserve_attachments(&mut stored_event, &mut published_event, &current);
-                        if events.insert(stored_event.clone()).is_ok() {
-                            self.state.event_rate_limit.record_publish_event_accepted();
-                            self.route_committed_event(published_event, stored_event, None);
-                            return Ok(());
-                        }
                     }
                 }
                 Err(ControlCommandError::new(
@@ -2780,7 +2756,18 @@ impl ServerControlHandler {
         event.rejected_icon_key = timeline_event.rejected_icon_key.clone();
         event.image_availability = if timeline_event.canonical_attachment_id.is_none() {
             proto::EventImageAvailability::None as i32
-        } else if attachment_bytes.is_some() {
+        } else if attachment_bytes.is_some()
+            || self.state.events.as_ref().is_some_and(|store| {
+                timeline_event
+                    .canonical_attachment()
+                    .is_some_and(crate::storage::metadata::is_supported_event_image)
+                    && store
+                        .thumbnail_path(&timeline_event.camera_id, &timeline_event.id)
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
+        {
             proto::EventImageAvailability::Available as i32
         } else {
             proto::EventImageAvailability::Unavailable as i32

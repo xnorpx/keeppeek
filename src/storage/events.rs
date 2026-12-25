@@ -124,6 +124,13 @@ impl EventStore {
         self.catalog.insert_event(event)
     }
 
+    pub fn insert_preserving_attachments(
+        &self,
+        event: TimelineEvent,
+    ) -> anyhow::Result<TimelineEvent> {
+        self.catalog.insert_event_preserving_attachments(event)
+    }
+
     pub fn close(&self, id: &str, end_time_ms: i64) -> anyhow::Result<()> {
         self.catalog.close_event(id, end_time_ms)
     }
