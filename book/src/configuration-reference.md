@@ -837,13 +837,13 @@ Outbox and deduplication state live in memory and reset on restart. Startup dele
 
 Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to `512` cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in **Settings → Integrations** preserves this section.
 
-| Field               | Type     | Default           | Limits and notes                                                                                     |
-| ------------------- | -------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `enabled`           | `bool`   | `false`           | Publishes retained discovery payloads on connect and clears them when disabled or a camera leaves.   |
-| `discovery_prefix`  | `String` | `"homeassistant"` | `1..=128` B. No leading, trailing, or empty `/`, control characters, NUL, `+`, or `#`.               |
-| `event_expiry_secs` | `u32`    | `30`              | `5..=3600` s. Sets `off_delay` on detection binary sensors. Health sensors clear on recovery events. |
+| Field               | Type     | Default           | Limits and notes                                                                                                |
+| ------------------- | -------- | ----------------- | --------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `bool`   | `false`           | Publishes retained discovery payloads on connect. Clears them when a camera leaves or discovery turns off live. |
+| `discovery_prefix`  | `String` | `"homeassistant"` | `1..=128` B. No leading, trailing, or empty `/`, control characters, NUL, `+`, or `#`.                          |
+| `event_expiry_secs` | `u32`    | `30`              | `5..=3600` s. Sets `off_delay` on detection binary sensors. Health sensors clear on recovery events.            |
 
-Each KeepPeek instance publishes one diagnostic `connectivity` binary sensor (`forwarder_connected`) on the status topic. Each camera publishes six detection binary sensors (`motion`, `person`, `vehicle`, `animal`, `package`, `doorbell`) and two diagnostic `problem` binary sensors (`camera_offline`, `recording_interrupted`) linked to the NVR device through `via_device`.
+Each KeepPeek instance publishes one diagnostic `connectivity` binary sensor (`forwarder_connected`) on the status topic. Each camera publishes six detection binary sensors (`motion`, `person`, `vehicle`, `animal`, `package`, `doorbell_press`). It also publishes two diagnostic `problem` binary sensors (`camera_offline`, `recording_interrupted`) linked to the NVR device through `via_device`. Saving MQTT broker settings in **Settings → Integrations** keeps on-disk `[event_forwarder.mqtt.home_assistant]` edits and applies them live.
 
 ## Apple HomeKit export
 

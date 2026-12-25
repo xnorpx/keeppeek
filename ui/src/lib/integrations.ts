@@ -19,7 +19,7 @@ const integrations = Object.freeze<IntegrationEvidence[]>([
 		healthRuntime: 'unavailable',
 		implementedEndpoint: '/create',
 		prerequisites: [
-			'Add the dashboard origin to [direct_card].allowed_origins in config.toml and restart KeepPeek.',
+			'Add the dashboard origin to [direct_card].allowed_origins in config.toml. KeepPeek reloads it automatically without a restart.',
 			'Create a dedicated User credential in Settings > Access for the card token.'
 		]
 	},

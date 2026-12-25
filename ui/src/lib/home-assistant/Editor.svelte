@@ -567,6 +567,23 @@
 												)}
 										/>
 									</label>
+									<label>
+										Entity
+										<input
+											list="ha-entities"
+											maxlength="120"
+											placeholder="lock.front_door"
+											value={stringValue(action.entity_id)}
+											oninput={(event) =>
+												patchListItem(
+													index,
+													'actions',
+													actionIndex,
+													'entity_id',
+													event.currentTarget.value
+												)}
+										/>
+									</label>
 								{/if}
 							</div>
 							<button

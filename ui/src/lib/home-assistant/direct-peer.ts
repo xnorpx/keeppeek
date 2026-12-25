@@ -446,13 +446,17 @@ export class DirectPeer {
 				sampleRateHz: format.sampleRateHz,
 				channelCount: format.channelCount
 			});
-			await this.#audio.configureMediaData({
+			const ok = await this.#audio.configureMediaData({
 				bindingId,
 				codec: delivery.value.codec?.name ?? 'aac',
 				decoderConfig: format.decoderConfig,
 				sampleRateHz: format.sampleRateHz,
 				channelCount: format.channelCount
 			});
+			if (!ok) {
+				await this.unsubscribe(options.subscriptionId).catch(() => undefined);
+				throw new CardSubscriptionError();
+			}
 			return {
 				delivery: 'mediaData',
 				streamBindingId: bindingId,
@@ -571,8 +575,11 @@ export class DirectPeer {
 		return result.case === 'storedMediaState' ? result.value : null;
 	}
 
-	async seekStoredMedia(storedMediaId: string, timestampMs: number): Promise<void> {
-		await this.request({
+	async seekStoredMedia(
+		storedMediaId: string,
+		timestampMs: number
+	): Promise<StoredMediaState | null> {
+		const result = await this.request({
 			case: 'storedMediaCommand',
 			value: create(StoredMediaCommandSchema, {
 				action: {
@@ -584,13 +591,14 @@ export class DirectPeer {
 				}
 			})
 		});
+		return result.case === 'storedMediaState' ? result.value : null;
 	}
 
 	async setStoredMediaPlayback(
 		storedMediaId: string,
 		options: { playing?: boolean; playbackRate?: number; mode?: 'playback' | 'scrub' }
-	): Promise<void> {
-		await this.request({
+	): Promise<StoredMediaState | null> {
+		const result = await this.request({
 			case: 'storedMediaCommand',
 			value: create(StoredMediaCommandSchema, {
 				action: {
@@ -609,10 +617,14 @@ export class DirectPeer {
 				}
 			})
 		});
+		return result.case === 'storedMediaState' ? result.value : null;
 	}
 
-	async refillStoredMedia(storedMediaId: string, playbackTimeMs: number): Promise<void> {
-		await this.request({
+	async refillStoredMedia(
+		storedMediaId: string,
+		playbackTimeMs: number
+	): Promise<StoredMediaState | null> {
+		const result = await this.request({
 			case: 'storedMediaCommand',
 			value: create(StoredMediaCommandSchema, {
 				action: {
@@ -624,6 +636,7 @@ export class DirectPeer {
 				}
 			})
 		});
+		return result.case === 'storedMediaState' ? result.value : null;
 	}
 
 	async closeStoredMedia(storedMediaId: string): Promise<void> {
@@ -642,6 +655,10 @@ export class DirectPeer {
 		});
 		this.#subscriptions.delete(subscriptionId);
 		this.#audioSubscriptions.delete(subscriptionId);
+	}
+
+	primeAudio(): void {
+		this.#audio.prime();
 	}
 
 	setMediaDataMuted(bindingId: string, muted: boolean): void {

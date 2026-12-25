@@ -9,6 +9,14 @@ export class DirectAudioManager {
 	#muted = new Set<string>();
 	#closed = false;
 
+	prime(): void {
+		if (this.#closed || typeof AudioContext === 'undefined') return;
+		this.#context ??= new AudioContext();
+		if (this.#context.state === 'suspended') {
+			void this.#context.resume().catch(() => undefined);
+		}
+	}
+
 	async configureMediaData(options: {
 		bindingId: string;
 		codec: string;

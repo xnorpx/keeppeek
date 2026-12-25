@@ -11,17 +11,17 @@ flowchart LR
 
 ![KeepPeek direct WebRTC Lovelace card in Home Assistant](./images/screens/09-home-assistant-and-integrations.png)
 
-| Scope                | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Supported**        | Direct WebRTC live video (`grid`, `single`, and `hero` layouts), kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen and PiP, snapshots, live audio (RTP and AAC), two-way talkback, doorbell quick replies and chimes, hardware PTZ and presets, digital pan/zoom, live event strip, in-card continuous timeline scrubbing (`0.5×`–`8×`), Home Assistant entity triggers/privacy/badges/actions, a sectioned visual editor (**Load sources**, **Add all cameras**), and optional MQTT Auto-Discovery. |
-| **Not in this card** | Home Assistant backend media proxy and server-side video transcoding.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Scope                | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Supported**        | Direct WebRTC live video (`grid`, `single`, and `hero` layouts). Kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen, PiP, and snapshots. Live audio (RTP and AAC), two-way talkback, doorbell quick replies, and chimes. Hardware PTZ, presets, and digital pan/zoom. Live event strip and timeline scrubbing (`0.5×`–`8×`). Home Assistant triggers, privacy, badges, and actions. Sectioned visual editor (**Load sources**, **Add all cameras**). Optional MQTT Auto-Discovery. |
+| **Not in this card** | Home Assistant backend media proxy and server-side video transcoding.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Prepare KeepPeek
 
 1. Verify that the target cameras play in KeepPeek.
 2. Create a dedicated **User** credential with the required camera grants in **Settings → Access** ([Authentication and access control](./authentication.md)).
 3. Make the KeepPeek HTTP endpoint and its advertised WebRTC addresses reachable from the dashboard browser. Home Assistant Cloud does not relay card media, so prefer a private VPN over public exposure.
-4. Add every exact Home Assistant browser origin (`scheme://host[:port]`, no path or trailing slash) to `[direct_card]` in `config.toml`. KeepPeek reloads this allowlist automatically within about 1 second, so no restart is required:
+4. Add each exact Home Assistant browser origin (`scheme://host[:port]`, no path or trailing slash) to `[direct_card]` in `config.toml`. KeepPeek reloads this allowlist automatically within about 1 second with no restart:
 
 ```toml
 [direct_card]
@@ -122,10 +122,10 @@ discovery_prefix = "homeassistant"
 event_expiry_secs = 30
 ```
 
-KeepPeek publishes retained discovery payloads on connect and republishes them after each reconnect. It clears retained payloads when you remove a camera or disable discovery.
+KeepPeek publishes retained discovery payloads on connect and republishes them after each reconnect. It clears retained payloads when you remove a camera or when discovery disables live. If you disable discovery by editing `config.toml` and restarting, clear old retained discovery topics in your MQTT broker.
 
 - **NVR hub device:** `forwarder_connected` (`connectivity`, diagnostic).
-- **Per-camera device:** `motion`, `person`, `vehicle`, `animal`, `package`, and `doorbell` detection sensors (with `off_delay = event_expiry_secs`).
+- **Per-camera device:** `motion`, `person`, `vehicle`, `animal`, `package`, and `doorbell_press` detection sensors (with `off_delay = event_expiry_secs`).
 - **Per-camera health:** `camera_offline` and `recording_interrupted` (`problem`, diagnostic). These sensors clear on recovery events.
 
 See [Configuration reference](./configuration-reference.md#home-assistant-mqtt-discovery) for all bounds and defaults.

@@ -12,7 +12,7 @@ flowchart LR
     K -->|Direct WebRTC video| B
 ```
 
-The package implements live video (`grid`, `single`, and `hero` layouts), kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen and Picture-in-Picture, snapshots, live audio (RTP and AAC), two-way talkback, doorbell quick replies and chimes, hardware PTZ and presets, digital pan and zoom, a collapsible live event strip, in-card continuous timeline scrubbing (`0.5×`–`8×`), Home Assistant entity triggers, privacy rules, badges, user-initiated quick actions, shared connections, and a sectioned visual editor. KeepPeek also supports opt-in Home Assistant MQTT Auto-Discovery under `[event_forwarder.mqtt.home_assistant]`.
+The package implements live video (`grid`, `single`, and `hero` layouts) with kiosk mode and adaptive focus quality. It includes H.265 preference, single-camera fullscreen, Picture-in-Picture, snapshots, live audio (RTP and AAC), and two-way talkback. It supports doorbell quick replies, chimes, hardware PTZ, presets, and digital pan and zoom. It also provides a collapsible event strip and continuous timeline scrubbing (`0.5×`–`8×`). It includes Home Assistant triggers, privacy rules, badges, actions, shared connections, and a sectioned visual editor. KeepPeek also supports opt-in Home Assistant MQTT Auto-Discovery under `[event_forwarder.mqtt.home_assistant]`.
 
 ## Installation
 
@@ -167,7 +167,7 @@ retries. Replace its key and reconnect. No raw server error body or exception is
 
 Add `[event_forwarder.mqtt.home_assistant]` to `config.toml` to publish retained Home Assistant
 MQTT Discovery configs for the NVR hub (`forwarder_connected`) and each camera (`motion`, `person`,
-`vehicle`, `animal`, `package`, `doorbell`, `camera_offline`, and `recording_interrupted`):
+`vehicle`, `animal`, `package`, `doorbell_press`, `camera_offline`, and `recording_interrupted`):
 
 ```toml
 [event_forwarder.mqtt.home_assistant]
@@ -177,8 +177,10 @@ event_expiry_secs = 30
 ```
 
 KeepPeek publishes discovery payloads on connect and republishes them after reconnects. It clears
-retained configs when a camera is removed or discovery is disabled. Saving MQTT broker settings in
-**Settings -> Integrations** preserves this section.
+retained configs when you remove a camera or turn off discovery live. If you disable discovery in
+`config.toml` and restart, clear old retained discovery topics in your broker. Saving MQTT broker
+settings in **Settings -> Integrations** keeps on-disk `[event_forwarder.mqtt.home_assistant]` edits
+and applies them live.
 
 ## Connection Ownership
 
@@ -187,7 +189,7 @@ It bounds a dashboard to eight connection identities, 64 consumers per identity,
 source/quality subscriptions per connection. Cards requesting the same source and quality share
 both the peer and its media subscription. Different credentials never share media.
 
-The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, 1 send-only talkback audio transceiver, and the 5 negotiated data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed; Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
+The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, and 1 send-only talkback audio transceiver. It also negotiates 5 data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed; Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
 
 Current `ServerCapabilities` snapshots are control-channel **notifications** and require no ACK.
 Each snapshot replaces the previous one. Removed camera sessions or variants release their

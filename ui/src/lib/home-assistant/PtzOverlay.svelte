@@ -49,6 +49,21 @@
 		onmove(movement);
 	}
 
+	function handleKeyMove(event: KeyboardEvent, movement: PtzMovement) {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.repeat || moving) return;
+		moving = true;
+		onmove(movement);
+	}
+
+	function handleKeyStop(event: KeyboardEvent) {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		stopMove(event);
+	}
+
 	function stopMove(event?: Event) {
 		event?.stopPropagation();
 		if (!moving) return;
@@ -77,9 +92,14 @@
 
 	$effect(() => {
 		const handleBlur = () => stopMove();
+		const handleVisibility = () => {
+			if (document.visibilityState === 'hidden') stopMove();
+		};
 		window.addEventListener('blur', handleBlur);
+		document.addEventListener('visibilitychange', handleVisibility);
 		return () => {
 			window.removeEventListener('blur', handleBlur);
+			document.removeEventListener('visibilitychange', handleVisibility);
 			stopMove();
 		};
 	});
@@ -108,6 +128,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: 0, tilt: 0.6, zoom: 0 })}
+				onkeyup={handleKeyStop}
 			>
 				<ArrowUp size={18} />
 			</button>
@@ -119,6 +141,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: -0.6, tilt: 0, zoom: 0 })}
+				onkeyup={handleKeyStop}
 			>
 				<ArrowLeft size={18} />
 			</button>
@@ -130,6 +154,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: 0.6, tilt: 0, zoom: 0 })}
+				onkeyup={handleKeyStop}
 			>
 				<ArrowRight size={18} />
 			</button>
@@ -141,6 +167,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: 0, tilt: -0.6, zoom: 0 })}
+				onkeyup={handleKeyStop}
 			>
 				<ArrowDown size={18} />
 			</button>
@@ -156,6 +184,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: 0, tilt: 0, zoom: -0.6 })}
+				onkeyup={handleKeyStop}
 			>
 				<Minus size={16} />
 			</button>
@@ -167,6 +197,8 @@
 				onpointerup={stopMove}
 				onpointercancel={stopMove}
 				onlostpointercapture={stopMove}
+				onkeydown={(event) => handleKeyMove(event, { pan: 0, tilt: 0, zoom: 0.6 })}
+				onkeyup={handleKeyStop}
 			>
 				<Plus size={16} />
 			</button>

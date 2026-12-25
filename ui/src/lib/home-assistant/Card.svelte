@@ -106,6 +106,10 @@
 	let timelinePlaying = $state(true);
 	let timelineHandle: TimelinePlaybackHandle | null = null;
 	let timelineSourceId = $state<string | null>(null);
+	let timelineRequestSeq = 0;
+	let pendingConfiguredTimeline = false;
+	let localTalkbackActive = false;
+	let originCopyTimer: ReturnType<typeof setTimeout> | undefined;
 	let configuredViewApplied: string | null = null;
 
 	let config = $derived(view.config);
@@ -158,7 +162,64 @@
 		if (nextView === configuredViewApplied) return;
 		configuredViewApplied = nextView;
 		if (nextView === 'events') eventsOpen = true;
-		else if (nextView === 'timeline') timelineOpen = true;
+		else if (nextView === 'timeline') {
+			timelineOpen = true;
+			pendingConfiguredTimeline = true;
+		}
+	});
+
+	$effect(() => {
+		if (
+			pendingConfiguredTimeline &&
+			view.visible &&
+			timelineTarget &&
+			onquerytimeline &&
+			onopentimeline
+		) {
+			pendingConfiguredTimeline = false;
+			void openTimelineFor(timelineTarget.source_id);
+		}
+	});
+
+	$effect(() => {
+		if (timelineSourceId && primarySource && primarySource.source_id !== timelineSourceId) {
+			exitTimeline();
+		} else if (
+			timelineSourceId &&
+			!activeSources.some((source) => source.source_id === timelineSourceId)
+		) {
+			exitTimeline();
+		}
+	});
+
+	$effect(() => {
+		const activeTalkback = view.snapshot?.talkbackSourceId ?? null;
+		if (!activeTalkback) {
+			localTalkbackActive = false;
+			return;
+		}
+		if (
+			localTalkbackActive &&
+			!activeSources.some((source) => source.source_id === activeTalkback)
+		) {
+			localTalkbackActive = false;
+			onstoptalkback?.();
+		} else if (
+			localTalkbackActive &&
+			isSingleView &&
+			primarySource &&
+			primarySource.source_id !== activeTalkback
+		) {
+			localTalkbackActive = false;
+			onstoptalkback?.();
+		}
+	});
+
+	$effect(() => {
+		return () => {
+			clearTimeout(originCopyTimer);
+			originCopyTimer = undefined;
+		};
 	});
 
 	$effect(() => {
@@ -244,6 +305,7 @@
 	}
 
 	async function closeTimelinePlayback() {
+		timelineRequestSeq += 1;
 		const handle = timelineHandle;
 		timelineHandle = null;
 		timelineSourceId = null;
@@ -254,6 +316,8 @@
 	async function openTimelineFor(sourceId: string, seekMs?: number, hours = timelineHours) {
 		if (!onquerytimeline || !onopentimeline) return;
 		await closeTimelinePlayback();
+		const seq = timelineRequestSeq;
+		pendingConfiguredTimeline = false;
 		timelineOpen = true;
 		manualFocusId = sourceId;
 		timelineSourceId = sourceId;
@@ -266,6 +330,7 @@
 		timelineMessage = null;
 		try {
 			const data = await onquerytimeline(sourceId, startMs, endMs);
+			if (seq !== timelineRequestSeq) return;
 			timelineRanges = data.ranges;
 			timelineEvents = data.events;
 			const lastRange = data.ranges[data.ranges.length - 1];
@@ -278,13 +343,21 @@
 			}
 			timelinePlaying = true;
 			const handle = await onopentimeline(sourceId, targetMs, endMs, timelineRate, (status) => {
-				timelineStatus = status;
+				if (seq === timelineRequestSeq) timelineStatus = status;
 			});
+			if (seq !== timelineRequestSeq) {
+				if (handle) await handle.close().catch(() => undefined);
+				return;
+			}
 			timelineHandle = handle;
 		} catch {
-			timelineMessage = 'Timeline is unavailable for this camera.';
+			if (seq === timelineRequestSeq) {
+				timelineMessage = 'Timeline is unavailable for this camera.';
+			}
 		} finally {
-			timelineLoading = false;
+			if (seq === timelineRequestSeq) {
+				timelineLoading = false;
+			}
 		}
 	}
 
@@ -319,25 +392,32 @@
 	function copyOrigin() {
 		const origin = globalThis.location?.origin;
 		if (!origin || !navigator.clipboard?.writeText) return;
-		void navigator.clipboard.writeText(origin).then(() => {
-			originCopied = true;
-			setTimeout(() => {
-				originCopied = false;
-			}, 1800);
-		});
+		void navigator.clipboard
+			.writeText(origin)
+			.then(() => {
+				originCopied = true;
+				clearTimeout(originCopyTimer);
+				originCopyTimer = setTimeout(() => {
+					originCopied = false;
+					originCopyTimer = undefined;
+				}, 1800);
+			})
+			.catch(() => undefined);
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
+		const target = event.target instanceof Element ? event.target : null;
+		if (event.key === 'Escape' && manualFocusId && !target?.closest('input, select, textarea')) {
+			manualFocusId = null;
+			ondismisstrigger?.();
+			return;
+		}
 		if (
-			event.target instanceof Element &&
-			event.target.closest('button, input, select, textarea, a')
+			target?.closest('button, input, select, textarea, a, [role="slider"], [role="application"]')
 		) {
 			return;
 		}
-		if (event.key === 'Escape' && manualFocusId) {
-			manualFocusId = null;
-			ondismisstrigger?.();
-		} else if (event.key === 'ArrowLeft' && showCycleControls && activeZoomScale <= 1.01) {
+		if (event.key === 'ArrowLeft' && showCycleControls && activeZoomScale <= 1.01) {
 			stepCamera(-1);
 		} else if (event.key === 'ArrowRight' && showCycleControls && activeZoomScale <= 1.01) {
 			stepCamera(1);
@@ -648,8 +728,14 @@
 								}
 							: undefined}
 						ontogglemute={() => toggleMute(source.source_id)}
-						onstarttalkback={() => onstarttalkback?.(source.source_id)}
-						onstoptalkback={() => onstoptalkback?.()}
+						onstarttalkback={() => {
+							localTalkbackActive = true;
+							onstarttalkback?.(source.source_id);
+						}}
+						onstoptalkback={() => {
+							localTalkbackActive = false;
+							onstoptalkback?.();
+						}}
 						onplayreply={(id) => onplayreply?.(source.source_id, id)}
 						onplaychime={(id) => onplaychime?.(source.source_id, id)}
 						onptzmove={(movement) => onptzmove?.(source.source_id, movement)}

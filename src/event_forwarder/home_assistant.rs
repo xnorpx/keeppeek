@@ -9,13 +9,13 @@ use sha2::{Digest, Sha256};
 pub(super) const MAX_DISCOVERY_CAMERAS: usize = 512;
 const MAX_ID_PREFIX_BYTES: usize = 48;
 
-const DETECTION_SENSORS: [(&str, &str, &str); 6] = [
-    ("motion", "Motion", "motion"),
-    ("person", "Person", "occupancy"),
-    ("vehicle", "Vehicle", "motion"),
-    ("animal", "Animal", "motion"),
-    ("package", "Package", "occupancy"),
-    ("doorbell", "Doorbell", "sound"),
+const DETECTION_SENSORS: [(&str, &str, &str, bool); 6] = [
+    ("motion", "Motion", "motion", false),
+    ("person", "Person", "occupancy", false),
+    ("vehicle", "Vehicle", "motion", false),
+    ("animal", "Animal", "motion", false),
+    ("package", "Package", "occupancy", false),
+    ("doorbell_press", "Doorbell", "sound", true),
 ];
 
 const HEALTH_SENSORS: [(&str, &str); 2] = [
@@ -27,7 +27,10 @@ const AVAILABILITY_TEMPLATE: &str =
     "{{ 'online' if value_json.state == 'connected' else 'offline' }}";
 const CONNECTIVITY_VALUE_TEMPLATE: &str =
     "{{ 'ON' if value_json.state == 'connected' else 'OFF' }}";
-const EVENT_VALUE_TEMPLATE: &str = "{{ 'OFF' if value_json.transition == 'ended' else 'ON' }}";
+const INTERVAL_EVENT_VALUE_TEMPLATE: &str = "{{ 'OFF' if value_json.transition == 'ended' or value_json.end_timestamp_ms is defined else 'ON' }}";
+const POINT_EVENT_VALUE_TEMPLATE: &str = "{{ 'ON' }}";
+const HEALTH_EVENT_VALUE_TEMPLATE: &str =
+    "{{ 'OFF' if value_json.transition == 'ended' else 'ON' }}";
 const DETECTION_ATTRS_TEMPLATE: &str = "{{ {'event_id': value_json.event_id, 'transition': value_json.transition, 'confidence': value_json.confidence | default(none), 'zone': value_json.zone | default(none), 'timestamp_ms': value_json.timestamp_ms} | tojson }}";
 const HEALTH_ATTRS_TEMPLATE: &str = "{{ {'event_id': value_json.event_id, 'transition': value_json.transition, 'severity': value_json.payload.severity | default(none), 'cause': value_json.payload.cause | default(none), 'timestamp_ms': value_json.timestamp_ms} | tojson }}";
 
@@ -149,18 +152,23 @@ fn append_camera_publications(
         "manufacturer": camera.manufacturer.as_deref().unwrap_or("KeepPeek"),
         "model": camera.model.as_deref().unwrap_or("IP Camera"),
     });
-    for (event_type, label, device_class) in DETECTION_SENSORS {
+    for (event_type, label, device_class, is_point_event) in DETECTION_SENSORS {
         let state_topic = event_topic(config, &camera.source_id, event_type);
         let topic = format!(
             "{}/binary_sensor/{node_id}/{cam_key}_{event_type}/config",
             config.home_assistant.discovery_prefix
         );
+        let value_template = if is_point_event {
+            POINT_EVENT_VALUE_TEMPLATE
+        } else {
+            INTERVAL_EVENT_VALUE_TEMPLATE
+        };
         let payload = json!({
             "unique_id": format!("{cam_identifier}_{event_type}"),
             "name": label,
             "device_class": device_class,
             "state_topic": state_topic,
-            "value_template": EVENT_VALUE_TEMPLATE,
+            "value_template": value_template,
             "payload_on": "ON",
             "payload_off": "OFF",
             "off_delay": config.home_assistant.event_expiry_secs,
@@ -183,7 +191,7 @@ fn append_camera_publications(
             "device_class": "problem",
             "entity_category": "diagnostic",
             "state_topic": state_topic,
-            "value_template": EVENT_VALUE_TEMPLATE,
+            "value_template": HEALTH_EVENT_VALUE_TEMPLATE,
             "payload_on": "ON",
             "payload_off": "OFF",
             "json_attributes_topic": state_topic,
@@ -242,11 +250,16 @@ pub(super) fn sanitize_id(raw: &str) -> String {
             digest[0], digest[1], digest[2], digest[3]
         )
     };
-    debug_assert!(!result.is_empty());
-    debug_assert!(result.bytes().all(|byte| byte.is_ascii_lowercase()
-        || byte.is_ascii_digit()
-        || byte == b'_'
-        || byte == b'-'));
+    debug_assert!(
+        !result.is_empty(),
+        "sanitized ID must not be empty for {raw:?}"
+    );
+    debug_assert!(
+        result.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        }),
+        "sanitized ID {result:?} contains invalid characters for {raw:?}"
+    );
     result
 }
 
@@ -338,6 +351,21 @@ mod tests {
         let offline_json: Value = serde_json::from_slice(&front_offline.payload).unwrap();
         assert_eq!(offline_json["device_class"], "problem");
         assert!(offline_json.get("off_delay").is_none());
+
+        let front_doorbell = pubs
+            .iter()
+            .find(|item| {
+                item.topic.ends_with("_doorbell_press/config")
+                    && item.topic.contains("192_168_1_10")
+            })
+            .unwrap();
+        let doorbell_json: Value = serde_json::from_slice(&front_doorbell.payload).unwrap();
+        assert_eq!(
+            doorbell_json["state_topic"],
+            event_topic(&config, "192.168.1.10", "doorbell_press")
+        );
+        assert_eq!(doorbell_json["value_template"], "{{ 'ON' }}");
+        assert_eq!(doorbell_json["off_delay"], 45);
     }
 
     #[test]

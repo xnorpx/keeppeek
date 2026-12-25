@@ -146,67 +146,7 @@ if (typeof window !== 'undefined') {
 			if (this.#mounted) return;
 			this.#mounted = mount(Card, {
 				target: this.#root,
-				props: {
-					state: this.#view,
-					onretry: () => {
-						if (this.#lease) this.#lease.retry();
-						else {
-							this.release();
-							this.activity();
-						}
-					},
-					ondemand: (sources: CardSource[]) => this.demand(sources),
-					onaudio: (sourceIds: string[]) => this.demandAudio(sourceIds),
-					onevents: (sourceIds: string[]) => this.demandEvents(sourceIds),
-					onquerytimeline: (sourceId: string, startMs: number, endMs: number) =>
-						this.#lease?.queryTimeline(sourceId, startMs, endMs) ??
-						Promise.resolve({ ranges: [], events: [] }),
-					onopentimeline: (
-						sourceId: string,
-						timestampMs: number,
-						endTimeMs: number,
-						playbackRate: number,
-						onstatus: (status: StoredPlaybackStatus) => void
-					) =>
-						this.#lease?.openTimelinePlayback(
-							sourceId,
-							timestampMs,
-							endTimeMs,
-							playbackRate,
-							onstatus
-						) ?? Promise.resolve(null),
-					onmute: (sourceId: string, muted: boolean) => this.#lease?.setAudioMuted(sourceId, muted),
-					onstarttalkback: (sourceId: string) => {
-						void this.#lease?.startTalkback(sourceId).catch(() => undefined);
-					},
-					onstoptalkback: () => {
-						void this.#lease?.stopTalkback().catch(() => undefined);
-					},
-					onplayreply: (sourceId: string, assetId: string) => {
-						void this.#lease?.playQuickReply(sourceId, assetId).catch(() => undefined);
-					},
-					onplaychime: (sourceId: string, assetId: string) => {
-						void this.#lease?.playChime(sourceId, assetId).catch(() => undefined);
-					},
-					onptzmove: (sourceId: string, movement: PtzMovement) => {
-						void this.#lease?.ptzContinuous(sourceId, movement).catch(() => undefined);
-					},
-					onptzstop: (sourceId: string) => {
-						void this.#lease?.ptzStop(sourceId).catch(() => undefined);
-					},
-					onlistpresets: (sourceId: string) =>
-						this.#lease?.listPtzPresets(sourceId) ?? Promise.resolve([]),
-					ongotopreset: (sourceId: string, presetId: number) => {
-						void this.#lease?.gotoPtzPreset(sourceId, presetId).catch(() => undefined);
-					},
-					onsnapshot: (sourceId: string) =>
-						this.#lease?.captureSnapshot(sourceId) ?? Promise.resolve(null),
-					ongetstats: (key: string) => this.#lease?.getVideoStats(key) ?? Promise.resolve(null),
-					onaction: (action: CardAction) => {
-						void executeCardAction(this, this.#hass, action).catch(() => undefined);
-					},
-					ondismisstrigger: () => this.clearTrigger()
-				}
+				props: this.buildCardProps()
 			});
 			this.#events = new AbortController();
 			const options = { signal: this.#events.signal };
@@ -218,6 +158,70 @@ if (typeof window !== 'undefined') {
 				this.activity();
 			});
 			this.#observer.observe(this);
+		}
+
+		private buildCardProps() {
+			return {
+				state: this.#view,
+				onretry: () => {
+					if (this.#lease) this.#lease.retry();
+					else {
+						this.release();
+						this.activity();
+					}
+				},
+				ondemand: (sources: CardSource[]) => this.demand(sources),
+				onaudio: (sourceIds: string[]) => this.demandAudio(sourceIds),
+				onevents: (sourceIds: string[]) => this.demandEvents(sourceIds),
+				onquerytimeline: (sourceId: string, startMs: number, endMs: number) =>
+					this.#lease?.queryTimeline(sourceId, startMs, endMs) ??
+					Promise.resolve({ ranges: [], events: [] }),
+				onopentimeline: (
+					sourceId: string,
+					timestampMs: number,
+					endTimeMs: number,
+					playbackRate: number,
+					onstatus: (status: StoredPlaybackStatus) => void
+				) =>
+					this.#lease?.openTimelinePlayback(
+						sourceId,
+						timestampMs,
+						endTimeMs,
+						playbackRate,
+						onstatus
+					) ?? Promise.resolve(null),
+				onmute: (sourceId: string, muted: boolean) => this.#lease?.setAudioMuted(sourceId, muted),
+				onstarttalkback: (sourceId: string) => {
+					void this.#lease?.startTalkback(sourceId).catch(() => undefined);
+				},
+				onstoptalkback: () => {
+					void this.#lease?.stopTalkback().catch(() => undefined);
+				},
+				onplayreply: (sourceId: string, assetId: string) => {
+					void this.#lease?.playQuickReply(sourceId, assetId).catch(() => undefined);
+				},
+				onplaychime: (sourceId: string, assetId: string) => {
+					void this.#lease?.playChime(sourceId, assetId).catch(() => undefined);
+				},
+				onptzmove: (sourceId: string, movement: PtzMovement) => {
+					void this.#lease?.ptzContinuous(sourceId, movement).catch(() => undefined);
+				},
+				onptzstop: (sourceId: string) => {
+					void this.#lease?.ptzStop(sourceId).catch(() => undefined);
+				},
+				onlistpresets: (sourceId: string) =>
+					this.#lease?.listPtzPresets(sourceId) ?? Promise.resolve([]),
+				ongotopreset: (sourceId: string, presetId: number) => {
+					void this.#lease?.gotoPtzPreset(sourceId, presetId).catch(() => undefined);
+				},
+				onsnapshot: (sourceId: string) =>
+					this.#lease?.captureSnapshot(sourceId) ?? Promise.resolve(null),
+				ongetstats: (key: string) => this.#lease?.getVideoStats(key) ?? Promise.resolve(null),
+				onaction: (action: CardAction) => {
+					void executeCardAction(this, this.#hass, action).catch(() => undefined);
+				},
+				ondismisstrigger: () => this.clearTrigger()
+			};
 		}
 
 		disconnectedCallback(): void {

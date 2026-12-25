@@ -142,6 +142,7 @@ type Consumer = {
 type Entry = {
 	session: SessionAdapter;
 	consumers: Set<Consumer>;
+	talkbackOwner: Consumer | null;
 	snapshot: SessionSnapshot;
 };
 
@@ -235,6 +236,10 @@ export class KeepPeekConnectionManager {
 		entry.consumers.add(consumer);
 		notify(entry.snapshot);
 		entry.session.configure(sources);
+		return this.buildLease(identity, ownedEntry, consumer);
+	}
+
+	private buildLease(identity: string, ownedEntry: Entry, consumer: Consumer): CardLease {
 		let released = false;
 		const session = ownedEntry.session;
 		return {
@@ -269,12 +274,18 @@ export class KeepPeekConnectionManager {
 			setAudioMuted: (sourceId, muted) => {
 				if (!released) session.setAudioMuted?.(sourceId, muted);
 			},
-			startTalkback: (sourceId, signal) =>
-				released || !session.startTalkback
-					? Promise.resolve()
-					: session.startTalkback(sourceId, signal),
-			stopTalkback: () =>
-				released || !session.stopTalkback ? Promise.resolve() : session.stopTalkback(),
+			startTalkback: (sourceId, signal) => {
+				if (released || !session.startTalkback) return Promise.resolve();
+				ownedEntry.talkbackOwner = consumer;
+				return session.startTalkback(sourceId, signal);
+			},
+			stopTalkback: () => {
+				if (released || !session.stopTalkback || ownedEntry.talkbackOwner !== consumer) {
+					return Promise.resolve();
+				}
+				ownedEntry.talkbackOwner = null;
+				return session.stopTalkback();
+			},
 			playQuickReply: (sourceId, assetId) =>
 				released || !session.playQuickReply
 					? Promise.resolve()
@@ -314,6 +325,10 @@ export class KeepPeekConnectionManager {
 
 	private async release(identity: string, entry: Entry, consumer: Consumer): Promise<void> {
 		entry.consumers.delete(consumer);
+		if (entry.talkbackOwner === consumer) {
+			entry.talkbackOwner = null;
+			void entry.session.stopTalkback?.().catch(() => undefined);
+		}
 		if (entry.consumers.size > 0) {
 			entry.session.configure(desiredSources(entry.consumers));
 			entry.session.setAudioSources?.(desiredAudioSources(entry.consumers));
@@ -332,8 +347,9 @@ export class KeepPeekConnectionManager {
 
 	private createEntry(config: Pick<CardConfig, 'endpoint' | 'token'>): Entry {
 		const consumers = new Set<Consumer>();
-		const entry = {
+		const entry: Entry = {
 			consumers,
+			talkbackOwner: null,
 			snapshot: {
 				status: 'connecting',
 				message: null,

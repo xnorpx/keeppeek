@@ -14,7 +14,7 @@ pub const MQTT_PASSWORD_SECRET: &str = "MQTT_PASSWORD";
 
 /// Opt-in Home Assistant MQTT Discovery settings under `[event_forwarder.mqtt.home_assistant]`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct HomeAssistantDiscoveryConfig {
     pub enabled: bool,
     pub discovery_prefix: String,

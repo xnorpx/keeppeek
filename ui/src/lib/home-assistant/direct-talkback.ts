@@ -54,16 +54,28 @@ export class DirectTalkbackController {
 		this.#callbacks.onStateChange(sourceId);
 		try {
 			await this.#transceiver.sender.replaceTrack(track);
-			if (this.#closed || signal?.aborted || generation !== this.#generation) {
+			if (generation !== this.#generation) {
+				stream.getTracks().forEach((item) => item.stop());
+				return;
+			}
+			if (this.#closed || signal?.aborted) {
 				await this.stop();
 				return;
 			}
 			await this.#callbacks.startRpc(sourceId);
-			if (this.#closed || signal?.aborted || generation !== this.#generation) {
+			if (generation !== this.#generation) {
+				stream.getTracks().forEach((item) => item.stop());
+				return;
+			}
+			if (this.#closed || signal?.aborted) {
 				await this.stop();
 			}
 		} catch (error) {
-			await this.stop();
+			if (generation === this.#generation) {
+				await this.stop();
+			} else {
+				stream.getTracks().forEach((item) => item.stop());
+			}
 			throw error;
 		}
 	}

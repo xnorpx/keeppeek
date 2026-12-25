@@ -42,6 +42,7 @@ type PeerAdapter = Pick<DirectPeer, 'open' | 'close' | 'subscribe' | 'unsubscrib
 			DirectPeer,
 			| 'subscribeAudio'
 			| 'audioStream'
+			| 'primeAudio'
 			| 'setMediaDataMuted'
 			| 'releaseMediaDataBinding'
 			| 'startTalkback'
@@ -201,26 +202,28 @@ export class DirectSession implements SessionAdapter {
 	): Promise<TimelinePlaybackHandle | null> {
 		const peer = this.#peer;
 		if (!peer?.openStoredMedia || !peer.closeStoredMedia) return null;
-		const storedCap = this.#capabilities?.storedMediaSources.find(
-			(item) => item.sourceId === sourceId
-		);
-		const streamId =
-			storedCap?.streams.find((stream) => stream.streamId === 'main')?.streamId ??
-			storedCap?.streams[0]?.streamId ??
-			'main';
+		const streamId = this.preferredStoredStreamId(sourceId);
 		const dedicatedChannels = Boolean(
 			this.#capabilities?.capabilityIds.includes('keeppeek.stored-media-channels.v1')
 		);
-		if (this.#playbacks.size >= 2) {
-			const oldest = this.#playbacks.values().next().value;
-			if (oldest) {
-				this.#playbacks.delete(oldest.storedMediaId);
-				await oldest.close();
-			}
-		}
+		await this.evictOldestPlayback();
 		const storedMediaId = `ha-tlp-${++this.#sequence}`;
+		let refilling = false;
 		const player = new DirectStoredPlayback(storedMediaId, timestampMs, {
 			onStatus: onstatus,
+			onRefill: (playbackTimeMs) => {
+				if (refilling) return;
+				refilling = true;
+				void peer
+					.refillStoredMedia?.(storedMediaId, playbackTimeMs)
+					.then((state) => {
+						if (state) player.applyState(state);
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						refilling = false;
+					});
+			},
 			onCloseRpc: async () => {
 				this.#playbacks.delete(storedMediaId);
 				await peer.closeStoredMedia?.(storedMediaId);
@@ -243,23 +246,60 @@ export class DirectSession implements SessionAdapter {
 		} catch {
 			player.setError('Could not open recorded playback for this camera.');
 		}
+		return this.buildTimelineHandle(peer, storedMediaId, player);
+	}
+
+	private preferredStoredStreamId(sourceId: string): string {
+		const storedCap = this.#capabilities?.storedMediaSources.find(
+			(item) => item.sourceId === sourceId
+		);
+		return (
+			storedCap?.streams.find((stream) => stream.streamId === 'main')?.streamId ??
+			storedCap?.streams[0]?.streamId ??
+			'main'
+		);
+	}
+
+	private async evictOldestPlayback(): Promise<void> {
+		if (this.#playbacks.size < 2) return;
+		const oldest = this.#playbacks.values().next().value;
+		if (!oldest) return;
+		this.#playbacks.delete(oldest.storedMediaId);
+		await oldest.close();
+	}
+
+	private buildTimelineHandle(
+		peer: PeerAdapter,
+		storedMediaId: string,
+		player: DirectStoredPlayback
+	): TimelinePlaybackHandle {
+		const apply = (
+			state: Awaited<ReturnType<NonNullable<PeerAdapter['seekStoredMedia']>>> | undefined
+		) => {
+			if (state) player.applyState(state);
+		};
 		return {
 			seek: async (nextMs: number) => {
-				await peer.setStoredMediaPlayback?.(storedMediaId, { mode: 'playback', playing: true });
-				await peer.seekStoredMedia?.(storedMediaId, nextMs);
+				apply(
+					await peer.setStoredMediaPlayback?.(storedMediaId, { mode: 'playback', playing: true })
+				);
+				apply(await peer.seekStoredMedia?.(storedMediaId, nextMs));
 			},
 			scrub: async (nextMs: number) => {
-				await peer.setStoredMediaPlayback?.(storedMediaId, { mode: 'scrub', playing: false });
-				await peer.seekStoredMedia?.(storedMediaId, nextMs);
+				// Keep scrub in playback mode paused so MSE renders preview frames directly.
+				apply(
+					await peer.setStoredMediaPlayback?.(storedMediaId, { mode: 'playback', playing: false })
+				);
+				apply(await peer.seekStoredMedia?.(storedMediaId, nextMs));
 			},
 			setPlaying: async (playing: boolean) => {
-				await peer.setStoredMediaPlayback?.(storedMediaId, { playing, mode: 'playback' });
+				apply(await peer.setStoredMediaPlayback?.(storedMediaId, { playing, mode: 'playback' }));
 			},
 			setRate: async (rate: number) => {
-				await peer.setStoredMediaPlayback?.(storedMediaId, { playbackRate: rate });
+				apply(await peer.setStoredMediaPlayback?.(storedMediaId, { playbackRate: rate }));
 			},
 			refill: async (playbackTimeMs: number) => {
-				await peer.refillStoredMedia?.(storedMediaId, playbackTimeMs);
+				apply(await peer.refillStoredMedia?.(storedMediaId, playbackTimeMs));
 			},
 			updateMediaTime: (seconds: number) => player.updateMediaTime(seconds),
 			close: () => player.close()
@@ -267,6 +307,7 @@ export class DirectSession implements SessionAdapter {
 	}
 
 	setAudioMuted(sourceId: string, muted: boolean): void {
+		if (!muted) this.#peer?.primeAudio?.();
 		const binding = this.#audioBindings.get(sourceId);
 		if (binding?.streamBindingId) {
 			this.#peer?.setMediaDataMuted?.(binding.streamBindingId, muted);
@@ -390,15 +431,17 @@ export class DirectSession implements SessionAdapter {
 		);
 	}
 
-	private async open(): Promise<void> {
-		const peer: PeerAdapter = this.#factory({
+	private createPeerCallbacks(): ConstructorParameters<typeof DirectPeer>[1] {
+		let peerRef: PeerAdapter | null = null;
+		const isActive = () => peerRef !== null && peerRef === this.#peer;
+		const callbacks: ConstructorParameters<typeof DirectPeer>[1] = {
 			capabilities: (capabilities) => {
-				if (peer !== this.#peer) return;
+				if (!isActive()) return;
 				this.#capabilities = capabilities;
 				this.schedule();
 			},
 			cameraUpdated: (update) => {
-				if (peer !== this.#peer) return;
+				if (!isActive()) return;
 				const next = replaceKnownCamera(this.#capabilities, update);
 				if (next) {
 					this.#capabilities = next;
@@ -406,7 +449,7 @@ export class DirectSession implements SessionAdapter {
 				}
 			},
 			streamState: (update) => {
-				if (peer !== this.#peer) return;
+				if (!isActive()) return;
 				for (const binding of this.#bindings.values()) {
 					if (binding.subscriptionId === update.subscriptionId && update.activeVariantId) {
 						binding.state = { ...binding.state, activeVariant: update.activeVariantId };
@@ -415,56 +458,73 @@ export class DirectSession implements SessionAdapter {
 				}
 			},
 			talkbackChanged: (sourceId) => {
-				if (peer !== this.#peer) return;
+				if (!isActive()) return;
 				this.#talkbackSourceId = sourceId;
 				this.emit();
 			},
 			liveEvent: (event) => {
-				if (peer !== this.#peer) return;
-				if (this.#eventBuffer.push(event)) this.emit();
+				if (isActive() && this.#eventBuffer.push(event)) this.emit();
 			},
 			storedMediaState: (state) => {
-				if (peer !== this.#peer) return;
-				this.#playbacks.get(state.storedMediaId)?.applyState(state);
+				if (isActive()) this.#playbacks.get(state.storedMediaId)?.applyState(state);
 			},
 			storedMediaMessage: (message) => {
-				if (peer !== this.#peer) return;
+				if (!isActive()) return;
 				const inner = message.message;
 				if (inner.case === 'initialization' || inner.case === 'fragment') {
 					this.#playbacks.get(inner.value.storedMediaId)?.handleMessage(message);
 				}
 			},
 			track: (mid) => {
-				if (peer !== this.#peer) return;
-				for (const binding of this.#bindings.values()) {
-					if (binding.mid === mid) {
-						binding.state = {
-							...binding.state,
-							status: 'live',
-							stream: peer.stream(mid),
-							message: null
-						};
-					}
-				}
-				this.emit();
+				if (!isActive() || !peerRef) return;
+				this.handleVideoTrack(peerRef, mid);
 			},
 			audioTrack: (mid) => {
-				if (peer !== this.#peer) return;
-				for (const binding of this.#audioBindings.values()) {
-					if (binding.mid === mid) {
-						binding.state = {
-							...binding.state,
-							status: 'live',
-							stream: peer.audioStream?.(mid) ?? null
-						};
-					}
-				}
-				this.emit();
+				if (!isActive() || !peerRef) return;
+				this.handleAudioTrack(peerRef, mid);
 			},
 			failure: (error) => {
-				if (peer === this.#peer) void this.recover(error);
+				if (isActive()) void this.recover(error);
+			}
+		};
+		return Object.assign(callbacks, {
+			bindPeer: (peer: PeerAdapter) => {
+				peerRef = peer;
 			}
 		});
+	}
+
+	private handleVideoTrack(peer: PeerAdapter, mid: string): void {
+		for (const binding of this.#bindings.values()) {
+			if (binding.mid === mid) {
+				binding.state = {
+					...binding.state,
+					status: 'live',
+					stream: peer.stream(mid),
+					message: null
+				};
+			}
+		}
+		this.emit();
+	}
+
+	private handleAudioTrack(peer: PeerAdapter, mid: string): void {
+		for (const binding of this.#audioBindings.values()) {
+			if (binding.mid === mid) {
+				binding.state = {
+					...binding.state,
+					status: 'live',
+					stream: peer.audioStream?.(mid) ?? null
+				};
+			}
+		}
+		this.emit();
+	}
+
+	private async open(): Promise<void> {
+		const callbacks = this.createPeerCallbacks();
+		const peer: PeerAdapter = this.#factory(callbacks);
+		(callbacks as { bindPeer?: (peer: PeerAdapter) => void }).bindPeer?.(peer);
 		this.#peer = peer;
 		this.#capabilities = await peer.open();
 		if (peer !== this.#peer || this.#closed) return;

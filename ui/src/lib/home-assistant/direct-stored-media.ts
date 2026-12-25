@@ -9,7 +9,9 @@ import { protoTimestampMs } from './direct-events';
 const maxChunkCount = 256;
 const maxFragmentBytes = 8 * 1024 * 1024;
 const maxAppendQueue = 64;
+const maxStagedFragments = 32;
 const maxBufferBehindSeconds = 30;
+const refillHeadroomMs = 3_000;
 const defaultMimeType = 'video/mp4; codecs="avc1.640028"';
 
 export type TimelineCoverageRange = {
@@ -69,6 +71,15 @@ type ChunkAssembly = {
 	bytes: number;
 	contentType?: string;
 	startMs?: number;
+	endMs?: number;
+};
+
+type CompletedFragment = {
+	bytes: Uint8Array;
+	initId: bigint;
+	sequence: bigint;
+	startMs?: number;
+	endMs?: number;
 };
 
 function mergeChunks(assembly: ChunkAssembly): Uint8Array | null {
@@ -84,9 +95,18 @@ function mergeChunks(assembly: ChunkAssembly): Uint8Array | null {
 	return merged;
 }
 
+function pruneStaleMap<T>(store: Map<string, T>, minGeneration: bigint): void {
+	for (const key of store.keys()) {
+		const separator = key.indexOf(':');
+		const rawGen = separator === -1 ? key : key.slice(0, separator);
+		if (BigInt(rawGen) < minGeneration) store.delete(key);
+	}
+}
+
 export type DirectStoredPlaybackCallbacks = {
 	onStatus: (status: StoredPlaybackStatus) => void;
 	onCloseRpc: () => Promise<void>;
+	onRefill?: (playbackTimeMs: number) => void;
 };
 
 // Minimal bounded MSE player for one focused camera's fMP4 stored-media stream.
@@ -100,13 +120,18 @@ export class DirectStoredPlayback {
 	#initId: bigint | null = null;
 	#initBytes: Uint8Array | null = null;
 	#generation = 0n;
+	#nextSequence = 1n;
 	#anchorTimeMs = 0;
 	#currentTimeMs = 0;
+	#deliveredThroughMs = 0;
+	#lastRefillRequestedAtMs = -1;
 	#playbackRate = 1;
 	#status: StoredPlaybackStatus['status'] = 'opening';
 	#message: string | null = null;
 	#initAssemblies = new Map<string, ChunkAssembly>();
 	#fragmentAssemblies = new Map<string, ChunkAssembly>();
+	#pendingInits = new Map<string, { initId: bigint; contentType: string; bytes: Uint8Array }>();
+	#pendingFragments = new Map<string, CompletedFragment>();
 	#queue: Uint8Array[] = [];
 	#lastMediaTimeSeconds = 0;
 	#closed = false;
@@ -119,12 +144,9 @@ export class DirectStoredPlayback {
 		this.storedMediaId = storedMediaId;
 		this.#anchorTimeMs = initialTimeMs;
 		this.#currentTimeMs = initialTimeMs;
+		this.#deliveredThroughMs = initialTimeMs;
 		this.#callbacks = callbacks;
-		if (typeof MediaSource !== 'undefined' && typeof URL.createObjectURL === 'function') {
-			this.#mediaSource = new MediaSource();
-			this.#url = URL.createObjectURL(this.#mediaSource);
-			this.#mediaSource.addEventListener('sourceopen', () => this.tryCreateBuffer());
-		}
+		this.createMediaSource();
 		this.emit();
 	}
 
@@ -143,18 +165,32 @@ export class DirectStoredPlayback {
 	applyState(state: StoredMediaState): void {
 		if (this.#closed || state.storedMediaId !== this.storedMediaId) return;
 		if (this.#generation !== 0n && state.generation < this.#generation) return;
+		const previousGeneration = this.#generation;
 		const generationChanged = state.generation !== this.#generation;
 		if (generationChanged) {
 			this.#generation = state.generation;
+			this.#nextSequence = 1n;
 			this.#queue = [];
-			this.#fragmentAssemblies.clear();
-			this.resetBuffer();
-			if (this.#initBytes) this.enqueue(this.#initBytes);
+			pruneStaleMap(this.#fragmentAssemblies, state.generation);
+			pruneStaleMap(this.#pendingFragments, state.generation);
+			pruneStaleMap(this.#pendingInits, state.generation);
+			this.#lastMediaTimeSeconds = 0;
+			this.#lastRefillRequestedAtMs = -1;
+			if (previousGeneration !== 0n) {
+				this.replaceMediaSource();
+			}
+		}
+		if (state.delivery?.contentType && !this.#mimeType) {
+			this.#mimeType = state.delivery.contentType;
+			this.tryCreateBuffer();
 		}
 		const anchor = protoTimestampMs(state.fragmentTime) ?? protoTimestampMs(state.requestedTime);
 		if (anchor !== null) {
 			this.#anchorTimeMs = anchor;
-			if (generationChanged) this.#currentTimeMs = anchor;
+			if (generationChanged) {
+				this.#currentTimeMs = anchor;
+				this.#deliveredThroughMs = anchor;
+			}
 		}
 		if (Number.isFinite(state.playbackRate) && state.playbackRate > 0) {
 			this.#playbackRate = state.playbackRate;
@@ -163,6 +199,7 @@ export class DirectStoredPlayback {
 		else if (state.mode === 2) this.#status = 'scrubbing';
 		else this.#status = state.playing ? 'playing' : 'paused';
 		this.#message = null;
+		this.drainStagedForGeneration();
 		this.emit();
 	}
 
@@ -180,6 +217,16 @@ export class DirectStoredPlayback {
 		this.#lastMediaTimeSeconds = currentTimeSeconds;
 		this.#currentTimeMs = this.#anchorTimeMs + Math.round(currentTimeSeconds * 1000);
 		this.trimOldBuffer();
+		if (
+			this.#status === 'playing' &&
+			this.#callbacks.onRefill &&
+			this.#deliveredThroughMs > this.#anchorTimeMs &&
+			this.#deliveredThroughMs - this.#currentTimeMs <= refillHeadroomMs &&
+			this.#deliveredThroughMs !== this.#lastRefillRequestedAtMs
+		) {
+			this.#lastRefillRequestedAtMs = this.#deliveredThroughMs;
+			this.#callbacks.onRefill(this.#currentTimeMs);
+		}
 		this.emit();
 	}
 
@@ -196,13 +243,36 @@ export class DirectStoredPlayback {
 		this.#queue = [];
 		this.#initAssemblies.clear();
 		this.#fragmentAssemblies.clear();
+		this.#pendingInits.clear();
+		this.#pendingFragments.clear();
+		this.disposeMediaSource();
+		await this.#callbacks.onCloseRpc().catch(() => undefined);
+	}
+
+	private createMediaSource(): void {
+		if (typeof MediaSource === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+		const source = new MediaSource();
+		this.#mediaSource = source;
+		this.#url = URL.createObjectURL(source);
+		source.addEventListener('sourceopen', () => {
+			if (this.#mediaSource === source) this.tryCreateBuffer();
+		});
+	}
+
+	private disposeMediaSource(): void {
 		this.#sourceBuffer = null;
 		this.#mediaSource = null;
 		if (this.#url) {
 			URL.revokeObjectURL(this.#url);
 			this.#url = null;
 		}
-		await this.#callbacks.onCloseRpc().catch(() => undefined);
+	}
+
+	private replaceMediaSource(): void {
+		this.disposeMediaSource();
+		this.createMediaSource();
+		this.tryCreateBuffer();
+		if (this.#initBytes) this.enqueue(this.#initBytes);
 	}
 
 	private handleInitialization(init: StoredMediaInitialization): void {
@@ -218,18 +288,49 @@ export class DirectStoredPlayback {
 			init.contentType
 		);
 		if (!merged) return;
-		this.#initId = init.initializationId;
-		this.#initBytes = merged;
-		this.#mimeType = init.contentType || defaultMimeType;
-		this.tryCreateBuffer();
-		this.enqueue(merged);
+		const contentType = init.contentType || defaultMimeType;
+		if (this.#generation === 0n || init.generation > this.#generation) {
+			this.#pendingInits.set(`${init.generation}`, {
+				initId: init.initializationId,
+				contentType,
+				bytes: merged
+			});
+			return;
+		}
+		this.applyInitialization(init.initializationId, contentType, merged);
+		this.drainPendingFragments();
+	}
+
+	private applyInitialization(initId: bigint, contentType: string, bytes: Uint8Array): void {
+		const mimeChanged = this.#mimeType !== null && this.#mimeType !== contentType;
+		this.#initId = initId;
+		this.#initBytes = bytes;
+		this.#mimeType = contentType;
+		if (mimeChanged && this.#sourceBuffer && !this.#sourceBuffer.updating) {
+			try {
+				if (typeof this.#sourceBuffer.changeType === 'function') {
+					this.#sourceBuffer.changeType(contentType);
+				}
+			} catch {
+				this.replaceMediaSource();
+			}
+		} else {
+			this.tryCreateBuffer();
+		}
+		this.enqueue(bytes);
 	}
 
 	private handleFragment(fragment: StoredMediaFragment): void {
 		if (fragment.storedMediaId !== this.storedMediaId) return;
 		if (this.#generation !== 0n && fragment.generation < this.#generation) return;
-		if (this.#initId !== null && fragment.initializationId !== this.#initId) return;
 		const startMs = protoTimestampMs(fragment.startTime) ?? undefined;
+		const durationMs = fragment.duration
+			? Number(fragment.duration.seconds) * 1000 + Math.round(fragment.duration.nanos / 1_000_000)
+			: undefined;
+		const endMs =
+			startMs !== undefined && durationMs !== undefined && durationMs > 0
+				? startMs + durationMs
+				: startMs;
 		const key = `${fragment.generation}:${fragment.sequence}`;
 		const merged = this.accumulateChunk(
 			this.#fragmentAssemblies,
@@ -238,13 +339,58 @@ export class DirectStoredPlayback {
 			fragment.chunkCount,
 			fragment.payload,
 			undefined,
-			startMs
+			startMs,
+			endMs
 		);
 		if (!merged) return;
-		if (startMs !== undefined && this.#queue.length === 0 && this.#lastMediaTimeSeconds === 0) {
-			this.#anchorTimeMs = startMs;
+		if (this.#pendingFragments.size >= maxStagedFragments) {
+			const oldest = this.#pendingFragments.keys().next().value;
+			if (oldest !== undefined) this.#pendingFragments.delete(oldest);
 		}
-		this.enqueue(merged);
+		this.#pendingFragments.set(key, {
+			bytes: merged,
+			initId: fragment.initializationId,
+			sequence: fragment.sequence,
+			startMs,
+			endMs
+		});
+		if (this.#generation !== 0n && fragment.generation === this.#generation) {
+			this.drainPendingFragments();
+		}
+	}
+
+	private drainStagedForGeneration(): void {
+		const init = this.#pendingInits.get(`${this.#generation}`);
+		if (init) {
+			this.#pendingInits.delete(`${this.#generation}`);
+			this.applyInitialization(init.initId, init.contentType, init.bytes);
+		} else if (this.#initBytes && this.#queue.length === 0) {
+			this.enqueue(this.#initBytes);
+		}
+		this.drainPendingFragments();
+	}
+
+	private drainPendingFragments(): void {
+		if (this.#initId === null || this.#generation === 0n) return;
+		while (true) {
+			const key = `${this.#generation}:${this.#nextSequence}`;
+			const next = this.#pendingFragments.get(key);
+			if (!next) break;
+			this.#pendingFragments.delete(key);
+			this.#nextSequence += 1n;
+			if (next.initId !== this.#initId) continue;
+			if (
+				next.startMs !== undefined &&
+				this.#queue.length === 0 &&
+				this.#lastMediaTimeSeconds === 0
+			) {
+				this.#anchorTimeMs = next.startMs;
+			}
+			if (next.endMs !== undefined && next.endMs > this.#deliveredThroughMs) {
+				this.#deliveredThroughMs = next.endMs;
+			}
+			this.enqueue(next.bytes);
+		}
 	}
 
 	private accumulateChunk(
@@ -254,7 +400,8 @@ export class DirectStoredPlayback {
 		chunkCount: number,
 		payload: Uint8Array,
 		contentType?: string,
-		startMs?: number
+		startMs?: number,
+		endMs?: number
 	): Uint8Array | null {
 		if (chunkCount === 0 || chunkCount > maxChunkCount || chunkIndex >= chunkCount) return null;
 		let assembly = store.get(key);
@@ -263,7 +410,7 @@ export class DirectStoredPlayback {
 				const oldest = store.keys().next().value;
 				if (oldest !== undefined) store.delete(oldest);
 			}
-			assembly = { chunkCount, chunks: new Map(), bytes: 0, contentType, startMs };
+			assembly = { chunkCount, chunks: new Map(), bytes: 0, contentType, startMs, endMs };
 			store.set(key, assembly);
 		}
 		if (assembly.chunks.has(chunkIndex)) return null;
@@ -280,8 +427,15 @@ export class DirectStoredPlayback {
 	}
 
 	private tryCreateBuffer(): void {
-		if (!this.#mediaSource || this.#sourceBuffer || this.#mediaSource.readyState !== 'open') return;
-		const mime = this.#mimeType ?? defaultMimeType;
+		if (
+			!this.#mediaSource ||
+			this.#sourceBuffer ||
+			!this.#mimeType ||
+			this.#mediaSource.readyState !== 'open'
+		) {
+			return;
+		}
+		const mime = this.#mimeType;
 		try {
 			if (typeof MediaSource.isTypeSupported === 'function' && !MediaSource.isTypeSupported(mime)) {
 				this.setError('This browser cannot play the recorded video format.');
@@ -294,19 +448,6 @@ export class DirectStoredPlayback {
 			this.flushQueue();
 		} catch {
 			this.setError('Recorded video buffer could not be initialized.');
-		}
-	}
-
-	private resetBuffer(): void {
-		const buffer = this.#sourceBuffer;
-		if (!buffer || buffer.updating) return;
-		try {
-			if (buffer.buffered.length > 0) {
-				buffer.remove(0, buffer.buffered.end(buffer.buffered.length - 1));
-			}
-			this.#lastMediaTimeSeconds = 0;
-		} catch {
-			// Ignore reset errors on transitioning buffers.
 		}
 	}
 

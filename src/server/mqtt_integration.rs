@@ -56,7 +56,11 @@ fn update(
             "MQTT configuration changed after this editor was opened; reload before applying the draft",
         ));
     }
-    let (next, password_update) = requested_config(submitted, &handle.config())?;
+    let mut current_config = handle.config();
+    if let Ok(disk_config) = config::load_config(config_path) {
+        current_config.home_assistant = disk_config.event_forwarder.mqtt.home_assistant;
+    }
+    let (next, password_update) = requested_config(submitted, &current_config)?;
     let saved = config::update_mqtt_forwarder(config_path, next, password_update)
         .map_err(|error| invalid(&error.to_string()))?;
     handle

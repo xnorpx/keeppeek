@@ -424,7 +424,7 @@
 				<ShieldOff size={24} />
 				<span>Privacy mode active</span>
 			</div>
-		{:else if streamState?.status === 'unavailable' || playbackError}
+		{:else if (!playbackUrl && streamState?.status === 'unavailable') || playbackError}
 			<div class="video-state" role="status">
 				<VideoOff size={24} /><span
 					>{playbackError
@@ -438,7 +438,9 @@
 			</div>
 		{:else if !playing}
 			<div class="video-state" role="status">
-				<span class="loading-line"></span><span>Waiting for live video</span>
+				<span class="loading-line"></span><span
+					>{playbackUrl ? 'Loading recording' : 'Waiting for live video'}</span
+				>
 			</div>
 		{/if}
 		{#if showStats && stats && playing && !compact}
@@ -453,7 +455,7 @@
 		{/if}
 		{#if badges.length > 0 && !compact}
 			<div class="badge-row">
-				{#each badges as badge (`${badge.label}:${badge.value}`)}
+				{#each badges as badge, index (`${index}:${badge.label}`)}
 					<span class="entity-badge" class:active={badge.active}>
 						{badge.label}: {badge.value}
 					</span>
@@ -646,7 +648,7 @@
 			{#if showName}<strong>{title}</strong>{/if}
 			{#if actions.length > 0 && !compact}
 				<div class="tile-actions">
-					{#each actions as action (`${action.label}:${action.action}`)}
+					{#each actions as action, index (`${index}:${action.label}:${action.action}`)}
 						{@const Icon = actionIcon(action.icon)}
 						<button
 							type="button"
@@ -664,8 +666,14 @@
 				</div>
 			{/if}
 			{#if showStatus}
-				<span class:live={playing} class="tile-status">
-					{playing ? 'Live' : streamState?.status === 'unavailable' ? 'Offline' : 'Waiting'}
+				<span class:live={playing && !playbackUrl} class="tile-status">
+					{playbackUrl
+						? 'Recorded'
+						: playing
+							? 'Live'
+							: streamState?.status === 'unavailable'
+								? 'Offline'
+								: 'Waiting'}
 				</span>
 			{/if}
 			{#if onfocus}

@@ -10831,6 +10831,7 @@ impl ServerState {
         cameras.sort_unstable_by(|left, right| left.info.id.cmp(&right.info.id));
         drop(cameras);
         drop(inventory);
+        sync_event_forwarder_cameras(self);
         if !changed_groups.is_empty() {
             camera_access::invalidate_group_sessions(self, &changed_groups);
         }
@@ -10995,6 +10996,7 @@ impl ServerState {
         self.record_identified_events(camera.configuration.ip, identified);
         drop(cameras);
         self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        sync_event_forwarder_cameras(self);
     }
 
     fn record_identified_events(
@@ -12655,6 +12657,9 @@ fn config_file_signature(path: &Path) -> Option<ConfigFileSignature> {
 
 fn load_direct_card_origins(path: &Path) -> anyhow::Result<HashSet<String>> {
     let text = std::fs::read_to_string(path)?;
+    if text.trim().is_empty() {
+        anyhow::bail!("config.toml is empty during [direct_card] reload");
+    }
     let root: toml::Table = toml::from_str(&text)?;
     let direct_card = match root.get("direct_card") {
         Some(value) => value.clone().try_into::<config::DirectCardConfig>()?,

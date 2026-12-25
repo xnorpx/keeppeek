@@ -126,9 +126,11 @@
 	function handleTrackKeydown(event: KeyboardEvent) {
 		if (event.key === 'ArrowLeft') {
 			event.preventDefault();
+			event.stopPropagation();
 			onseek(Math.max(startMs, currentTimeMs - 10_000));
 		} else if (event.key === 'ArrowRight') {
 			event.preventDefault();
+			event.stopPropagation();
 			onseek(Math.min(endMs, currentTimeMs + 10_000));
 		}
 	}

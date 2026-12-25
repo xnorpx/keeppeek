@@ -73,4 +73,77 @@ describe('DirectStoredPlayback and coverage helpers', () => {
 		await player.close();
 		expect(onCloseRpc).toHaveBeenCalledTimes(1);
 	});
+
+	it('triggers refill near end of delivered buffer and resets cleanly across generations', async () => {
+		const onRefill = vi.fn();
+		const player = new DirectStoredPlayback('tlp-2', 100_000, {
+			onStatus: () => undefined,
+			onCloseRpc: async () => undefined,
+			onRefill
+		});
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'fragment',
+					value: {
+						storedMediaId: 'tlp-2',
+						generation: 1n,
+						initializationId: 1n,
+						sequence: 1n,
+						startTime: { seconds: 100n, nanos: 0 },
+						duration: { seconds: 10n, nanos: 0 },
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([4, 5, 6])
+					}
+				}
+			})
+		);
+		player.handleMessage(
+			create(StoredMediaMessageSchema, {
+				message: {
+					case: 'initialization',
+					value: {
+						storedMediaId: 'tlp-2',
+						generation: 1n,
+						initializationId: 1n,
+						contentType: 'video/mp4; codecs="avc1.640028"',
+						chunkIndex: 0,
+						chunkCount: 1,
+						payload: new Uint8Array([1, 2, 3])
+					}
+				}
+			})
+		);
+		player.applyState(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'tlp-2',
+				generation: 1n,
+				status: StoredMediaStatus.ACTIVE,
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				requestedTime: { seconds: 100n, nanos: 0 },
+				fragmentTime: { seconds: 100n, nanos: 0 }
+			})
+		);
+		player.updateMediaTime(8);
+		expect(onRefill).toHaveBeenCalledTimes(1);
+		expect(onRefill).toHaveBeenCalledWith(108_000);
+
+		player.applyState(
+			create(StoredMediaStateSchema, {
+				storedMediaId: 'tlp-2',
+				generation: 2n,
+				status: StoredMediaStatus.ACTIVE,
+				mode: StoredMediaMode.PLAYBACK,
+				playing: true,
+				playbackRate: 1,
+				requestedTime: { seconds: 200n, nanos: 0 },
+				fragmentTime: { seconds: 200n, nanos: 0 }
+			})
+		);
+		expect(player.currentTimeMs).toBe(200_000);
+		await player.close();
+	});
 });
