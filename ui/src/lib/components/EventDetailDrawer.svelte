@@ -552,7 +552,7 @@
 						Detected object &amp; identity
 					</p>
 					<div class="mt-2 flex flex-wrap items-center gap-1.5">
-						{#if record.event.object}
+						{#if record.event.object && (!record.event.object.person || record.event.object.person.identity_status !== 'known' || (record.event.object.label ?? record.event.object.class_name) !== (record.event.object.person.name ?? record.event.object.person.person_id))}
 							<span class="rounded-sm bg-surface px-2 py-0.5 font-medium text-foreground">
 								{record.event.object.label ?? record.event.object.class_name}
 							</span>
@@ -632,12 +632,12 @@
 						{/if}
 					{/if}
 					{#if (record.event.visual_questions?.length ?? 0) > 0}
-						<dl class="mt-2 space-y-1 border-t border-hairline pt-2">
-							{#each record.event.visual_questions ?? [] as qa (qa.id)}
+						<dl class="mt-2 space-y-1 {record.event.scene ? 'border-t border-hairline pt-2' : ''}">
+							{#each record.event.visual_questions ?? [] as qa, index (`${qa.id}:${index}`)}
 								<div class="flex items-baseline justify-between gap-2">
-									<dt class="text-text-muted">{qa.question}</dt>
+									<dt class="min-w-0 text-text-muted">{qa.question}</dt>
 									<dd
-										class="shrink-0 font-mono text-2xs {qa.matched
+										class="max-w-[55%] text-right font-mono text-2xs break-words {qa.matched
 											? 'font-semibold text-primary'
 											: 'text-text-muted'}"
 									>

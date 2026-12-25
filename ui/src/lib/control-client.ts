@@ -6292,8 +6292,8 @@ function recordingEvent(
 		related_objects: event.relatedObjects.map(recordingEventObject),
 		scene: event.scene ? recordingEventScene(event.scene) : null,
 		visual_questions: recordingEventVisualQuestions(event.payload),
-		carrier: payloadStringField(event.payload, 'carrier'),
-		carrying_package: payloadBoolField(event.payload, 'carrying_package')
+		carrier: eventPayloadString(event, 'carrier') || null,
+		carrying_package: eventPayloadBoolean(event, 'carrying_package') === true
 	};
 }
 
@@ -6363,21 +6363,10 @@ function recordingEventScene(scene: ProtoSceneDescription): NonNullable<Recordin
 	return {
 		summary: scene.summary,
 		detail: scene.detail ?? null,
-		tags: [...scene.tags],
+		tags: [...new Set(scene.tags)],
 		model_id: scene.modelId ?? null,
 		generated_at_ms: scene.generatedAt ? timestampDate(scene.generatedAt).getTime() : null
 	};
-}
-
-function payloadStringField(payload: unknown, key: string): string | null {
-	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-	const value = (payload as Record<string, unknown>)[key];
-	return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function payloadBoolField(payload: unknown, key: string): boolean {
-	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-	return (payload as Record<string, unknown>)[key] === true;
 }
 
 function recordingEventVisualQuestions(
@@ -6386,19 +6375,22 @@ function recordingEventVisualQuestions(
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
 	const list = (payload as Record<string, unknown>).visual_questions;
 	if (!Array.isArray(list)) return [];
+	const seen = new Set<string>();
 	const out: Array<NonNullable<RecordingEvent['visual_questions']>[number]> = [];
 	for (const entry of list) {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
 		const f = entry as Record<string, unknown>;
-		const id = payloadStringField(f, 'id');
-		const question = payloadStringField(f, 'question');
-		const answer = payloadStringField(f, 'answer');
-		if (!id || !question || !answer) continue;
+		const id = typeof f.id === 'string' && f.id.length > 0 ? f.id : null;
+		const question = typeof f.question === 'string' && f.question.length > 0 ? f.question : null;
+		const answer = typeof f.answer === 'string' && f.answer.length > 0 ? f.answer : null;
+		if (!id || !question || !answer || seen.has(id)) continue;
+		seen.add(id);
 		out.push({
 			id,
 			question,
 			answer,
-			confidence: typeof f.confidence === 'number' ? f.confidence : null,
+			confidence:
+				typeof f.confidence === 'number' && Number.isFinite(f.confidence) ? f.confidence : null,
 			matched: f.matched === true
 		});
 	}

@@ -98,7 +98,9 @@
 	function identityBadgeLabel(): string | null {
 		const obj = record.event.object;
 		if (obj?.person) {
-			if (obj.person.identity_status === 'known' && obj.person.name) return obj.person.name;
+			if (obj.person.identity_status === 'known') {
+				return obj.person.name ?? obj.person.person_id ?? 'Known';
+			}
 			if (obj.person.identity_status === 'unknown') return 'Unknown person';
 		}
 		const carrier = obj?.package?.carrier ?? record.event.carrier;
@@ -190,23 +192,25 @@
 			>
 				{formatFullTimestamp(record.event.start_time_ms, effectiveTimeZone)}
 			</time>
-			<p
-				class="truncate text-sm font-medium {mobileVariant === 'row'
-					? 'max-md:leading-[17px]'
-					: ''}"
-			>
-				{eventLabel()}
-			</p>
-			{#if identityBadgeLabel()}
+			<div class="flex min-w-0 items-center gap-1.5">
 				<p
-					data-event-identity-badge
-					class="inline-flex max-w-full truncate rounded-sm border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-2xs font-medium text-primary"
+					class="min-w-0 truncate text-sm font-medium {mobileVariant === 'row'
+						? 'max-md:leading-[17px]'
+						: ''}"
 				>
-					{identityBadgeLabel()}
+					{eventLabel()}
 				</p>
-			{/if}
+				{#if identityBadgeLabel()}
+					<span
+						data-event-identity-badge
+						class="inline-block max-w-[50%] shrink-0 truncate rounded-sm border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-2xs leading-tight font-medium text-primary"
+					>
+						{identityBadgeLabel()}
+					</span>
+				{/if}
+			</div>
 			{#if record.event.scene?.summary}
-				<p data-event-scene-summary class="truncate text-xs text-text-muted">
+				<p data-event-scene-summary class="truncate text-xs text-text-muted max-md:hidden">
 					{record.event.scene.summary}
 				</p>
 			{/if}

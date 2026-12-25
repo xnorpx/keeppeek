@@ -363,8 +363,55 @@ describe('EventDetailDrawer', () => {
 		expect(sceneSection?.textContent).toContain(
 			'Alice holding a brown cardboard box at the front door.'
 		);
+		expect(sceneSection?.textContent).toContain('Wearing a dark jacket in daylight.');
 		expect(sceneSection?.textContent).toContain('#ups');
+		expect(sceneSection?.textContent).toContain(
+			'Is a person holding, carrying, or leaving a parcel or package?'
+		);
 		expect(sceneSection?.textContent).toContain('yes');
 		expect(sceneSection?.textContent).toContain('91%');
+	});
+
+	it('renders unknown person, person_id fallback, vehicle plate, package state, and hides rich sections in paperFrame', async () => {
+		const record = sampleRecord('event-rich-2');
+		record.event = {
+			...record.event,
+			object: {
+				class_name: 'person',
+				label: null,
+				confidence: 0.9,
+				bbox: [0.1, 0.1, 0.2, 0.4],
+				person: {
+					identity_status: 'unknown',
+					person_id: null,
+					name: null,
+					match_confidence: null,
+					face_bbox: null
+				},
+				vehicle: { license_plate: 'ABC123', color: null, make: null, model: null },
+				package: { carrier: 'fedex', state: 'carried' }
+			},
+			scene: {
+				summary: 'Visitor leaving a FedEx parcel.',
+				detail: null,
+				tags: ['fedex'],
+				model_id: null,
+				generated_at_ms: null
+			}
+		};
+
+		const { container, unmount } = await render(EventDetailDrawer, { props: { record } });
+		const objText = container.querySelector('[data-event-object-section]')?.textContent ?? '';
+		expect(objText).toContain('Unknown person');
+		expect(objText).toContain('FEDEX');
+		expect(objText).toContain('carried');
+		expect(objText).toContain('ABC123');
+		unmount();
+
+		const { container: paperContainer } = await render(EventDetailDrawer, {
+			props: { record, paperFrame: true }
+		});
+		expect(paperContainer.querySelector('[data-event-object-section]')).toBeNull();
+		expect(paperContainer.querySelector('[data-event-scene-section]')).toBeNull();
 	});
 });
