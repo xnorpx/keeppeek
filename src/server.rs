@@ -12532,7 +12532,7 @@ fn authenticated_api_request(
 
 fn api_preflight(request: &Request, state: &ServerState) -> Response {
     let headers = if request.url() == "/create" {
-        "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session"
+        "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session, X-KeepPeek-Protocol-Version, X-KeepPeek-Card-Version"
     } else {
         "Authorization, Content-Type, Content-Encoding, Prefer"
     };
@@ -12986,11 +12986,74 @@ fn collect_create_previews(
     previews
 }
 
+/// Monotonic wire protocol version for direct Home Assistant card / WebRTC sessions.
+/// Bumped only on breaking HTTP, SDP, or data-channel contract changes.
+pub(crate) const CARD_PROTOCOL_VERSION: u32 = 1;
+/// Minimum wire protocol version accepted by this KeepPeek server.
+pub(crate) const MIN_CARD_PROTOCOL_VERSION: u32 = 1;
+const CARD_PROTOCOL_HEADER: &str = "X-KeepPeek-Protocol-Version";
+const CARD_MIN_PROTOCOL_HEADER: &str = "X-KeepPeek-Min-Protocol-Version";
+const CARD_VERSION_HEADER: &str = "X-KeepPeek-Card-Version";
+const SERVER_VERSION_HEADER: &str = "X-KeepPeek-Server-Version";
+const VERSION_EXPOSE_HEADERS: &str =
+    "X-KeepPeek-Server-Version, X-KeepPeek-Protocol-Version, X-KeepPeek-Min-Protocol-Version";
+
+fn with_version_headers(response: Response, extra_expose: Option<&str>) -> Response {
+    let expose = match extra_expose {
+        Some(extra) => format!("{VERSION_EXPOSE_HEADERS}, {extra}"),
+        None => VERSION_EXPOSE_HEADERS.to_owned(),
+    };
+    response
+        .with_additional_header(SERVER_VERSION_HEADER, env!("CARGO_PKG_VERSION"))
+        .with_additional_header(CARD_PROTOCOL_HEADER, CARD_PROTOCOL_VERSION.to_string())
+        .with_additional_header(
+            CARD_MIN_PROTOCOL_HEADER,
+            MIN_CARD_PROTOCOL_VERSION.to_string(),
+        )
+        .with_additional_header("Access-Control-Expose-Headers", expose)
+}
+
+fn validate_card_protocol_version(request: &Request) -> Result<(), Response> {
+    if let Some(card_version) = request.header(CARD_VERSION_HEADER) {
+        let sanitized: String = card_version
+            .trim()
+            .chars()
+            .filter(|ch| ch.is_ascii_graphic())
+            .take(64)
+            .collect();
+        if !sanitized.is_empty() {
+            tracing::debug!(card_version = %sanitized, "direct card session requested");
+        }
+    }
+    let Some(raw) = request.header(CARD_PROTOCOL_HEADER) else {
+        return Ok(());
+    };
+    let parsed = raw.trim().parse::<u32>().ok();
+    if let Some(version) = parsed
+        && (MIN_CARD_PROTOCOL_VERSION..=CARD_PROTOCOL_VERSION).contains(&version)
+    {
+        return Ok(());
+    }
+    let body = serde_json::json!({
+        "error": "protocol_version_mismatch",
+        "server_version": env!("CARGO_PKG_VERSION"),
+        "protocol_version": CARD_PROTOCOL_VERSION,
+        "min_protocol_version": MIN_CARD_PROTOCOL_VERSION,
+    });
+    let response = Response::from_data("application/json", body.to_string().into_bytes())
+        .with_status_code(426)
+        .with_additional_header("Cache-Control", "no-store");
+    Err(with_version_headers(response, None))
+}
+
 fn create_api_session(
     request: &Request,
     state: &ServerState,
     identity: AuthenticatedApiRequest,
 ) -> Response {
+    if let Err(response) = validate_card_protocol_version(request) {
+        return response;
+    }
     let (offer, include_previews) = match decode_api_offer(request) {
         Ok(decoded) => decoded,
         Err(response) => return response,
@@ -13036,11 +13099,12 @@ fn create_api_session(
         .with_additional_header("Content-Encoding", "gzip")
         .with_additional_header("Cache-Control", "no-store");
     if let Some(id) = previous {
-        response
-            .with_additional_header(session_recovery::HEADER, id.to_string())
-            .with_additional_header("Access-Control-Expose-Headers", session_recovery::HEADER)
+        with_version_headers(
+            response.with_additional_header(session_recovery::HEADER, id.to_string()),
+            Some(session_recovery::HEADER),
+        )
     } else {
-        response
+        with_version_headers(response, None)
     }
 }
 
@@ -31079,5 +31143,87 @@ allowed_origins = ["*"]
         assert!(!no_path.is_allowed_origin("https://ha-added.example"));
 
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn direct_card_protocol_version_validation_and_preflight_headers() {
+        let state = secured_test_state();
+
+        // Preflight on /create allows card version headers
+        let preflight_req = Request::fake_https_from(
+            "127.0.0.1:50000".parse().unwrap(),
+            "OPTIONS",
+            "/create",
+            vec![
+                ("Host".into(), "keeppeek.example.net".into()),
+                ("Origin".into(), "https://home.example.net".into()),
+            ],
+            Vec::new(),
+        );
+        let preflight_res = api_preflight(&preflight_req, &state);
+        assert_eq!(preflight_res.status_code, 204);
+        let allow_headers = preflight_res
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Access-Control-Allow-Headers"))
+            .map(|(_, v)| v.as_ref())
+            .unwrap_or("");
+        assert!(allow_headers.contains(CARD_PROTOCOL_HEADER));
+        assert!(allow_headers.contains(CARD_VERSION_HEADER));
+
+        // Absent header is accepted for backwards compatibility
+        let no_header_req = Request::fake_http("POST", "/create", vec![], Vec::new());
+        assert!(validate_card_protocol_version(&no_header_req).is_ok());
+
+        // Matching protocol version is accepted
+        let valid_req = Request::fake_http(
+            "POST",
+            "/create",
+            vec![
+                (
+                    CARD_PROTOCOL_HEADER.into(),
+                    CARD_PROTOCOL_VERSION.to_string(),
+                ),
+                (CARD_VERSION_HEADER.into(), "0.1.0".into()),
+            ],
+            Vec::new(),
+        );
+        assert!(validate_card_protocol_version(&valid_req).is_ok());
+
+        // Unsupported protocol version returns 426 Upgrade Required with exposed version headers
+        let unsupported_req = Request::fake_http(
+            "POST",
+            "/create",
+            vec![(
+                CARD_PROTOCOL_HEADER.into(),
+                (CARD_PROTOCOL_VERSION + 1).to_string(),
+            )],
+            Vec::new(),
+        );
+        let err_res = validate_card_protocol_version(&unsupported_req).unwrap_err();
+        assert_eq!(err_res.status_code, 426);
+        let expose = err_res
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Access-Control-Expose-Headers"))
+            .map(|(_, v)| v.as_ref())
+            .unwrap_or("");
+        assert!(expose.contains(SERVER_VERSION_HEADER));
+        assert!(expose.contains(CARD_PROTOCOL_HEADER));
+        assert!(expose.contains(CARD_MIN_PROTOCOL_HEADER));
+
+        // Non-numeric protocol version also returns 426
+        let bad_req = Request::fake_http(
+            "POST",
+            "/create",
+            vec![(CARD_PROTOCOL_HEADER.into(), "v-next".into())],
+            Vec::new(),
+        );
+        assert_eq!(
+            validate_card_protocol_version(&bad_req)
+                .unwrap_err()
+                .status_code,
+            426
+        );
     }
 }

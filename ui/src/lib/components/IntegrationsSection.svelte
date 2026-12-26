@@ -175,8 +175,9 @@
 								LOVELACE RESOURCE SETUP
 							</p>
 							<p class="mt-1 text-xs leading-5 text-text-muted">
-								Install via HACS (<code class="font-mono text-foreground"
-									>/hacsfiles/keeppeek/keeppeek.js</code
+								Install via Home Assistant Marketplace / HACS (<code
+									class="font-mono text-foreground"
+									>/local/community/keeppeek-card/keeppeek-card.js</code
 								>) or copy <code class="font-mono text-foreground">keeppeek.js</code> into Home
 								Assistant <code class="font-mono text-foreground">www/</code> and register
 								<code class="font-mono text-foreground">/local/keeppeek.js</code> as a

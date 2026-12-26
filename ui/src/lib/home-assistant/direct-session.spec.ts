@@ -174,6 +174,21 @@ describe('Home Assistant live session reconciliation', () => {
 		await session.close();
 	});
 
+	it('stops automatic retries on terminal protocol version mismatch errors', async () => {
+		vi.useFakeTimers();
+		const { session, callbacks, updates, factory } = harness();
+		session.configure([front]);
+		await vi.advanceTimersByTimeAsync(0);
+		callbacks[0]!.failure(
+			new CardConnectionError('version', 'KeepPeek Card is incompatible with this server.')
+		);
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(factory).toHaveBeenCalledTimes(1);
+		expect(updates.at(-1)?.status).toBe('error');
+		expect(updates.at(-1)?.message).toContain('incompatible');
+		await session.close();
+	});
+
 	it('coalesces manual retries during cleanup and reconnects without the old backoff', async () => {
 		vi.useFakeTimers();
 		const { session, peers, callbacks, factory } = harness();

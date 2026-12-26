@@ -56,7 +56,7 @@ const integrations = Object.freeze<IntegrationEvidence[]>([
 ]);
 
 export const homeAssistantHacsUrl =
-	'https://my.home-assistant.io/redirect/hacs_repository/?owner=xnorpx&repository=keeppeek&category=plugin';
+	'https://my.home-assistant.io/redirect/hacs_repository/?owner=xnorpx&repository=keeppeek-card&category=plugin';
 
 export type HomeAssistantCardPreset = 'grid' | 'hero' | 'doorbell' | 'kiosk';
 
