@@ -143,6 +143,7 @@ fn pin_fixture_epoch(path: &Path, id: &str, original_start: i64, epoch: i64) -> 
         turso::Builder::new_local(path.to_str().context("fixture path is not UTF8")?).build(),
     )?;
     let connection = database.connect()?;
+    connection.busy_timeout(Duration::from_secs(5))?;
     let shift = epoch - original_start;
     // Map the writer's relative media timeline to a fixed UTC epoch after its catalog owner stops.
     pollster::block_on(async {
@@ -195,6 +196,7 @@ fn qualify(codec: VideoCodec, kinds: &[&str], days: i64) -> Result<()> {
     let (id, path) = write_media(&root, handle.clone(), codec)?;
     let before = std::fs::read(&path)?;
     let (original_start, _) = media_interval(&handle, &id, before.len())?;
+    drop(handle);
     catalog.shutdown();
     pin_fixture_epoch(
         &root.join("catalog.db"),
@@ -302,6 +304,7 @@ fn qualify_selection(
         &other,
         std::fs::metadata(&other_path)?.len() as usize,
     )?;
+    drop(handle);
     catalog.shutdown();
     let epoch = FUTURE_EPOCH_MS;
     pin_fixture_epoch(&database, &selected, selected_start, epoch)?;
