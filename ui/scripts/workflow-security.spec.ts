@@ -6,6 +6,10 @@ import { describe, expect, it } from 'bun:test';
 type WorkflowJob = {
 	if?: string;
 	needs?: string | string[];
+	'runs-on'?: string | string[];
+	strategy?: {
+		matrix?: Record<string, unknown>;
+	};
 	environment?: string | { name?: string };
 	env?: Record<string, string>;
 	steps?: Array<{
@@ -43,8 +47,8 @@ const dependabotPullRequestJobs = new Set([
 	'ci.yml:changes',
 	'ci.yml:fmt',
 	'ci.yml:godzilla',
-	'ci.yml:rust-test',
 	'ci.yml:rust-compatibility-gate',
+	'ci.yml:ui-unit-bun',
 	'ci.yml:ui-e2e',
 	'ci.yml:ui-playback-performance',
 	'ci.yml:home-assistant-container',
@@ -258,5 +262,56 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		expect(dockerBuildStep?.with?.['cache-to']).toBe(
 			"${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}"
 		);
+	});
+
+	it('limits each workflow to at most one macOS hosted runner job', () => {
+		const isMacosLabel = (value: unknown) =>
+			typeof value === 'string' && value.toLowerCase().startsWith('macos-');
+
+		const countMacosRunners = (job: WorkflowJob): number => {
+			const runsOn = job['runs-on'];
+			const matrix = job.strategy?.matrix ?? {};
+			const axisEntries = Object.entries(matrix).filter(
+				([key, val]) => key !== 'include' && key !== 'exclude' && Array.isArray(val)
+			) as Array<[string, unknown[]]>;
+			const includeEntries = Array.isArray(matrix.include)
+				? (matrix.include as Array<Record<string, unknown>>)
+				: [];
+
+			if (typeof runsOn === 'string' && isMacosLabel(runsOn)) {
+				const axisProduct = axisEntries.reduce((product, [, vals]) => product * vals.length, 1);
+				return axisEntries.length > 0 ? axisProduct : Math.max(1, includeEntries.length);
+			}
+			const matrixKey =
+				typeof runsOn === 'string'
+					? /^\$\{\{\s*matrix\.([a-zA-Z0-9_-]+)\s*\}\}$/.exec(runsOn)?.[1]
+					: undefined;
+			if (!matrixKey) return 0;
+
+			let count = 0;
+			const targetAxis = axisEntries.find(([key]) => key === matrixKey);
+			if (targetAxis) {
+				const macValues = targetAxis[1].filter(isMacosLabel).length;
+				const otherProduct = axisEntries
+					.filter(([key]) => key !== matrixKey)
+					.reduce((product, [, vals]) => product * vals.length, 1);
+				count += macValues * otherProduct;
+			}
+			count += includeEntries.filter((entry) => isMacosLabel(entry[matrixKey])).length;
+			return count;
+		};
+
+		for (const fileName of workflowFiles) {
+			const source = readFileSync(resolve(workflowsDir, fileName), 'utf8');
+			const doc = Bun.YAML.parse(source) as WorkflowDocument;
+			const totalMacos = Object.values(doc.jobs ?? {}).reduce(
+				(sum, job) => sum + countMacosRunners(job),
+				0
+			);
+			expect(
+				totalMacos,
+				`${fileName} must schedule at most 1 macOS runner job`
+			).toBeLessThanOrEqual(1);
+		}
 	});
 });

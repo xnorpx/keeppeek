@@ -61,7 +61,7 @@ Full `scripts/check.sh` / `scripts/check.bat` also runs:
 | **`CI` (PR / merge)**     | Pull requests & merge groups               | Path-filtered Format, Book (mdBook, Mermaid, Wiki), Clippy, `cargo-machete`, doctests, and Python object-detection integration. Also runs macOS/Windows builds and service smoke checks, Linux `nextest`, OS-targeted Rust subsets, UI unit/E2E, and HA Container. |
 | **`CI` (push to `main`)** | Push to `main`                             | Full Rust core and durable-state suites across Linux, macOS, and Windows, plus signed x64 and ARM64 Windows release artifacts.                                                                                                                                     |
 | **`CodeQL`**              | PRs to `main`, push, merge group, weekly   | Actions, JavaScript/TypeScript, Python, and Rust static analysis.                                                                                                                                                                                                  |
-| **`Main`**                | After `CI` succeeds on `main`, hourly cron | Opt-in slow Rust tests, Rust coverage (`cargo-llvm-cov`), Linux ARM64 and Windows x64/ARM64 builds/tests, NSIS installer lifecycle, and macOS/Windows Playwright E2E shards.                                                                                       |
+| **`Main`**                | After `CI` succeeds on `main`, hourly cron | Opt-in slow Rust tests, Rust coverage (`cargo-llvm-cov`), Linux ARM64 and Windows x64/ARM64 suites, NSIS installer lifecycle, single-runner macOS E2E, and Windows E2E shards.                                                                                     |
 
 ## AI-assisted contributions
 
