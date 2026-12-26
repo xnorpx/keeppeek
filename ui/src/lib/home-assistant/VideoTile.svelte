@@ -463,12 +463,21 @@
 			</div>
 		{/if}
 		{#if canZoom && zoomScale > 1.01}
-			<div class="zoom-controls">
+			<div
+				class="zoom-controls"
+				role="group"
+				aria-label="Digital zoom controls"
+				onpointerdown={(event) => event.stopPropagation()}
+				ondblclick={(event) => event.stopPropagation()}
+			>
 				<button
 					type="button"
 					class="hud-button"
 					aria-label="Zoom out"
-					onclick={() => zoomControls?.zoomOut()}
+					onclick={(event) => {
+						event.stopPropagation();
+						zoomControls?.zoomOut();
+					}}
 				>
 					<Minus size={14} />
 				</button>
@@ -477,7 +486,10 @@
 					type="button"
 					class="hud-button"
 					aria-label="Zoom in"
-					onclick={() => zoomControls?.zoomIn()}
+					onclick={(event) => {
+						event.stopPropagation();
+						zoomControls?.zoomIn();
+					}}
 				>
 					<Plus size={14} />
 				</button>
@@ -485,7 +497,10 @@
 					type="button"
 					class="hud-button"
 					aria-label="Reset zoom"
-					onclick={() => zoomControls?.reset()}
+					onclick={(event) => {
+						event.stopPropagation();
+						zoomControls?.reset();
+					}}
 				>
 					<RotateCcw size={14} />
 				</button>
