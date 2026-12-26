@@ -138,8 +138,15 @@ class FocusedMediaControls {
 		this.zoomAt(this.transform.scale * Math.exp(-delta * 0.002), this.localPoint(event));
 	};
 
+	private isInteractiveTarget(target: EventTarget | null): boolean {
+		return (
+			target instanceof Element &&
+			Boolean(target.closest('button, input, select, textarea, a, [contenteditable="true"]'))
+		);
+	}
+
 	private handleDoubleClick = (event: MouseEvent) => {
-		if (event.ctrlKey || event.metaKey) return;
+		if (event.ctrlKey || event.metaKey || this.isInteractiveTarget(event.target)) return;
 		event.preventDefault();
 		event.stopPropagation();
 		if (event.timeStamp - this.lastDoubleTapMs < 400) return;
@@ -149,7 +156,14 @@ class FocusedMediaControls {
 	};
 
 	private handlePointerDown = (event: PointerEvent) => {
-		if (event.button !== 0 || event.ctrlKey || event.metaKey || this.pointers.size >= 2) return;
+		if (
+			event.button !== 0 ||
+			event.ctrlKey ||
+			event.metaKey ||
+			this.pointers.size >= 2 ||
+			this.isInteractiveTarget(event.target)
+		)
+			return;
 		if (this.pointers.has(event.pointerId)) return;
 		this.bounds = this.viewport.getBoundingClientRect();
 		const point = this.localPoint(event);
@@ -250,11 +264,7 @@ class FocusedMediaControls {
 
 	private handleKeydown = (event: KeyboardEvent) => {
 		if (event.ctrlKey || event.metaKey || event.altKey) return;
-		if (
-			event.target instanceof Element &&
-			event.target.closest('button, input, select, textarea, a, [contenteditable="true"]')
-		)
-			return;
+		if (this.isInteractiveTarget(event.target)) return;
 		switch (event.key) {
 			case '+':
 			case '=':

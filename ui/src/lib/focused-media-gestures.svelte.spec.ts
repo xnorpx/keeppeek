@@ -185,4 +185,31 @@ describe('focused media gestures', () => {
 		viewport.dispatchEvent(wheel);
 		expect(wheel.defaultPrevented).toBe(false);
 	});
+
+	it('ignores pointerdown and dblclick events originating from interactive overlay buttons', async () => {
+		const { viewport, layer } = fixture();
+		const button = document.createElement('button');
+		button.type = 'button';
+		const icon = document.createElement('span');
+		button.append(icon);
+		viewport.append(button);
+
+		const pointerDown = new PointerEvent('pointerdown', {
+			pointerId: 1,
+			button: 0,
+			bubbles: true,
+			cancelable: true
+		});
+		icon.dispatchEvent(pointerDown);
+		expect(pointerDown.defaultPrevented).toBe(false);
+
+		const dblClick = new MouseEvent('dblclick', {
+			bubbles: true,
+			cancelable: true
+		});
+		icon.dispatchEvent(dblClick);
+		expect(dblClick.defaultPrevented).toBe(false);
+		await new Promise(requestAnimationFrame);
+		expect(transform(layer).isIdentity).toBe(true);
+	});
 });

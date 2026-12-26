@@ -75,7 +75,7 @@ describe('integration evidence', () => {
 		expect(directCardConfigToml('https://ha.example.net:8123/lovelace/0')).toBe(
 			'[direct_card]\nallowed_origins = [\n  "https://ha.example.net:8123",\n]'
 		);
-		expect(homeAssistantHacsUrl).toContain('xnorpx&repository=keeppeek');
+		expect(homeAssistantHacsUrl).toContain('xnorpx&repository=keeppeek-card');
 		expect(prometheusScrapeConfigYaml('nvr.example.com:8443', 'https')).toContain(
 			'metrics_path: /metrics\n    scheme: https'
 		);

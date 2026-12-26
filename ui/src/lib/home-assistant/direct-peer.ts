@@ -50,9 +50,12 @@ import { DirectAudioManager } from './direct-audio';
 import { mapProtoEvent, protoTimestampMs } from './direct-events';
 import {
 	CardConnectionError,
+	cardVersion,
 	createDirectSession,
 	deleteDirectSession,
-	requestTimeoutMs
+	evaluateVersionCompatibility,
+	requestTimeoutMs,
+	type ServerVersionInfo
 } from './direct-http';
 import {
 	mergeCoverageRanges,
@@ -221,6 +224,7 @@ export class DirectPeer {
 	#requestId = 1n;
 	#closed = false;
 	#creation: ReturnType<typeof createDirectSession> | null = null;
+	#serverInfo: ServerVersionInfo | null = null;
 	#closing: Promise<void> | null = null;
 	#capabilityWaiter: ((value: ServerCapabilities | CardConnectionError) => void) | null = null;
 
@@ -232,6 +236,10 @@ export class DirectPeer {
 			stopRpc: () => this.#sendStopTalkback(),
 			onStateChange: (sourceId) => this.#callbacks.talkbackChanged?.(sourceId)
 		});
+	}
+
+	serverInfo(): ServerVersionInfo | null {
+		return this.#serverInfo;
 	}
 
 	async open(): Promise<ServerCapabilities> {
@@ -260,6 +268,11 @@ export class DirectPeer {
 		if (!peer.localDescription) throw protocolError('The browser did not create a WebRTC offer.');
 		this.#creation = createDirectSession(this.#config, peer.localDescription);
 		const session = await this.#creation;
+		this.#serverInfo = session.serverInfo ?? null;
+		const compatibility = evaluateVersionCompatibility(cardVersion, this.#serverInfo);
+		if (compatibility.status === 'incompatible' && compatibility.message) {
+			throw new CardConnectionError('version', compatibility.message);
+		}
 		if (this.#closed) throw protocolError('WebRTC session is closed.');
 		return await this.completeHandshake(peer, session.answer);
 	}

@@ -606,6 +606,17 @@ a:focus-visible {
 .connection-error p {
 	margin: 0 0 8px;
 }
+.compatibility-notice {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	border-left: 3px solid var(--warning-color, #c48422);
+	color: var(--secondary-text-color, #5c6670);
+	font-size: 12px;
+	line-height: 18px;
+}
 .copy-origin-btn {
 	min-height: 36px;
 	padding: 4px 10px;

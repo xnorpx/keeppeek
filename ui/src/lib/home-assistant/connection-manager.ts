@@ -58,6 +58,8 @@ export type SessionSnapshot = {
 	events?: readonly CardLiveEvent[];
 	isAdmin?: boolean;
 	talkbackSourceId?: string | null;
+	serverVersion?: string | null;
+	compatibilityNotice?: string | null;
 };
 
 export type TimelinePlaybackHandle = {

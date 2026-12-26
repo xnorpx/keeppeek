@@ -20,28 +20,28 @@ The release artifact is one self-contained ES module, `keeppeek.js`. It bundles 
 protobuf runtime, icons, and card CSS; it does not load third-party scripts or fonts at runtime.
 `keeppeek-card.json` records the version, SHA-256 checksum, and raw/compressed byte counts.
 
-### HACS
+### HACS / Home Assistant Marketplace
 
-1. Choose a KeepPeek release that contains both card artifacts. Releases created before the
-   card was added do not contain them.
-2. In HACS, add `https://github.com/xnorpx/keeppeek` as a custom **Dashboard** repository.
-3. Download that release and register `/hacsfiles/keeppeek/keeppeek.js` as a **JavaScript module**
-   dashboard resource if HACS does not register it automatically.
-4. Reload the dashboard and select **KeepPeek** in the card picker.
+1. In Home Assistant **Settings → Marketplace** (2026.11+) or **HACS**, add
+   `https://github.com/xnorpx/keeppeek-card` as a custom **Dashboard** repository (until listed in
+   the default catalog).
+2. Download the latest release (`keeppeek-card.js`). If Home Assistant does not auto-register the
+   resource, add `/local/community/keeppeek-card/keeppeek-card.js` (or
+   `/hacsfiles/keeppeek-card/keeppeek-card.js` on older HACS) as a **JavaScript module** resource.
+3. Reload the dashboard and select **KeepPeek** in the card picker.
 
-The root `hacs.json` selects `keeppeek.js` and hides the default-branch download because generated
-JavaScript is a release asset, not a committed file. HACS default-store inclusion is separate
-from custom-repository installation. A published release containing the artifact is required;
-building the module locally does not make HACS installation available.
+Canonical card source and container E2E tests live in `xnorpx/keeppeek`; `xnorpx/keeppeek-card`
+publishes verified HACS/Marketplace releases (`keeppeek-card.js` and `keeppeek-card.json`) built
+directly from `xnorpx/keeppeek`.
 
 ### Manual
 
-1. Download `keeppeek.js` from the intended release and verify its SHA-256 against that release's
-   `keeppeek-card.json`.
-2. Place the module in Home Assistant's `www/keeppeek.js` directory entry. If creating `www/`
-   for the first time, restart Home Assistant.
-3. Register `/local/keeppeek.js?v=VERSION` as a **JavaScript module** resource. Replace `VERSION`
-   with the downloaded card version.
+1. Download `keeppeek-card.js` from the intended release on `xnorpx/keeppeek-card` (or `keeppeek.js`
+   from `xnorpx/keeppeek`) and verify its SHA-256 against that release's `keeppeek-card.json`.
+2. Place the module in Home Assistant's `www/` directory. If creating `www/` for the first time,
+   restart Home Assistant.
+3. Register `/local/keeppeek-card.js?v=VERSION` (or `/local/keeppeek.js?v=VERSION`) as a
+   **JavaScript module** resource. Replace `VERSION` with the downloaded card version.
 4. Reload the dashboard and add the card.
 
 To build the artifacts from this checkout:
@@ -55,13 +55,20 @@ version when producing a version-specific local artifact. The existing release w
 the module for each recorder release and attaches it to the same draft or prerelease; the
 normal release approval process still applies.
 
-### Upgrade and Rollback
+### Upgrade, Versioning, and Rollback
 
-Use HACS to select the new version, or replace the manual module and change its `?v=` resource
-suffix. Reload every open dashboard tab to release the previous module's sessions. Keep the card
-and KeepPeek server on compatible releases because the protocol is pre-1.0. To roll back, select
-the previous HACS version or restore the previous module and its version suffix, then reload.
-Do not register multiple versions of the resource at once.
+The card sends `X-KeepPeek-Protocol-Version` and `X-KeepPeek-Card-Version` on `POST /create` (with
+a one-time headerless fallback for older pre-1.0 servers) and reads `X-KeepPeek-Server-Version`,
+`X-KeepPeek-Protocol-Version`, and `X-KeepPeek-Min-Protocol-Version` from KeepPeek's response.
+Breaking protocol mismatches return HTTP `426 Upgrade Required` and stop automatic retries with an
+upgrade/rollback message. While pre-1.0 (`0.x`), differing minor versions display a non-blocking
+notice rather than interrupting live video, and optional features such as recorded timeline
+playback remain gated on `ServerCapabilities.capability_ids`.
+
+Use Marketplace/HACS to select the new version, or replace the manual module and change its `?v=`
+resource suffix. Reload every open dashboard tab to release the previous module's sessions. To roll
+back, select the previous Marketplace/HACS version or restore the previous module and its version
+suffix, then reload. Do not register multiple versions of the resource at once.
 
 ## Configuration
 

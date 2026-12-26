@@ -37,25 +37,26 @@ Use browser-trusted HTTPS in normal deployments. KeepPeek allows HTTP only for `
 
 Each release ships `keeppeek.js` (a self-contained ES module bundling Svelte, protobuf runtime, icons, and CSS with zero third-party runtime fetches) and `keeppeek-card.json` (version, SHA-256, and byte counts).
 
-### HACS installation
+### Marketplace / HACS installation
 
-1. Select a [KeepPeek release](https://github.com/xnorpx/keeppeek/releases) that includes `keeppeek.js` and `keeppeek-card.json`.
-2. In HACS, add `https://github.com/xnorpx/keeppeek` as a custom **Dashboard** repository.
-3. Download the release. If HACS does not auto-register it, add `/hacsfiles/keeppeek/keeppeek.js` as a **JavaScript module** dashboard resource.
-4. Reload the dashboard and pick **KeepPeek** in the card picker.
+1. In Home Assistant **Settings → Marketplace** (2026.11+) or **HACS**, add `https://github.com/xnorpx/keeppeek-card` as a custom **Dashboard** repository (until accepted into the default catalog).
+2. Download the latest release of **KeepPeek Card** (`keeppeek-card.js`). If Home Assistant does not auto-register it, add `/local/community/keeppeek-card/keeppeek-card.js` (or `/hacsfiles/keeppeek-card/keeppeek-card.js` on older HACS) as a **JavaScript module** dashboard resource.
+3. Reload the dashboard and pick **KeepPeek** in the card picker.
 
-`hacs.json` targets release assets and hides default-branch downloads. HACS cannot install a local build, and custom-repository installation differs from HACS default-store inclusion.
+Releases on [xnorpx/keeppeek-card](https://github.com/xnorpx/keeppeek-card/releases) are built directly from `xnorpx/keeppeek` and verified against emulated cameras and Home Assistant in CI.
 
 ### Manual installation
 
-1. Download `keeppeek.js` and `keeppeek-card.json` from a release, or build locally from the repo root with `bun run --cwd ui build:home-assistant` (writes to `target/home-assistant-card/dist/`).
-2. Verify `keeppeek.js` SHA-256 against `keeppeek-card.json`.
-3. Copy `keeppeek.js` into Home Assistant's `www/` folder. Restart Home Assistant if you created `www/` for the first time.
-4. Register `/local/keeppeek.js?v=VERSION` as a **JavaScript module** resource and reload.
+1. Download `keeppeek-card.js` (or `keeppeek.js`) and `keeppeek-card.json` from a release, or build locally from the repo root with `bun run --cwd ui build:home-assistant` (writes to `target/home-assistant-card/dist/`).
+2. Verify the bundle SHA-256 against `keeppeek-card.json`.
+3. Copy the module into Home Assistant's `www/` folder. Restart Home Assistant if you created `www/` for the first time.
+4. Register `/local/keeppeek-card.js?v=VERSION` (or `/local/keeppeek.js?v=VERSION`) as a **JavaScript module** resource and reload.
 
-### Upgrade and rollback
+### Upgrade, versioning, and rollback
 
-Switch versions in HACS, or replace `www/keeppeek.js` and update the `?v=` query suffix. Reload all open dashboard tabs to release old sessions. Keep the card and KeepPeek server on compatible pre-1.0 releases, and never register two resource versions together.
+The card negotiates compatibility over `POST /create` using `X-KeepPeek-Protocol-Version` and `X-KeepPeek-Card-Version`, reading KeepPeek's `X-KeepPeek-Server-Version` and protocol version response headers. Incompatible wire protocols fail cleanly with HTTP `426 Upgrade Required` instead of looping retries; pre-1.0 minor version drift displays a dismissible notice without blocking live video, and optional features stay gated on `ServerCapabilities.capability_ids`.
+
+Switch versions in Marketplace/HACS, or replace the manual file in `www/` and update the `?v=` query suffix. Reload all open dashboard tabs to release old sessions, and never register two resource versions together.
 
 ## Configure the card
 

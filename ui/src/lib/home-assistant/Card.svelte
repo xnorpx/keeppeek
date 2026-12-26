@@ -88,6 +88,8 @@
 
 	let cardElement: HTMLElement | undefined = $state();
 	let manualFocusId = $state<string | null>(null);
+	let selectedSourceId = $state<string | null>(null);
+	let dismissedNotice = $state<string | null>(null);
 	let unmutedSourceId = $state<string | null>(null);
 	let originCopied = $state(false);
 	let activeZoomScale = $state(1);
@@ -119,18 +121,27 @@
 		allSources.filter((source) => !isSourcePrivate(source, view.watchedStates))
 	);
 	let hiddenPrivacyCount = $derived(allSources.length - activeSources.length);
-	let effectiveFocusId = $derived(view.triggeredSourceId ?? manualFocusId);
-	let focused = $derived(
-		activeSources.find((source) => source.source_id === effectiveFocusId) ?? null
-	);
 	let layout = $derived(config?.layout ?? 'grid');
-	let primarySource = $derived(
-		layout === 'single' || layout === 'hero' || focused
-			? (focused ?? activeSources[0] ?? null)
+	let triggeredSource = $derived(
+		activeSources.find((source) => source.source_id === view.triggeredSourceId) ?? null
+	);
+	let focused = $derived(
+		layout === 'grid'
+			? (triggeredSource ??
+					activeSources.find((source) => source.source_id === manualFocusId) ??
+					null)
 			: null
 	);
+	let selectedSource = $derived(
+		activeSources.find((source) => source.source_id === selectedSourceId) ?? null
+	);
+	let primarySource = $derived(
+		layout === 'single' || layout === 'hero'
+			? (triggeredSource ?? selectedSource ?? activeSources[0] ?? null)
+			: focused
+	);
 	let stripSources = $derived(
-		layout === 'hero' && !focused && activeSources.length > 1
+		layout === 'hero' && activeSources.length > 1
 			? activeSources.filter((source) => source.source_id !== primarySource?.source_id)
 			: []
 	);
@@ -149,6 +160,11 @@
 	let showCycleControls = $derived(isSingleView && activeSources.length > 1);
 	let headerHidden = $derived(
 		Boolean(config?.hide_header) && !view.snapshot?.message && !view.triggeredSourceId
+	);
+	let activeCompatibilityNotice = $derived(
+		view.snapshot?.compatibilityNotice && view.snapshot.compatibilityNotice !== dismissedNotice
+			? view.snapshot.compatibilityNotice
+			: null
 	);
 	let liveEvents = $derived(view.snapshot?.events ?? []);
 	let canAnyTimeline = $derived(
@@ -232,6 +248,9 @@
 		if (!timelineOpen || !view.visible) {
 			void closeTimelinePlayback();
 		}
+	});
+
+	$effect(() => {
 		return () => {
 			void closeTimelinePlayback();
 		};
@@ -246,16 +265,20 @@
 		onaudio?.(ids);
 	});
 
+	let hasMultipleSources = $derived(activeSources.length >= 2);
+	let talkbackActive = $derived(Boolean(view.snapshot?.talkbackSourceId));
+	let zoomActive = $derived(activeZoomScale > 1.01);
+
 	$effect(() => {
 		const cycleSeconds = config?.cycle_seconds ?? 0;
 		if (
 			cycleSeconds < 5 ||
 			!view.visible ||
-			activeSources.length < 2 ||
+			!hasMultipleSources ||
 			(layout !== 'single' && layout !== 'hero') ||
-			view.triggeredSourceId ||
-			view.snapshot?.talkbackSourceId ||
-			activeZoomScale > 1.01
+			Boolean(view.triggeredSourceId) ||
+			talkbackActive ||
+			zoomActive
 		) {
 			return;
 		}
@@ -317,7 +340,8 @@
 		const seq = timelineRequestSeq;
 		pendingConfiguredTimeline = false;
 		timelineOpen = true;
-		manualFocusId = sourceId;
+		if (layout === 'hero' || layout === 'single') selectedSourceId = sourceId;
+		else manualFocusId = sourceId;
 		timelineSourceId = sourceId;
 		timelineHours = hours;
 		const endMs = Date.now();
@@ -376,7 +400,9 @@
 			activeSources.findIndex((source) => source.source_id === primarySource?.source_id)
 		);
 		const nextIndex = (currentIndex + delta + activeSources.length) % activeSources.length;
-		manualFocusId = activeSources[nextIndex]!.source_id;
+		const nextId = activeSources[nextIndex]!.source_id;
+		if (layout === 'hero' || layout === 'single') selectedSourceId = nextId;
+		else manualFocusId = nextId;
 		ondismisstrigger?.();
 	}
 
@@ -597,13 +623,28 @@
 				</button>
 			</div>
 		{/if}
+		{#if activeCompatibilityNotice && !view.snapshot?.message}
+			<div class="compatibility-notice" role="status">
+				<span>{activeCompatibilityNotice}</span>
+				<button
+					type="button"
+					class="icon-button"
+					aria-label="Dismiss version notice"
+					onclick={() => {
+						dismissedNotice = activeCompatibilityNotice;
+					}}
+				>
+					<X size={14} />
+				</button>
+			</div>
+		{/if}
 		{#if layout === 'single' && activeSources.length > 1}
 			<label class="camera-picker">
 				Camera
 				<select
 					value={primarySource?.source_id ?? ''}
 					onchange={(event) => {
-						manualFocusId = event.currentTarget.value;
+						selectedSourceId = event.currentTarget.value;
 						ondismisstrigger?.();
 					}}
 				>
@@ -618,7 +659,7 @@
 				<ShieldOff size={20} />
 				<span>All cameras are hidden by privacy rules.</span>
 			</div>
-		{:else if layout === 'hero' && !focused && primarySource}
+		{:else if layout === 'hero' && primarySource}
 			{@const primaryDemanded = demandedFor(primarySource)}
 			{@const primaryKey = sourceKey(primaryDemanded)}
 			<div class="hero-layout">
@@ -673,7 +714,7 @@
 								class="strip-item"
 								aria-label={`Select ${sourceTitle(source)}`}
 								onclick={() => {
-									manualFocusId = source.source_id;
+									selectedSourceId = source.source_id;
 									ondismisstrigger?.();
 								}}
 							>
@@ -768,18 +809,18 @@
 				message={timelineMessage ?? timelineStatus?.message ?? null}
 				ontoggleplay={() => {
 					timelinePlaying = !timelinePlaying;
-					void timelineHandle?.setPlaying(timelinePlaying);
+					void timelineHandle?.setPlaying(timelinePlaying).catch(() => undefined);
 				}}
 				onseek={(ms) => {
 					timelinePlaying = true;
-					void timelineHandle?.seek(ms);
+					void timelineHandle?.seek(ms).catch(() => undefined);
 				}}
 				onscrub={(ms) => {
-					void timelineHandle?.scrub(ms);
+					void timelineHandle?.scrub(ms).catch(() => undefined);
 				}}
 				onratechange={(rate) => {
 					timelineRate = rate;
-					void timelineHandle?.setRate(rate);
+					void timelineHandle?.setRate(rate).catch(() => undefined);
 				}}
 				onwindowchange={(hours) => {
 					if (timelineSourceId) void openTimelineFor(timelineSourceId, undefined, hours);

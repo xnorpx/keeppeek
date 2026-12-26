@@ -32,7 +32,12 @@ import {
 	type TimelinePlaybackHandle
 } from './connection-manager';
 import { DirectEventBuffer } from './direct-events';
-import { CardConnectionError, connectionError } from './direct-http';
+import {
+	CardConnectionError,
+	cardVersion,
+	connectionError,
+	evaluateVersionCompatibility
+} from './direct-http';
 import { CardSubscriptionError, DirectPeer } from './direct-peer';
 import { DirectStoredPlayback, type StoredPlaybackStatus } from './direct-stored-media';
 
@@ -40,6 +45,7 @@ type PeerAdapter = Pick<DirectPeer, 'open' | 'close' | 'subscribe' | 'unsubscrib
 	Partial<
 		Pick<
 			DirectPeer,
+			| 'serverInfo'
 			| 'subscribeAudio'
 			| 'audioStream'
 			| 'primeAudio'
@@ -648,7 +654,8 @@ export class DirectSession implements SessionAdapter {
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
 		const failure = connectionError(error);
-		this.#terminal = failure.kind === 'authentication' || this.#attempts >= 8;
+		this.#terminal =
+			failure.kind === 'authentication' || failure.kind === 'version' || this.#attempts >= 8;
 		this.#status = this.#terminal ? 'error' : 'reconnecting';
 		this.#message = failure.message;
 		const peer = this.#peer;
@@ -715,8 +722,13 @@ export class DirectSession implements SessionAdapter {
 
 	private emit(): void {
 		if (this.#closed) return;
+		const advertisedCaps = this.#capabilities?.capabilityIds ?? [];
+		const storedMediaCapable =
+			advertisedCaps.length === 0 || advertisedCaps.includes('keeppeek.stored-media-channels.v1');
 		const storedIds = new Set(
-			(this.#capabilities?.storedMediaSources ?? []).map((item) => item.sourceId)
+			storedMediaCapable
+				? (this.#capabilities?.storedMediaSources ?? []).map((item) => item.sourceId)
+				: []
 		);
 		const sessionsBySource = new Map<string, SourceSession>();
 		for (const session of this.#capabilities?.sourceSessions ?? []) {
@@ -725,11 +737,13 @@ export class DirectSession implements SessionAdapter {
 		const cameras = new Map<string, SourceChoice>();
 		for (const camera of this.#capabilities?.cameras ?? []) {
 			const session = sessionsBySource.get(camera.sourceId);
+			const caps = mapCapabilities(camera, session, storedIds.has(camera.sourceId));
+			if (!storedMediaCapable) caps.hasRecording = false;
 			cameras.set(camera.sourceId, {
 				source_id: camera.sourceId,
 				title: camera.displayName || camera.sourceId,
 				available: Boolean(session?.video),
-				capabilities: mapCapabilities(camera, session, storedIds.has(camera.sourceId))
+				capabilities: caps
 			});
 		}
 		for (const session of this.#capabilities?.sourceSessions ?? []) {
@@ -740,6 +754,8 @@ export class DirectSession implements SessionAdapter {
 				available: true
 			});
 		}
+		const serverInfo = this.#peer?.serverInfo?.() ?? null;
+		const compatibility = evaluateVersionCompatibility(cardVersion, serverInfo);
 		this.#notify({
 			status: this.#status,
 			message: this.#message,
@@ -750,7 +766,9 @@ export class DirectSession implements SessionAdapter {
 			),
 			events: this.#eventBuffer.list(),
 			isAdmin: this.#capabilities?.accessSession?.role === AccessRole.ADMINISTRATOR,
-			talkbackSourceId: this.#talkbackSourceId
+			talkbackSourceId: this.#talkbackSourceId,
+			serverVersion: serverInfo?.serverVersion ?? null,
+			compatibilityNotice: compatibility.status === 'notice' ? compatibility.message : null
 		});
 	}
 }
