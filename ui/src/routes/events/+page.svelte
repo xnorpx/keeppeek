@@ -484,7 +484,7 @@
 	});
 
 	afterNavigate((navigation) => {
-		if (navigation.shallow) return;
+		if (navigation.shallow && navigation.type === 'goto') return;
 		restoreNavigation();
 	});
 
