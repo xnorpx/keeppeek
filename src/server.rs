@@ -19106,7 +19106,8 @@ mod tests {
         }));
         assert!(allowed.headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("Access-Control-Allow-Headers")
-                && value == "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session"
+                && value
+                    == "Authorization, Content-Type, Content-Encoding, Prefer, X-KeepPeek-Previous-Session, X-KeepPeek-Protocol-Version, X-KeepPeek-Card-Version"
         }));
 
         let unauthenticated = handle_request(
