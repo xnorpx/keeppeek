@@ -405,6 +405,7 @@
 		const handlePopState = () => {
 			if (destroyed) return;
 			const url = new URL(window.location.href);
+			restoredHref = url.href;
 			allowDeepLinkDateFallback =
 				!url.searchParams.has('date') &&
 				!url.searchParams.has('startMs') &&
@@ -482,7 +483,10 @@
 		};
 	});
 
-	afterNavigate(restoreNavigation);
+	afterNavigate((navigation) => {
+		if (navigation.shallow) return;
+		restoreNavigation();
+	});
 
 	function restoreNavigation(): void {
 		if (
@@ -1484,6 +1488,7 @@
 			}))
 		};
 		const url = `${resolve('/events')}?${search}`;
+		restoredHref = new URL(url, window.location.origin).href;
 		if (mode === 'push') void goto(url, { state, shallow: true });
 		else void goto(url, { state, shallow: true, replace: true });
 	}
