@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fda248a4.js";
+            window.path_to_searchindex_js = "searchindex-2fe2c0d1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -2846,23 +2846,23 @@ allowed_origins = [
 <p>Use browser-trusted HTTPS in normal deployments. KeepPeek allows HTTP only for <code>localhost</code>, <code>127.0.0.1</code>, or <code>[::1]</code> development. Keep credentials out of endpoint URLs. KeepPeek enables credentialless CORS (<code>POST</code>, <code>OPTIONS</code>, <code>Authorization</code>, <code>Content-Type</code>, <code>Content-Encoding</code>, no cookies, never wildcard <code>*</code>) on <code>/create</code> and <code>/delete</code> for configured origins only. See <a href="#configuration-reference">Configuration reference</a>.</p>
 <h2 id="install-upgrade-and-roll-back"><a class="header" href="#install-upgrade-and-roll-back">Install, upgrade, and roll back</a></h2>
 <p>Each release ships <code>keeppeek.js</code> (a self-contained ES module bundling Svelte, protobuf runtime, icons, and CSS with zero third-party runtime fetches) and <code>keeppeek-card.json</code> (version, SHA-256, and byte counts).</p>
-<h3 id="hacs-installation"><a class="header" href="#hacs-installation">HACS installation</a></h3>
+<h3 id="marketplace--hacs-installation"><a class="header" href="#marketplace--hacs-installation">Marketplace / HACS installation</a></h3>
 <ol>
-<li>Select a <a href="https://github.com/xnorpx/keeppeek/releases">KeepPeek release</a> that includes <code>keeppeek.js</code> and <code>keeppeek-card.json</code>.</li>
-<li>In HACS, add <code>https://github.com/xnorpx/keeppeek</code> as a custom <strong>Dashboard</strong> repository.</li>
-<li>Download the release. If HACS does not auto-register it, add <code>/hacsfiles/keeppeek/keeppeek.js</code> as a <strong>JavaScript module</strong> dashboard resource.</li>
+<li>In Home Assistant <strong>Settings → Marketplace</strong> (2026.11+) or <strong>HACS</strong>, add <code>https://github.com/xnorpx/keeppeek-card</code> as a custom <strong>Dashboard</strong> repository (until accepted into the default catalog).</li>
+<li>Download the latest release of <strong>KeepPeek Card</strong> (<code>keeppeek-card.js</code>). If Home Assistant does not auto-register it, add <code>/local/community/keeppeek-card/keeppeek-card.js</code> (or <code>/hacsfiles/keeppeek-card/keeppeek-card.js</code> on older HACS) as a <strong>JavaScript module</strong> dashboard resource.</li>
 <li>Reload the dashboard and pick <strong>KeepPeek</strong> in the card picker.</li>
 </ol>
-<p><code>hacs.json</code> targets release assets and hides default-branch downloads. HACS cannot install a local build, and custom-repository installation differs from HACS default-store inclusion.</p>
+<p>Releases on <a href="https://github.com/xnorpx/keeppeek-card/releases">xnorpx/keeppeek-card</a> are built directly from <code>xnorpx/keeppeek</code> and verified against emulated cameras and Home Assistant in CI.</p>
 <h3 id="manual-installation"><a class="header" href="#manual-installation">Manual installation</a></h3>
 <ol>
-<li>Download <code>keeppeek.js</code> and <code>keeppeek-card.json</code> from a release, or build locally from the repo root with <code>bun run --cwd ui build:home-assistant</code> (writes to <code>target/home-assistant-card/dist/</code>).</li>
-<li>Verify <code>keeppeek.js</code> SHA-256 against <code>keeppeek-card.json</code>.</li>
-<li>Copy <code>keeppeek.js</code> into Home Assistant’s <code>www/</code> folder. Restart Home Assistant if you created <code>www/</code> for the first time.</li>
-<li>Register <code>/local/keeppeek.js?v=VERSION</code> as a <strong>JavaScript module</strong> resource and reload.</li>
+<li>Download <code>keeppeek-card.js</code> (or <code>keeppeek.js</code>) and <code>keeppeek-card.json</code> from a release, or build locally from the repo root with <code>bun run --cwd ui build:home-assistant</code> (writes to <code>target/home-assistant-card/dist/</code>).</li>
+<li>Verify the bundle SHA-256 against <code>keeppeek-card.json</code>.</li>
+<li>Copy the module into Home Assistant’s <code>www/</code> folder. Restart Home Assistant if you created <code>www/</code> for the first time.</li>
+<li>Register <code>/local/keeppeek-card.js?v=VERSION</code> (or <code>/local/keeppeek.js?v=VERSION</code>) as a <strong>JavaScript module</strong> resource and reload.</li>
 </ol>
-<h3 id="upgrade-and-rollback"><a class="header" href="#upgrade-and-rollback">Upgrade and rollback</a></h3>
-<p>Switch versions in HACS, or replace <code>www/keeppeek.js</code> and update the <code>?v=</code> query suffix. Reload all open dashboard tabs to release old sessions. Keep the card and KeepPeek server on compatible pre-1.0 releases, and never register two resource versions together.</p>
+<h3 id="upgrade-versioning-and-rollback"><a class="header" href="#upgrade-versioning-and-rollback">Upgrade, versioning, and rollback</a></h3>
+<p>The card negotiates compatibility over <code>POST /create</code> using <code>X-KeepPeek-Protocol-Version</code> and <code>X-KeepPeek-Card-Version</code>, reading KeepPeek’s <code>X-KeepPeek-Server-Version</code> and protocol version response headers. Incompatible wire protocols fail cleanly with HTTP <code>426 Upgrade Required</code> instead of looping retries; pre-1.0 minor version drift displays a dismissible notice without blocking live video, and optional features stay gated on <code>ServerCapabilities.capability_ids</code>.</p>
+<p>Switch versions in Marketplace/HACS, or replace the manual file in <code>www/</code> and update the <code>?v=</code> query suffix. Reload all open dashboard tabs to release old sessions, and never register two resource versions together.</p>
 <h2 id="configure-the-card"><a class="header" href="#configure-the-card">Configure the card</a></h2>
 <p>In YAML-mode dashboards, store the dedicated key in Home Assistant’s <code>secrets.yaml</code> (distinct from KeepPeek’s <code>secrets.toml</code>) and reference it with <code>!secret</code>:</p>
 <pre><code class="language-yaml">type: custom:keeppeek-card
