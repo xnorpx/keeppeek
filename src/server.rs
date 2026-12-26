@@ -12999,10 +12999,10 @@ const VERSION_EXPOSE_HEADERS: &str =
     "X-KeepPeek-Server-Version, X-KeepPeek-Protocol-Version, X-KeepPeek-Min-Protocol-Version";
 
 fn with_version_headers(response: Response, extra_expose: Option<&str>) -> Response {
-    let expose = match extra_expose {
-        Some(extra) => format!("{VERSION_EXPOSE_HEADERS}, {extra}"),
-        None => VERSION_EXPOSE_HEADERS.to_owned(),
-    };
+    let expose = extra_expose.map_or_else(
+        || VERSION_EXPOSE_HEADERS.to_owned(),
+        |extra| format!("{VERSION_EXPOSE_HEADERS}, {extra}"),
+    );
     response
         .with_additional_header(SERVER_VERSION_HEADER, env!("CARGO_PKG_VERSION"))
         .with_additional_header(CARD_PROTOCOL_HEADER, CARD_PROTOCOL_VERSION.to_string())
