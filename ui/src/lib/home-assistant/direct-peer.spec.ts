@@ -318,6 +318,15 @@ describe('Home Assistant direct WebRTC contract', () => {
 		await connection.close();
 	});
 
+	it('dispatches session deletion synchronously on close once created', async () => {
+		const connection = peer();
+		await connection.open();
+		const closing = connection.close();
+		expect(http.deleteDirectSession).toHaveBeenCalledTimes(1);
+		expect(http.deleteDirectSession).toHaveBeenCalledWith(expect.anything(), 'session');
+		await closing;
+	});
+
 	it('deletes a late-created session exactly once when removed during bootstrap', async () => {
 		let finishCreate!: (value: unknown) => void;
 		http.createDirectSession.mockImplementation(

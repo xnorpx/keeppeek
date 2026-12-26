@@ -70,14 +70,18 @@ describe('EventPreview', () => {
 		const view = await render(EventPreview, {
 			props: { event: event(), cameraLabel: 'Front door', showBoundingBox: true }
 		});
-		expect(view.container.querySelector('[data-event-preview-image]')).not.toBeNull();
+		const preview = view.container.querySelector<HTMLImageElement>('[data-event-preview-image]');
+		expect(preview).not.toBeNull();
+		expect(preview?.getAttribute('loading')).toBe('lazy');
 		expect(view.container.querySelector('[data-event-bounding-box]')).toBeNull();
 
 		await view.rerender({
 			event: event({ bbox_attachment_id: canonicalAttachment.id }),
 			cameraLabel: 'Front door',
-			showBoundingBox: true
+			showBoundingBox: true,
+			loading: 'eager'
 		});
+		expect(preview?.getAttribute('loading')).toBe('eager');
 		expect(view.container.querySelector('[data-event-bounding-box]')).not.toBeNull();
 	});
 

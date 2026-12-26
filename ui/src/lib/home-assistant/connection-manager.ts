@@ -355,7 +355,13 @@ export class KeepPeekConnectionManager {
 			return;
 		}
 		this.#entries.delete(identity);
-		const closing = Promise.resolve().then(() => entry.session.close());
+		// Start close synchronously so pagehide dispatches keepalive DELETE before unload.
+		let closing: Promise<void>;
+		try {
+			closing = Promise.resolve(entry.session.close());
+		} catch (error) {
+			closing = Promise.reject(error);
+		}
 		this.#closing.set(identity, closing);
 		try {
 			await closing;

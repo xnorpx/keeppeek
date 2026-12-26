@@ -105,9 +105,13 @@ const UPGRADE_HOLD: Duration = Duration::from_secs(3);
 const DOWNGRADE_HOLD: Duration = Duration::from_secs(1);
 /// Bounds an HTTP close request while the poller wakes and the session thread releases resources.
 const SESSION_CLOSE_WAIT: Duration = Duration::from_secs(1);
+/// Bounds initial ICE and DTLS handshake before closing an unconnected WebRTC session.
+// ICE-lite sessions with trickle offers stay in Checking until a client sends STUN.
+const ICE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bounds transient ICE disconnection before terminating a WebRTC session.
 // str0m/is-0.11.1 emits Disconnected intermittently and can recover back to Connected.
 const ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(10);
+const _: () = assert!(!ICE_CONNECT_TIMEOUT.is_zero());
 /// Limits client-generated track identifiers kept in server session state.
 const MAX_TRACK_ID_BYTES: usize = 64;
 const CONTROL_CHANNEL_LABEL: &str = "control-channel";
@@ -5547,8 +5551,8 @@ fn drive_api_session(
     let mut events = Events::new();
     let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut peer_destinations = HashMap::new();
-    let mut transport = TransportState::default();
     let mut camera_batch_at = Instant::now();
+    let mut transport = TransportState::starting(camera_batch_at);
     if deps.shutdown.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -5572,10 +5576,7 @@ fn drive_api_session(
             break;
         }
         let mut now = Instant::now();
-        map_api_transport_end(
-            transport.disconnect_grace.check_expired(now),
-            &media.permits,
-        )?;
+        map_api_transport_end(transport.check_expired(now), &media.permits)?;
         drain_api_session_commands(deps.data_rx, media);
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
@@ -5668,10 +5669,8 @@ fn drive_api_session(
                 wake
             };
         let poll_now = Instant::now();
-        let wake_at = map_api_transport_end(
-            transport.disconnect_grace.apply_deadline(wake_at, poll_now),
-            &media.permits,
-        )?;
+        let wake_at =
+            map_api_transport_end(transport.apply_deadline(wake_at, poll_now), &media.permits)?;
         poller.wait(
             &mut events,
             Some(wake_at.saturating_duration_since(poll_now)),
@@ -7019,7 +7018,8 @@ fn drive_session(
     let mut events = Events::new();
     let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut video_mid = None;
-    let mut transport = TransportState::default();
+    let mut next_desired_bitrate_refresh = Instant::now();
+    let mut transport = TransportState::starting(next_desired_bitrate_refresh);
     let mut keyframe_gate = KeyframeGate::new();
     let mut timing = live_timing::Queue::new(
         subscription
@@ -7034,7 +7034,6 @@ fn drive_session(
     let mut keyframe_prepared = false;
     let mut configured_quality = None;
     let mut configured_desired_bitrate = None;
-    let mut next_desired_bitrate_refresh = Instant::now();
     let mut peer_destinations = HashMap::new();
     let mut next_timeout = drain_outputs(
         rtc,
@@ -7052,7 +7051,7 @@ fn drive_session(
             break;
         }
         let now = Instant::now();
-        transport.disconnect_grace.check_expired(now)?;
+        transport.check_expired(now)?;
         let requested_quality = subscription.requested_quality();
         if video_mid.is_some()
             && (requested_quality != configured_quality || now >= next_desired_bitrate_refresh)
@@ -7266,7 +7265,7 @@ fn drive_session(
             .deadline()
             .map_or(next_timeout, |due| due.min(next_timeout));
         let poll_now = Instant::now();
-        let wake = transport.disconnect_grace.apply_deadline(wake, poll_now)?;
+        let wake = transport.apply_deadline(wake, poll_now)?;
         poller.wait(&mut events, Some(wake.saturating_duration_since(poll_now)))?;
         if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
             receive_udp_datagrams(
@@ -7378,13 +7377,54 @@ fn route_local_address(remote: SocketAddr, port: u16) -> std::io::Result<SocketA
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct TransportState {
     connected: bool,
+    connect_deadline: Option<Instant>,
     disconnect_grace: DisconnectGrace,
 }
 
 impl TransportState {
+    fn starting(now: Instant) -> Self {
+        Self {
+            connected: false,
+            connect_deadline: Some(now + ICE_CONNECT_TIMEOUT),
+            disconnect_grace: DisconnectGrace::default(),
+        }
+    }
+
     const fn on_connected(&mut self) {
         self.connected = true;
+        self.connect_deadline = None;
         self.disconnect_grace.on_connected();
+    }
+
+    #[cfg(test)]
+    fn deadline(&self) -> Option<Instant> {
+        match (self.connect_deadline, self.disconnect_grace.deadline()) {
+            (Some(connect), Some(disconnect)) => Some(connect.min(disconnect)),
+            (Some(connect), None) => Some(connect),
+            (None, Some(disconnect)) => Some(disconnect),
+            (None, None) => None,
+        }
+    }
+
+    fn check_expired(&self, now: Instant) -> anyhow::Result<()> {
+        if let Some(deadline) = self.connect_deadline
+            && now >= deadline
+        {
+            anyhow::bail!("WebRTC initial connect timeout expired");
+        }
+        self.disconnect_grace.check_expired(now)
+    }
+
+    fn apply_deadline(&self, wake_at: Instant, now: Instant) -> anyhow::Result<Instant> {
+        if let Some(deadline) = self.connect_deadline {
+            if now >= deadline {
+                anyhow::bail!("WebRTC initial connect timeout expired");
+            }
+            return self
+                .disconnect_grace
+                .apply_deadline(wake_at.min(deadline), now);
+        }
+        self.disconnect_grace.apply_deadline(wake_at, now)
     }
 }
 
@@ -9352,6 +9392,54 @@ mod tests {
                 .apply_deadline(t0 + Duration::from_secs(30), expected_deadline)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn initial_connect_timeout_expires_until_transport_connects() {
+        let t0 = Instant::now();
+        let expected_deadline = t0 + ICE_CONNECT_TIMEOUT;
+        let mut transport = TransportState::starting(t0);
+        assert_eq!(transport.deadline(), Some(expected_deadline));
+
+        transport
+            .disconnect_grace
+            .on_event(
+                &Event::IceConnectionStateChange(IceConnectionState::Checking),
+                t0 + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(transport.deadline(), Some(expected_deadline));
+
+        let earlier_wake = t0 + Duration::from_secs(3);
+        let later_wake = t0 + Duration::from_secs(60);
+        assert_eq!(
+            transport
+                .apply_deadline(earlier_wake, t0 + Duration::from_secs(2))
+                .unwrap(),
+            earlier_wake
+        );
+        assert_eq!(
+            transport
+                .apply_deadline(later_wake, t0 + Duration::from_secs(2))
+                .unwrap(),
+            expected_deadline
+        );
+        transport
+            .check_expired(expected_deadline - Duration::from_millis(1))
+            .unwrap();
+        assert!(transport.check_expired(expected_deadline).is_err());
+        assert!(
+            transport
+                .apply_deadline(later_wake, expected_deadline)
+                .is_err()
+        );
+
+        transport.on_connected();
+        assert!(transport.connected);
+        assert_eq!(transport.deadline(), None);
+        transport
+            .check_expired(t0 + Duration::from_secs(120))
+            .unwrap();
     }
 
     #[test]
@@ -12552,7 +12640,7 @@ mod tests {
         let mut video_mid = Some(fixed.video_mid);
         let mut fixed_transport = TransportState {
             connected: true,
-            disconnect_grace: DisconnectGrace::default(),
+            ..TransportState::default()
         };
         let mut now = fixed.now;
         for _ in 0..80 {
@@ -12607,7 +12695,7 @@ mod tests {
         };
         let mut api_transport = TransportState {
             connected: true,
-            disconnect_grace: DisconnectGrace::default(),
+            ..TransportState::default()
         };
         let mut api_now = api.now;
         for _ in 0..80 {
@@ -13128,7 +13216,7 @@ mod tests {
             };
             let mut transport = TransportState {
                 connected: true,
-                disconnect_grace: DisconnectGrace::default(),
+                ..TransportState::default()
             };
             assert!(peers.server.channel(peers.channels.control).is_some());
 
