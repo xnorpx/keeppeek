@@ -265,16 +265,20 @@
 		onaudio?.(ids);
 	});
 
+	let hasMultipleSources = $derived(activeSources.length >= 2);
+	let talkbackActive = $derived(Boolean(view.snapshot?.talkbackSourceId));
+	let zoomActive = $derived(activeZoomScale > 1.01);
+
 	$effect(() => {
 		const cycleSeconds = config?.cycle_seconds ?? 0;
 		if (
 			cycleSeconds < 5 ||
 			!view.visible ||
-			activeSources.length < 2 ||
+			!hasMultipleSources ||
 			(layout !== 'single' && layout !== 'hero') ||
-			view.triggeredSourceId ||
-			view.snapshot?.talkbackSourceId ||
-			activeZoomScale > 1.01
+			Boolean(view.triggeredSourceId) ||
+			talkbackActive ||
+			zoomActive
 		) {
 			return;
 		}
@@ -805,18 +809,18 @@
 				message={timelineMessage ?? timelineStatus?.message ?? null}
 				ontoggleplay={() => {
 					timelinePlaying = !timelinePlaying;
-					void timelineHandle?.setPlaying(timelinePlaying);
+					void timelineHandle?.setPlaying(timelinePlaying).catch(() => undefined);
 				}}
 				onseek={(ms) => {
 					timelinePlaying = true;
-					void timelineHandle?.seek(ms);
+					void timelineHandle?.seek(ms).catch(() => undefined);
 				}}
 				onscrub={(ms) => {
-					void timelineHandle?.scrub(ms);
+					void timelineHandle?.scrub(ms).catch(() => undefined);
 				}}
 				onratechange={(rate) => {
 					timelineRate = rate;
-					void timelineHandle?.setRate(rate);
+					void timelineHandle?.setRate(rate).catch(() => undefined);
 				}}
 				onwindowchange={(hours) => {
 					if (timelineSourceId) void openTimelineFor(timelineSourceId, undefined, hours);
