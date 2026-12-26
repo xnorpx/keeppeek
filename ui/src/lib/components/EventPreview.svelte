@@ -15,6 +15,7 @@
 		fit?: 'cover' | 'contain';
 		showBoundingBox?: boolean;
 		digitalZoom?: boolean;
+		loading?: 'eager' | 'lazy';
 		onretry?: () => void;
 	};
 
@@ -25,6 +26,7 @@
 		fit = 'cover',
 		showBoundingBox = false,
 		digitalZoom = false,
+		loading = 'lazy',
 		onretry
 	}: Props = $props();
 	let imageWidth = $state(0);
@@ -56,7 +58,7 @@
 			bind:naturalHeight={imageHeight}
 			src={event.thumbnail_url}
 			alt={`${eventLabel} from ${cameraLabel}`}
-			loading="lazy"
+			{loading}
 			decoding="async"
 			class="size-full {fit === 'contain' ? 'object-contain' : 'object-cover'}"
 		/>

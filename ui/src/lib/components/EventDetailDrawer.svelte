@@ -412,6 +412,7 @@
 				fit="contain"
 				showBoundingBox
 				digitalZoom
+				loading="eager"
 				onretry={onpreviewretry}
 			/>
 		{/if}

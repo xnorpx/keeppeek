@@ -224,6 +224,7 @@ export class DirectPeer {
 	#requestId = 1n;
 	#closed = false;
 	#creation: ReturnType<typeof createDirectSession> | null = null;
+	#sessionId: string | null = null;
 	#serverInfo: ServerVersionInfo | null = null;
 	#closing: Promise<void> | null = null;
 	#capabilityWaiter: ((value: ServerCapabilities | CardConnectionError) => void) | null = null;
@@ -268,6 +269,7 @@ export class DirectPeer {
 		if (!peer.localDescription) throw protocolError('The browser did not create a WebRTC offer.');
 		this.#creation = createDirectSession(this.#config, peer.localDescription);
 		const session = await this.#creation;
+		this.#sessionId = session.session_id;
 		this.#serverInfo = session.serverInfo ?? null;
 		const compatibility = evaluateVersionCompatibility(cardVersion, this.#serverInfo);
 		if (compatibility.status === 'incompatible' && compatibility.message) {
@@ -1165,8 +1167,14 @@ export class DirectPeer {
 		return this.#closing;
 	}
 
-	private async finishClose(): Promise<void> {
-		const session = await this.#creation?.catch(() => null);
-		if (session) await deleteDirectSession(this.#config, session.session_id);
+	private finishClose(): Promise<void> {
+		if (this.#sessionId) {
+			return deleteDirectSession(this.#config, this.#sessionId);
+		}
+		if (!this.#creation) return Promise.resolve();
+		return this.#creation.then(
+			(session) => deleteDirectSession(this.#config, session.session_id),
+			() => undefined
+		);
 	}
 }

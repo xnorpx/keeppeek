@@ -117,7 +117,9 @@ describe('EventDetailDrawer', () => {
 
 			expect(clientMock.openStoredMedia).not.toHaveBeenCalled();
 			expect(container.querySelector('[data-event-clip-player]')).toBeNull();
-			expect(container.querySelector('[data-event-preview-image]')).not.toBeNull();
+			const preview = container.querySelector<HTMLImageElement>('[data-event-preview-image]');
+			expect(preview).not.toBeNull();
+			expect(preview?.getAttribute('loading')).toBe('eager');
 
 			await userEvent.click(page.getByRole('button', { name: 'Clip' }));
 			await vi.waitFor(() =>
