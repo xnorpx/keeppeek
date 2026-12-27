@@ -115,7 +115,8 @@ The HTTP API stays intentionally minimal (`api/openapi.yaml` plus the two binary
    enabled.
 6. `GET /cloud-notifications/status`, `PUT /cloud-notifications/pairing`,
    `DELETE /cloud-notifications/pairing`, and `POST /cloud-notifications/test` manage push relay
-   pairing and test signals (authenticated User or Administrator credentials, `Cache-Control: no-store`).
+   pairing, end-to-end encryption keys, and test signals (authenticated User or Administrator
+   credentials, `Cache-Control: no-store`).
 
 Live log streams, log snapshots, recording coverage, bug reporting grants/audits, and UI state/settings
 control live on the WebRTC `control-channel` (`webrtc.proto`) and MCP rather than HTTP.

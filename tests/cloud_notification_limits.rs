@@ -74,6 +74,7 @@ fn setup_runtime(
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
         relay_token: None,
         relay_token_expires_at: None,
+        ..Settings::default()
     };
     let transport = Arc::new(CountingAcceptTransport {
         sent: AtomicUsize::new(0),

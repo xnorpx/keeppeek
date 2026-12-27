@@ -1,8 +1,8 @@
 //! Compact HTTPS transport and background worker for Keeppeek Service event signals.
 //!
 //! Sends exact 109-byte Ed25519-signed `application/octet-stream` payloads or bounded
-//! (`<= 256`-byte) bearer-authenticated media-free `application/json` signals to
-//! `POST /api/v1/nvr/events` on the hardcoded `KEEPPEEK_PUSH_RELAY_ORIGIN`.
+//! bearer-authenticated `application/json` signals (v1 `<= 256` bytes or E2EE v2 `<= 80 KiB`)
+//! to `POST /api/v1/nvr/events` on the hardcoded `KEEPPEEK_PUSH_RELAY_ORIGIN`.
 
 use std::{
     path::{Path, PathBuf},
@@ -28,14 +28,20 @@ use crate::config::{
 };
 
 use super::{
+    cloud_e2ee::{
+        E2eeMetadataPlaintext, E2eeRecipient, MAX_SNAPSHOT_JPEG_BYTES, NvrE2eePrivateKey,
+        PushAadContext, encode_bounded_jpeg_thumbnail, generate_synthetic_test_jpeg,
+        seal_push_payload,
+    },
     cloud_limits::{CloudFailureCode, PaceDecision, parse_retry_after_ms},
     cloud_protocol::{
-        CANONICAL_BODY_BYTES, PRE_PARSE_CEILING_BYTES, SignalEnvelope, encode_json_relay_signal,
-        sign_signal,
+        CANONICAL_BODY_BYTES, MAX_V2_RELAY_SIGNAL_BYTES, SignalEnvelope, encode_json_relay_signal,
+        encode_json_relay_signal_v2, sign_signal,
     },
     cloud_state::{
         ClaimedPayload, CloudEventAlias, CloudStateStore, CloudStatusSnapshot, EnqueueOutcome,
-        PairingIdentity, SignalDeliveryOutcome, SigningMaterial, StagedAliasInput,
+        PairingIdentity, PendingCloudContext, PendingCloudIntent, SignalDeliveryOutcome,
+        SigningMaterial, StagedAliasInput,
     },
 };
 
@@ -59,7 +65,7 @@ pub trait SignalTransport: Send + Sync {
         body: &[u8; CANONICAL_BODY_BYTES],
     ) -> SignalDeliveryOutcome;
 
-    /// Sends one bearer-authenticated `<= 256`-byte media-free JSON wake signal.
+    /// Sends one bearer-authenticated v1 or E2EE v2 JSON relay signal.
     fn send_bearer_json_signal(
         &self,
         _service_origin: &str,
@@ -153,7 +159,7 @@ impl SignalTransport for HttpsSignalTransport {
     ) -> SignalDeliveryOutcome {
         if !self.origin_allowed(service_origin)
             || body.is_empty()
-            || body.len() > PRE_PARSE_CEILING_BYTES
+            || body.len() > MAX_V2_RELAY_SIGNAL_BYTES
         {
             return SignalDeliveryOutcome::BadRequest;
         }
@@ -216,6 +222,23 @@ pub struct TestSignalOutcome {
     pub failure: CloudFailureCode,
 }
 
+/// Optional camera context and pre-captured JPEG for an E2EE test notification.
+#[derive(Clone, Debug, Default)]
+pub struct TestSignalContext {
+    pub camera_name: Option<String>,
+    pub label: Option<String>,
+    pub jpeg_bytes: Option<Vec<u8>>,
+}
+
+/// Optional plaintext notification context encrypted end-to-end before leaving the NVR.
+#[derive(Clone, Debug, Default)]
+pub struct StagedCloudContext {
+    pub camera_name: Option<String>,
+    pub label: Option<String>,
+    pub score: Option<f64>,
+    pub attachment_path: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 struct StagedCloudEvent {
     logical_id: String,
@@ -225,6 +248,7 @@ struct StagedCloudEvent {
     event_revision: u64,
     now_ms: i64,
     coalesced_replacements: u32,
+    context: StagedCloudContext,
 }
 
 struct CachedBearerToken {
@@ -355,10 +379,6 @@ impl CloudSignalRuntime {
     }
 
     /// Coalesces a matched logical notification in O(1) memory and wakes the worker immediately.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "mirrors the logical notification identity fields needed for alias creation"
-    )]
     pub fn stage_logical_event(
         &self,
         logical_id: &str,
@@ -367,6 +387,32 @@ impl CloudSignalRuntime {
         source_id: &str,
         event_revision: u64,
         now_ms: i64,
+    ) -> bool {
+        self.stage_logical_event_with_context(
+            logical_id,
+            rule_id,
+            event_id,
+            source_id,
+            event_revision,
+            now_ms,
+            StagedCloudContext::default(),
+        )
+    }
+
+    /// Coalesces a matched logical notification together with optional E2EE context.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the logical notification identity fields plus optional E2EE context"
+    )]
+    pub fn stage_logical_event_with_context(
+        &self,
+        logical_id: &str,
+        rule_id: &str,
+        event_id: &str,
+        source_id: &str,
+        event_revision: u64,
+        now_ms: i64,
+        context: StagedCloudContext,
     ) -> bool {
         if !self.active_gate.load(Ordering::Acquire) {
             return false;
@@ -390,6 +436,7 @@ impl CloudSignalRuntime {
             event_revision,
             now_ms,
             coalesced_replacements,
+            context,
         });
         drop(slot);
         self.metrics
@@ -424,7 +471,8 @@ impl CloudSignalRuntime {
         if !self.active_gate.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let outcome = self.state.enqueue_logical_event_with_coalesced(
+        let pending_ctx = to_pending_context(&staged.context);
+        let outcome = self.state.enqueue_logical_event_with_context(
             &staged.logical_id,
             &staged.rule_id,
             &staged.event_id,
@@ -432,6 +480,7 @@ impl CloudSignalRuntime {
             staged.event_revision,
             staged.now_ms,
             staged.coalesced_replacements,
+            Some(pending_ctx),
         )?;
         self.record_replaced_metric(outcome);
         Ok(Some(outcome))
@@ -531,6 +580,9 @@ impl CloudSignalRuntime {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let staged = self.take_staged();
+        let pending_ctx = staged
+            .as_ref()
+            .map(|item| to_pending_context(&item.context));
         let alias_input = staged.as_ref().map(|item| StagedAliasInput {
             logical_id: &item.logical_id,
             rule_id: &item.rule_id,
@@ -539,8 +591,8 @@ impl CloudSignalRuntime {
             event_revision: item.event_revision,
             now_ms: item.now_ms,
             coalesced_replacements: item.coalesced_replacements,
+            context: pending_ctx.as_ref(),
         });
-        let now_secs = raw_now_ms.max(0) / 1_000;
         match &pairing.auth {
             PairingAuth::Ed25519 {
                 signing_key_version,
@@ -570,34 +622,57 @@ impl CloudSignalRuntime {
             PairingAuth::BearerToken {
                 token_reference,
                 expires_at,
-            } => {
-                let Ok((token, jwt_exp)) = self.resolve_cached_bearer_token(token_reference) else {
-                    let _ = self
-                        .state
-                        .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
-                    return Ok((None, None));
-                };
-                if is_expired(
-                    effective_relay_token_expires_at(*expires_at, jwt_exp),
-                    now_secs,
-                ) {
-                    let _ = self
-                        .state
-                        .record_test_outcome(SignalDeliveryOutcome::DependencyFailure, raw_now_ms);
-                    return Ok((None, None));
-                }
-                let (enqueued, claimed) = self.state.flush_and_claim_bearer_attempt(
-                    alias_input,
-                    true,
-                    pairing.nvr_id,
-                    raw_now_ms,
-                )?;
-                if let Some(outcome) = enqueued {
-                    self.record_replaced_metric(outcome);
-                }
-                Ok((claimed, Some(token)))
-            }
+            } => self.claim_bearer_attempt(
+                pairing,
+                alias_input,
+                token_reference,
+                *expires_at,
+                raw_now_ms,
+            ),
         }
+    }
+
+    fn claim_bearer_attempt(
+        &self,
+        pairing: &PairingReference,
+        alias_input: Option<StagedAliasInput<'_>>,
+        token_reference: &str,
+        expires_at: Option<i64>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<(
+        Option<super::cloud_state::ClaimedAttempt>,
+        Option<RelayBearerToken>,
+    )> {
+        let now_secs = raw_now_ms.max(0) / 1_000;
+        let Ok((token, jwt_exp)) = self.resolve_cached_bearer_token(token_reference) else {
+            let _ = self
+                .state
+                .record_test_outcome(SignalDeliveryOutcome::CredentialRejected, raw_now_ms);
+            return Ok((None, None));
+        };
+        if is_expired(
+            effective_relay_token_expires_at(expires_at, jwt_exp),
+            now_secs,
+        ) {
+            let _ = self
+                .state
+                .record_test_outcome(SignalDeliveryOutcome::DependencyFailure, raw_now_ms);
+            return Ok((None, None));
+        }
+        let encoder = |pending: &PendingCloudIntent, issued_at_secs: u64| {
+            self.try_encode_e2ee_pending(pairing, pending, issued_at_secs)
+        };
+        let (enqueued, claimed) = self.state.flush_and_claim_bearer_attempt_with_encoder(
+            alias_input,
+            true,
+            pairing.nvr_id,
+            raw_now_ms,
+            &encoder,
+        )?;
+        if let Some(outcome) = enqueued {
+            self.record_replaced_metric(outcome);
+        }
+        Ok((claimed, Some(token)))
     }
 
     fn deliver_claimed_attempt(
@@ -653,6 +728,18 @@ impl CloudSignalRuntime {
 
     /// Sends one separately rate-limited (3/hour) test signal without touching production counts.
     pub fn send_test_signal(&self, raw_now_ms: i64) -> anyhow::Result<TestSignalOutcome> {
+        self.send_test_signal_with_context_fn(raw_now_ms, || None)
+    }
+
+    /// Sends one test signal, building optional E2EE camera context only after rate limits pass.
+    pub fn send_test_signal_with_context_fn<F>(
+        &self,
+        raw_now_ms: i64,
+        build_context: F,
+    ) -> anyhow::Result<TestSignalOutcome>
+    where
+        F: FnOnce() -> Option<TestSignalContext>,
+    {
         let current = self.settings();
         let Some(pairing) = (current.enabled && current.is_paired())
             .then(|| current.pairing_reference())
@@ -710,13 +797,21 @@ impl CloudSignalRuntime {
                 failure: reason,
             });
         }
-        self.send_authenticated_test_signal(&pairing, effective_now_ms)
+        let context = if matches!(pairing.auth, PairingAuth::BearerToken { .. })
+            && self.e2ee_materials().is_some()
+        {
+            build_context()
+        } else {
+            None
+        };
+        self.send_authenticated_test_signal(&pairing, effective_now_ms, context.as_ref())
     }
 
     fn dispatch_test_signal(
         &self,
         pairing: &PairingReference,
         issued_at_secs: u64,
+        context: Option<&TestSignalContext>,
     ) -> anyhow::Result<Option<(String, SignalDeliveryOutcome)>> {
         let cloud_event_id = *Uuid::new_v4().as_bytes();
         let cloud_event_id_text = Uuid::from_bytes(cloud_event_id).hyphenated().to_string();
@@ -751,8 +846,12 @@ impl CloudSignalRuntime {
                 let Ok((token, _)) = self.resolve_cached_bearer_token(token_reference) else {
                     return Ok(None);
                 };
-                let body =
-                    encode_json_relay_signal(pairing.nvr_id, cloud_event_id, issued_at_secs)?;
+                let body = self
+                    .try_encode_e2ee_test(pairing, cloud_event_id, issued_at_secs, context)
+                    .map_or_else(
+                        || encode_json_relay_signal(pairing.nvr_id, cloud_event_id, issued_at_secs),
+                        Ok,
+                    )?;
                 self.metrics
                     .signals_attempted
                     .fetch_add(1, Ordering::Relaxed);
@@ -769,10 +868,12 @@ impl CloudSignalRuntime {
         &self,
         pairing: &PairingReference,
         effective_now_ms: i64,
+        context: Option<&TestSignalContext>,
     ) -> anyhow::Result<TestSignalOutcome> {
         let issued_at_secs = u64::try_from(effective_now_ms.max(0) / 1_000)
             .expect("non-negative Unix seconds must fit in u64");
-        let Some((cloud_event_id, outcome)) = self.dispatch_test_signal(pairing, issued_at_secs)?
+        let Some((cloud_event_id, outcome)) =
+            self.dispatch_test_signal(pairing, issued_at_secs, context)?
         else {
             let failure = self
                 .state
@@ -923,6 +1024,201 @@ impl CloudSignalRuntime {
             })
     }
 
+    /// Resolves and returns the NVR static X25519 public key when configured.
+    pub fn e2ee_public_key_b64url(&self) -> Option<String> {
+        let key_ref = self.settings().e2ee_private_key?;
+        self.resolve_e2ee_key(&key_ref)
+            .ok()
+            .map(|key| key.public_key_b64url())
+    }
+
+    fn resolve_e2ee_key(&self, key_reference: &str) -> anyhow::Result<NvrE2eePrivateKey> {
+        let resolved = zeroize::Zeroizing::new(config::resolve_secret_references(
+            &self.config_path,
+            key_reference,
+        )?);
+        NvrE2eePrivateKey::parse_b64url(&resolved)
+    }
+
+    fn e2ee_materials(&self) -> Option<(NvrE2eePrivateKey, Vec<E2eeRecipient>, bool, bool)> {
+        let current = self.settings();
+        if !current.encrypted_details_enabled && !current.encrypted_snapshots_enabled {
+            return None;
+        }
+        let key_ref = current.e2ee_private_key.as_deref()?;
+        if current.e2ee_recipients.is_empty() {
+            return None;
+        }
+        let nvr_key = self.resolve_e2ee_key(key_ref).ok()?;
+        let mut recipients = Vec::with_capacity(current.e2ee_recipients.len());
+        for entry in &current.e2ee_recipients {
+            if let Ok(parsed) = E2eeRecipient::from_public_key_b64url(&entry.public_key) {
+                recipients.push(parsed);
+            }
+        }
+        if recipients.is_empty() {
+            return None;
+        }
+        Some((
+            nvr_key,
+            recipients,
+            current.encrypted_details_enabled,
+            current.encrypted_snapshots_enabled,
+        ))
+    }
+
+    fn seal_v2_relay_body(
+        nvr_key: &NvrE2eePrivateKey,
+        recipients: &[E2eeRecipient],
+        pairing: &PairingReference,
+        cloud_event_id: [u8; 16],
+        issued_at_secs: u64,
+        meta: &E2eeMetadataPlaintext,
+        jpeg: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        let issued_i64 = i64::try_from(issued_at_secs).ok()?;
+        let sealed = match seal_push_payload(
+            nvr_key,
+            recipients,
+            PushAadContext {
+                nvr_id: pairing.nvr_id,
+                cloud_event_id,
+                issued_at: issued_i64,
+            },
+            meta,
+            jpeg,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(
+                    event = "cloud_notification_e2ee_seal_failed",
+                    error = %error,
+                    "falling back to v1 wake signal"
+                );
+                return None;
+            }
+        };
+        match encode_json_relay_signal_v2(pairing.nvr_id, cloud_event_id, issued_at_secs, &sealed) {
+            Ok(body) => Some(body),
+            Err(error) => {
+                tracing::warn!(
+                    event = "cloud_notification_e2ee_encode_failed",
+                    error = %error,
+                    "falling back to v1 wake signal"
+                );
+                None
+            }
+        }
+    }
+
+    fn try_encode_e2ee_pending(
+        &self,
+        pairing: &PairingReference,
+        pending: &PendingCloudIntent,
+        issued_at_secs: u64,
+    ) -> Option<Vec<u8>> {
+        let (nvr_key, recipients, include_details, include_snapshots) = self.e2ee_materials()?;
+        let issued_i64 = i64::try_from(issued_at_secs).ok()?;
+        let ctx = pending.context.as_ref();
+        let (camera_name, label, score, meta_event_id) = if include_details {
+            let camera = ctx
+                .and_then(|c| c.camera_name.as_deref())
+                .or(pending.source_id.as_deref())
+                .unwrap_or("KeepPeek Camera");
+            let event_label = ctx
+                .and_then(|c| c.label.as_deref())
+                .unwrap_or("Activity detected");
+            (
+                Some(camera.chars().take(64).collect()),
+                Some(event_label.chars().take(128).collect()),
+                ctx.and_then(|c| c.score_bits)
+                    .map(f64::from_bits)
+                    .filter(|score| score.is_finite()),
+                pending
+                    .event_id
+                    .as_deref()
+                    .map(|id| id.chars().take(64).collect()),
+            )
+        } else {
+            (None, None, None, None)
+        };
+        let jpeg = if include_snapshots {
+            ctx.and_then(|c| c.attachment_path.as_deref())
+                .and_then(|path| encode_bounded_jpeg_thumbnail(Path::new(path)).ok())
+        } else {
+            None
+        };
+        let meta = E2eeMetadataPlaintext {
+            camera_name,
+            label,
+            score,
+            occurred_at: issued_i64,
+            event_id: meta_event_id,
+            blob: None,
+        };
+        Self::seal_v2_relay_body(
+            &nvr_key,
+            &recipients,
+            pairing,
+            pending.cloud_event_id,
+            issued_at_secs,
+            &meta,
+            jpeg.as_deref(),
+        )
+    }
+
+    fn try_encode_e2ee_test(
+        &self,
+        pairing: &PairingReference,
+        cloud_event_id: [u8; 16],
+        issued_at_secs: u64,
+        context: Option<&TestSignalContext>,
+    ) -> Option<Vec<u8>> {
+        let (nvr_key, recipients, include_details, include_snapshots) = self.e2ee_materials()?;
+        let issued_i64 = i64::try_from(issued_at_secs).ok()?;
+        let (camera_name, label, event_id) = if include_details {
+            let camera = context
+                .and_then(|ctx| ctx.camera_name.as_deref())
+                .unwrap_or("KeepPeek Test Camera");
+            let event_label = context
+                .and_then(|ctx| ctx.label.as_deref())
+                .unwrap_or("Peekaboo");
+            (
+                Some(camera.chars().take(64).collect()),
+                Some(event_label.chars().take(128).collect()),
+                Some("test".to_owned()),
+            )
+        } else {
+            (None, None, None)
+        };
+        let jpeg = if include_snapshots {
+            context
+                .and_then(|ctx| ctx.jpeg_bytes.as_deref())
+                .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_SNAPSHOT_JPEG_BYTES)
+                .map(ToOwned::to_owned)
+                .or_else(|| generate_synthetic_test_jpeg().ok())
+        } else {
+            None
+        };
+        let meta = E2eeMetadataPlaintext {
+            camera_name,
+            label,
+            score: None,
+            occurred_at: issued_i64,
+            event_id,
+            blob: None,
+        };
+        Self::seal_v2_relay_body(
+            &nvr_key,
+            &recipients,
+            pairing,
+            cloud_event_id,
+            issued_at_secs,
+            &meta,
+            jpeg.as_deref(),
+        )
+    }
+
     fn resolve_signing_seed(&self, signing_key_reference: &str) -> anyhow::Result<SigningSeed> {
         let resolved = config::resolve_secret_references(&self.config_path, signing_key_reference)?;
         SigningSeed::parse(&resolved)
@@ -963,6 +1259,18 @@ impl CloudSignalRuntime {
         });
         drop(guard);
         Ok((token, jwt_exp))
+    }
+}
+
+fn to_pending_context(context: &StagedCloudContext) -> PendingCloudContext {
+    PendingCloudContext {
+        camera_name: context.camera_name.clone(),
+        label: context.label.clone(),
+        score_bits: context
+            .score
+            .filter(|score| score.is_finite())
+            .map(f64::to_bits),
+        attachment_path: context.attachment_path.clone(),
     }
 }
 
