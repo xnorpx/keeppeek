@@ -265,6 +265,7 @@ pub fn compute_audio_level_for_frame(codec: AudioCodec, data: &[u8]) -> Option<(
 struct CameraMetadataState {
     hint_flags: u16,
     hints_updated_at: Option<Instant>,
+    motion_object: Option<(super::motion::MotionExtension, Instant)>,
     audio_level_dbov: u8,
     sound_activity: bool,
     audio_updated_at: Option<Instant>,
@@ -279,6 +280,18 @@ impl CameraMetadataState {
         match self.hints_updated_at {
             Some(updated) if now.saturating_duration_since(updated) <= HINT_TTL => self.hint_flags,
             _ => 0,
+        }
+    }
+
+    fn effective_motion(&self, now: Instant) -> super::motion::MotionExtension {
+        let from_object = self.motion_object.and_then(|(ext, updated)| {
+            (now.saturating_duration_since(updated) <= HINT_TTL && ext.is_active()).then_some(ext)
+        });
+        let from_hints = super::motion::hint_flags_to_motion(self.effective_hints(now));
+        match (from_object, from_hints) {
+            (Some(obj), _) if obj != super::motion::MotionExtension::GENERIC => obj,
+            (Some(obj), super::motion::MotionExtension::NONE) => obj,
+            (_, hint) => hint,
         }
     }
 
@@ -452,6 +465,45 @@ impl LiveMetadataStore {
         if existed {
             self.notify(ip);
         }
+    }
+
+    /// Records an active or ended detected object class for the 1-byte `motion` RTP extension.
+    pub fn record_motion_object(&self, ip: IpAddr, label: &str, active: bool, now: Instant) {
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !map.contains_key(&ip) && map.len() >= MAX_TRACKED_CAMERAS {
+            return;
+        }
+        let state = map.entry(ip).or_default();
+        if active {
+            let ext = super::motion::MotionExtension::from_label(label)
+                .unwrap_or(super::motion::MotionExtension::OTHER);
+            state.motion_object = Some((ext, now));
+        } else {
+            state.motion_object = None;
+        }
+    }
+
+    /// Returns the fail-closed 1-byte `motion` RTP header extension value for one camera.
+    #[must_use]
+    pub fn snapshot_motion_for_rtp(
+        &self,
+        ip: IpAddr,
+        privacy_allowed: bool,
+        now: Instant,
+    ) -> super::motion::MotionExtension {
+        if !privacy_allowed {
+            return super::motion::MotionExtension::NONE;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&ip)
+            .map_or(super::motion::MotionExtension::NONE, |state| {
+                state.effective_motion(now)
+            })
     }
 
     /// Returns the fail-closed RTP header extension value for one camera.

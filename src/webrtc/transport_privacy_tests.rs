@@ -393,6 +393,7 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
             ..MediaFrameData::new(Bytes::from_static(&[0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21]))
         }),
     };
+    let expected_motion = motion::MotionExtension::from_label("person").unwrap();
     assert!(
         write_frame_with_metadata(
             &mut pair.server,
@@ -402,6 +403,7 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
             None,
             &mut media.permits,
             Some(expected_meta),
+            Some(expected_motion),
         )
         .unwrap()
     );
@@ -463,7 +465,16 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
                     .user_values
                     .get::<stream_metadata::StreamMetadata>()
                     .copied();
-                if media.mid == pair.video_mid && has_dd && meta == Some(expected_meta) {
+                let motion_ext = media
+                    .ext_vals
+                    .user_values
+                    .get::<motion::MotionExtension>()
+                    .copied();
+                if media.mid == pair.video_mid
+                    && has_dd
+                    && meta == Some(expected_meta)
+                    && motion_ext == Some(expected_motion)
+                {
                     saw_video_exts = true;
                 }
                 if media.mid == pair.audio_mid && media.ext_vals.audio_level.is_some() {
@@ -491,6 +502,7 @@ fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
         now,
     );
     store.record_audio_level(ip, 22, true, now);
+    store.record_motion_object(ip, "dog", true, now);
 
     let allowed = store.snapshot_for_rtp(ip, true, now);
     assert!(allowed.hints_present);
@@ -499,9 +511,17 @@ fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
         allowed.hint_flags,
         stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON
     );
+    assert_eq!(
+        store.snapshot_motion_for_rtp(ip, true, now),
+        motion::MotionExtension(18)
+    );
 
     let masked_rtp = store.snapshot_for_rtp(ip, false, now);
     assert_eq!(masked_rtp, stream_metadata::StreamMetadata::silenced());
+    assert_eq!(
+        store.snapshot_motion_for_rtp(ip, false, now),
+        motion::MotionExtension::NONE
+    );
     let masked_notif = store.snapshot_for_notification(ip, "cam-90", false, now, 123);
     assert!(masked_notif.active_hints.is_empty());
     assert!(!masked_notif.audio_present);
@@ -514,4 +534,8 @@ fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
     store.clear_camera(ip);
     let cleared = store.snapshot_for_rtp(ip, true, now);
     assert_eq!(cleared, stream_metadata::StreamMetadata::silenced());
+    assert_eq!(
+        store.snapshot_motion_for_rtp(ip, true, now),
+        motion::MotionExtension::NONE
+    );
 }
