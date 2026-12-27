@@ -264,6 +264,7 @@ fn run_enqueue_pass(with_cloud: bool) -> PassMetrics {
             signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
             relay_token: None,
             relay_token_expires_at: None,
+            ..Settings::default()
         },
         transport.clone(),
         base_ms,
