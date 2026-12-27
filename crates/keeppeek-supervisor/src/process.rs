@@ -23,9 +23,10 @@ use crate::acl::create_private_dir_all;
 use crate::manifest::{CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind};
 use crate::version::{ReleaseVersion, SlotId, current_supervisor_version};
 use crate::{
-    ENV_ACTIVE_SLOT, ENV_ACTIVE_VERSION, ENV_COMPONENT, ENV_HOST_SUPERVISOR_VERSION,
-    ENV_READY_FILE, ENV_RUNNER_PROTOCOL_VERSION, ENV_STOP_FILE, ENV_SUPERVISED,
-    ENV_SUPERVISOR_ROOT, EXIT_CODE_RESTART_REQUESTED, ReadyMarker,
+    ChildPanicReport, ENV_ACTIVE_SLOT, ENV_ACTIVE_VERSION, ENV_COMPONENT,
+    ENV_HOST_SUPERVISOR_VERSION, ENV_PANIC_FILE, ENV_READY_FILE, ENV_RUNNER_PROTOCOL_VERSION,
+    ENV_STOP_FILE, ENV_SUPERVISED, ENV_SUPERVISOR_ROOT, EXIT_CODE_RESTART_REQUESTED, ReadyMarker,
+    read_panic_report,
 };
 
 const MAX_READY_FILE_BYTES: u64 = 4096;
@@ -129,7 +130,10 @@ pub fn cleanup_stale_sentinels(runtime_dir: &Path, component: ComponentKind) {
             continue;
         };
         if name.starts_with(&prefix)
-            && (name.ends_with(".ready.json") || name.ends_with(".stop") || name.ends_with(".tmp"))
+            && (name.ends_with(".ready.json")
+                || name.ends_with(".panic.json")
+                || name.ends_with(".stop")
+                || name.ends_with(".tmp"))
         {
             let _ = fs::remove_file(entry.path());
         }
@@ -142,7 +146,9 @@ pub struct ManagedChild {
     pid: u32,
     ready_file: PathBuf,
     stop_file: PathBuf,
+    panic_file: PathBuf,
     last_status: Option<ChildExitStatus>,
+    last_panic: Option<ChildPanicReport>,
     #[cfg(unix)]
     group_killed: AtomicBool,
     #[cfg(windows)]
@@ -167,10 +173,12 @@ impl ManagedChild {
         );
         let ready_file = spec.runtime_dir.join(format!("{prefix}.ready.json"));
         let stop_file = spec.runtime_dir.join(format!("{prefix}.stop"));
+        let panic_file = spec.runtime_dir.join(format!("{prefix}.panic.json"));
         let _ = fs::remove_file(&ready_file);
         let _ = fs::remove_file(&stop_file);
+        let _ = fs::remove_file(&panic_file);
 
-        let child = spawn_with_transient_retries(spec, &ready_file, &stop_file)?;
+        let child = spawn_with_transient_retries(spec, &ready_file, &stop_file, &panic_file)?;
         let pid = child.id();
 
         #[cfg(windows)]
@@ -189,7 +197,9 @@ impl ManagedChild {
             pid,
             ready_file,
             stop_file,
+            panic_file,
             last_status: None,
+            last_panic: None,
             #[cfg(unix)]
             group_killed: AtomicBool::new(false),
             #[cfg(windows)]
@@ -201,6 +211,15 @@ impl ManagedChild {
     #[must_use]
     pub const fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Takes the captured [`ChildPanicReport`] written before child exit, if any.
+    #[must_use]
+    pub fn take_panic_report(&mut self) -> Option<ChildPanicReport> {
+        if self.last_panic.is_none() {
+            self.last_panic = read_panic_report(&self.panic_file, self.pid);
+        }
+        self.last_panic.take()
     }
 
     /// Checks whether the child exited without blocking.
@@ -215,6 +234,7 @@ impl ManagedChild {
             Ok(Some(raw)) => {
                 let normalized = ChildExitStatus::from_exit_status(raw);
                 self.last_status = Some(normalized);
+                self.capture_panic_before_cleanup();
                 self.cleanup_after_exit();
                 Ok(Some(normalized))
             }
@@ -276,8 +296,15 @@ impl ManagedChild {
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.last_status = Some(ChildExitStatus::Terminated);
+        self.capture_panic_before_cleanup();
         self.cleanup_after_exit();
         ChildExitStatus::Terminated
+    }
+
+    fn capture_panic_before_cleanup(&mut self) {
+        if self.last_panic.is_none() {
+            self.last_panic = read_panic_report(&self.panic_file, self.pid);
+        }
     }
 
     fn write_stop_sentinel(&self) {
@@ -298,6 +325,7 @@ impl ManagedChild {
         }
         let _ = fs::remove_file(&self.ready_file);
         let _ = fs::remove_file(&self.stop_file);
+        let _ = fs::remove_file(&self.panic_file);
     }
 }
 
@@ -315,10 +343,11 @@ fn spawn_with_transient_retries(
     spec: &ChildSpawnSpec,
     ready_file: &Path,
     stop_file: &Path,
+    panic_file: &Path,
 ) -> Result<Child, ProcessError> {
     let mut last_error: Option<std::io::Error> = None;
     for attempt in 0..WINDOWS_TRANSIENT_SPAWN_RETRIES {
-        let mut command = build_child_command(spec, ready_file, stop_file);
+        let mut command = build_child_command(spec, ready_file, stop_file, panic_file);
         match command.spawn() {
             Ok(child) => return Ok(child),
             Err(error)
@@ -353,7 +382,12 @@ fn spawn_with_transient_retries(
     })
 }
 
-fn build_child_command(spec: &ChildSpawnSpec, ready_file: &Path, stop_file: &Path) -> Command {
+fn build_child_command(
+    spec: &ChildSpawnSpec,
+    ready_file: &Path,
+    stop_file: &Path,
+    panic_file: &Path,
+) -> Command {
     let mut command = Command::new(&spec.binary_path);
     command.args(&spec.args);
     command.env(ENV_SUPERVISED, "1");
@@ -377,6 +411,7 @@ fn build_child_command(spec: &ChildSpawnSpec, ready_file: &Path, stop_file: &Pat
     );
     command.env(ENV_READY_FILE, ready_file);
     command.env(ENV_STOP_FILE, stop_file);
+    command.env(ENV_PANIC_FILE, panic_file);
     if let Some(version) = spec.version {
         command.env(ENV_ACTIVE_VERSION, version.to_string());
     } else {

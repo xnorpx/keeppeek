@@ -369,6 +369,12 @@ fn probe_server_reachable(server_url: &Url) -> bool {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(SERVER_PROBE_TIMEOUT))
         .http_status_as_error(false)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent();
     let mut request = agent.get(health_url.as_str());

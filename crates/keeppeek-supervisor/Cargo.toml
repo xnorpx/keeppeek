@@ -25,6 +25,7 @@ rallocator = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11"
+subtle = { workspace = true }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ureq = { workspace = true, features = ["native-tls"] }

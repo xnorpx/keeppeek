@@ -1849,6 +1849,108 @@ fn read_access_key_arg() -> anyhow::Result<Option<AccessKey>> {
     Ok(None)
 }
 
+/// Lenient subset of `config.toml` read by `keeppeek-service` during early startup.
+///
+/// Ignores unknown sections and fields so older installed service binaries remain compatible
+/// with newer `keeppeek` releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceBootstrapConfig {
+    /// Resolved path to `config.toml`.
+    pub config_path: PathBuf,
+    /// Configured service log destination (`[logging].service`, defaults to `file`).
+    pub logging_service: ServiceLogDestination,
+    /// Optional top-level `host` bind address extracted from `config.toml`.
+    pub host: Option<String>,
+    /// Optional top-level `port` extracted from `config.toml`.
+    pub port: Option<u16>,
+    /// Exact I/O or TOML syntax error when `config.toml` could not be parsed at all.
+    pub config_error: Option<String>,
+}
+
+/// Resolves `config.toml` and extracts minimal service settings without strict schema checks.
+#[must_use]
+pub fn load_service_bootstrap() -> ServiceBootstrapConfig {
+    let path = read_config_arg().unwrap_or_else(config_path);
+    load_service_bootstrap_from_path(path)
+}
+
+/// Leniently parses minimal service settings from `path`, ignoring unknown keys and sections.
+#[must_use]
+pub fn load_service_bootstrap_from_path(path: PathBuf) -> ServiceBootstrapConfig {
+    const MAX_SERVICE_BOOTSTRAP_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
+    let mut bootstrap = ServiceBootstrapConfig {
+        config_path: path.clone(),
+        logging_service: ServiceLogDestination::default(),
+        host: None,
+        port: None,
+        config_error: None,
+    };
+    let text = match read_bounded_service_config(&path, MAX_SERVICE_BOOTSTRAP_CONFIG_BYTES) {
+        Ok(Some(text)) => text,
+        Ok(None) => return bootstrap,
+        Err(error) => {
+            bootstrap.config_error = Some(error);
+            return bootstrap;
+        }
+    };
+    let table: toml::Table = match toml::from_str(&text) {
+        Ok(table) => table,
+        Err(error) => {
+            bootstrap.config_error = Some(format!("invalid TOML in {}: {error}", path.display()));
+            return bootstrap;
+        }
+    };
+    apply_service_bootstrap_table(&mut bootstrap, &table);
+    bootstrap
+}
+
+fn read_bounded_service_config(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("unable to read {}: {error}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("unable to read {}: {error}", path.display()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(format!(
+            "config file {} exceeds {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| format!("invalid UTF-8 in {}: {error}", path.display()))
+}
+
+fn apply_service_bootstrap_table(bootstrap: &mut ServiceBootstrapConfig, table: &toml::Table) {
+    bootstrap.host = table
+        .get("host")
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    bootstrap.port = table
+        .get("port")
+        .and_then(toml::Value::as_integer)
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|&port| port > 0);
+    if let Some(service_log) = table
+        .get("logging")
+        .and_then(toml::Value::as_table)
+        .and_then(|logging| logging.get("service"))
+        .and_then(toml::Value::as_str)
+    {
+        bootstrap.logging_service = match service_log.trim() {
+            "event_log" => ServiceLogDestination::EventLog,
+            _ => ServiceLogDestination::File,
+        };
+    }
+}
+
 pub fn load() -> anyhow::Result<(Config, PathBuf)> {
     let path = read_config_arg().unwrap_or_else(config_path);
     let now_unix_ms = u64::try_from(
@@ -6875,6 +6977,60 @@ site_timezone = "America/Los_Angeles"
         );
         let persisted = std::fs::read_to_string(&path).unwrap();
         assert!(persisted.contains("site_timezone = \"America/Los_Angeles\""));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn service_bootstrap_ignores_unknown_fields_and_reports_syntax_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-service-bootstrap-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = load_service_bootstrap_from_path(dir.join("missing.toml"));
+        assert_eq!(missing.config_error, None);
+        assert_eq!(missing.logging_service, ServiceLogDestination::File);
+        assert_eq!(missing.host, None);
+        assert_eq!(missing.port, None);
+
+        let future_path = dir.join("future.toml");
+        std::fs::write(
+            &future_path,
+            r#"host = "127.0.0.1"
+port = 9091
+
+[logging]
+service = "event_log"
+unknown_log_key = true
+
+[server]
+site_timezone = "UTC"
+future_unknown_field = "must-not-break-older-service"
+
+[brand_new_section]
+enabled = true
+"#,
+        )
+        .unwrap();
+        let future = load_service_bootstrap_from_path(future_path);
+        assert_eq!(future.config_error, None);
+        assert_eq!(future.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(future.port, Some(9091));
+        assert_eq!(future.logging_service, ServiceLogDestination::EventLog);
+
+        let broken_path = dir.join("broken.toml");
+        std::fs::write(&broken_path, "host = [unclosed").unwrap();
+        let broken = load_service_bootstrap_from_path(broken_path);
+        assert!(
+            broken
+                .config_error
+                .as_deref()
+                .is_some_and(|message| message.contains("invalid TOML")),
+            "expected TOML syntax error, got {:?}",
+            broken.config_error
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
