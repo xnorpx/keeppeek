@@ -1853,3 +1853,103 @@ fn e2ee_rbac_disable_validation_and_no_cross_camera_mixup() {
     drop(e2ee_cloud);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn safe_secrets_error_reason_classifies_without_leaking_paths_or_secrets() {
+    let raw_io = std::io::Error::from_raw_os_error(5);
+    let expected_io = format!("{}, os error 5", raw_io.kind());
+    let io_err = anyhow::Error::new(raw_io)
+        .context("unable to write C:\\private\\secrets.toml with SECRET_VALUE_123");
+    let reason = super::safe_secrets_error_reason(&io_err);
+    assert_eq!(reason, expected_io);
+    assert!(!reason.contains("secrets.toml"));
+    assert!(!reason.contains("SECRET_VALUE_123"));
+
+    let io_no_code = anyhow::Error::new(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "private export ACL could not be verified",
+    ));
+    assert_eq!(
+        super::safe_secrets_error_reason(&io_no_code),
+        "permission denied"
+    );
+
+    let parse_err =
+        anyhow::anyhow!("unable to parse /secret/path/secrets.toml; bad TOML SECRET_ABC");
+    assert_eq!(
+        super::safe_secrets_error_reason(&parse_err),
+        "invalid TOML format"
+    );
+    let utf8_err = anyhow::anyhow!("secrets file /secret/path must be valid UTF-8");
+    assert_eq!(
+        super::safe_secrets_error_reason(&utf8_err),
+        "invalid UTF-8 encoding"
+    );
+    let count_err = anyhow::anyhow!("secrets file cannot contain more than 1024 entries");
+    assert_eq!(
+        super::safe_secrets_error_reason(&count_err),
+        "too many secret entries"
+    );
+    let size_err = anyhow::anyhow!("secrets file /secret/path exceeds 1048576 bytes");
+    assert_eq!(
+        super::safe_secrets_error_reason(&size_err),
+        "secrets file exceeds size limit"
+    );
+    let key_err = anyhow::anyhow!("invalid secret key 'BAD-KEY'");
+    assert_eq!(
+        super::safe_secrets_error_reason(&key_err),
+        "invalid secret key"
+    );
+    let value_err = anyhow::anyhow!("secret value must not be empty");
+    assert_eq!(
+        super::safe_secrets_error_reason(&value_err),
+        "invalid secret value"
+    );
+}
+
+#[test]
+fn http_pairing_on_fresh_nvr_writes_relay_and_e2ee_secrets_atomically() {
+    use crate::config::cloud_notifications::KEEPPEEK_PUSH_E2EE_SECRET_KEY;
+
+    let (dir, state, runtime, cloud, catalog) = setup_server("fresh-atomic-pair", false);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+    let nvr_id = Uuid::new_v4().hyphenated().to_string();
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+
+    let (put_status, paired, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 0,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true
+        })),
+    );
+    assert_eq!(put_status, 200);
+    assert!(paired["paired"].as_bool().unwrap_or(false));
+    assert!(paired["nvr_e2ee_public_key"].as_str().is_some());
+
+    let secrets_path = dir.join("secrets.toml");
+    let keys = crate::config::secrets_store::list_secret_keys(&secrets_path).unwrap();
+    assert!(keys.contains(&KEEPPEEK_PUSH_RELAY_SECRET_KEY.to_owned()));
+    assert!(keys.contains(&KEEPPEEK_PUSH_E2EE_SECRET_KEY.to_owned()));
+
+    drop(router_tx);
+    drop(state);
+    drop(runtime);
+    drop(cloud);
+    drop(catalog);
+    std::fs::remove_dir_all(dir).unwrap();
+}

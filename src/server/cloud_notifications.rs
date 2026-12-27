@@ -575,6 +575,54 @@ pub(super) fn http_post_test(state: &ServerState, identity: &AuthenticatedApiReq
     }
 }
 
+fn safe_secrets_error_reason(error: &anyhow::Error) -> String {
+    for cause in error.chain() {
+        if let Some(io_error) = cause.downcast_ref::<std::io::Error>() {
+            return io_error.raw_os_error().map_or_else(
+                || io_error.kind().to_string(),
+                |code| format!("{}, os error {code}", io_error.kind()),
+            );
+        }
+    }
+    let message = error.to_string();
+    if message.contains("unable to parse") || message.contains("TOML") {
+        "invalid TOML format".to_owned()
+    } else if message.contains("valid UTF-8") {
+        "invalid UTF-8 encoding".to_owned()
+    } else if message.contains("more than") && message.contains("entries") {
+        "too many secret entries".to_owned()
+    } else if message.contains("exceeds") && message.contains("bytes") {
+        "secrets file exceeds size limit".to_owned()
+    } else if message.contains("secret key") {
+        "invalid secret key".to_owned()
+    } else if message.contains("secret value") {
+        "invalid secret value".to_owned()
+    } else {
+        "internal error".to_owned()
+    }
+}
+
+fn secrets_store_error(
+    operation: &'static str,
+    base_message: &'static str,
+    secrets_file: &std::path::Path,
+    error: &anyhow::Error,
+) -> ControlCommandError {
+    tracing::error!(
+        event = "cloud_notification_secrets_store_failed",
+        operation,
+        secrets_path = %secrets_file.display(),
+        error = %error,
+        "{base_message}"
+    );
+    let reason = safe_secrets_error_reason(error);
+    ControlCommandError::new(
+        proto::ErrorCode::Internal,
+        500,
+        format!("{base_message} ({reason})"),
+    )
+}
+
 fn ensure_e2ee_private_key_locked(
     secrets_file: &std::path::Path,
     current_ref: Option<&str>,
@@ -594,11 +642,12 @@ fn ensure_e2ee_private_key_locked(
         KEEPPEEK_PUSH_E2EE_SECRET_KEY,
         &generated_key.to_b64url(),
     )
-    .map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Internal,
-            500,
+    .map_err(|error| {
+        secrets_store_error(
+            "store_e2ee_key",
             "unable to store push E2EE key in secrets.toml",
+            secrets_file,
+            &error,
         )
     })?;
     Ok(KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned())
@@ -822,19 +871,48 @@ fn apply_http_pairing(
         ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.to_string())
     })?;
     let secrets_file = config::secrets_path(config_path);
-    secrets_store::set_secret_entry_locked(
-        &secrets_file,
-        KEEPPEEK_PUSH_RELAY_SECRET_KEY,
-        payload.relay_token.trim_ascii(),
-    )
-    .map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Internal,
-            500,
+    let generated_e2ee_key = if current.e2ee_private_key.is_none() {
+        Some(
+            NvrE2eePrivateKey::generate()
+                .map_err(|error| {
+                    ControlCommandError::new(
+                        proto::ErrorCode::Internal,
+                        500,
+                        format!("unable to generate push E2EE key: {error}"),
+                    )
+                })?
+                .to_b64url(),
+        )
+    } else {
+        None
+    };
+    let relay_token = payload.relay_token.trim_ascii();
+    let store_result = generated_e2ee_key.as_ref().map_or_else(
+        || {
+            secrets_store::set_secret_entry_locked(
+                &secrets_file,
+                KEEPPEEK_PUSH_RELAY_SECRET_KEY,
+                relay_token,
+            )
+        },
+        |e2ee_key| {
+            secrets_store::set_secret_entries_locked(
+                &secrets_file,
+                &[
+                    (KEEPPEEK_PUSH_RELAY_SECRET_KEY, relay_token),
+                    (KEEPPEEK_PUSH_E2EE_SECRET_KEY, e2ee_key.as_str()),
+                ],
+            )
+        },
+    );
+    store_result.map_err(|error| {
+        secrets_store_error(
+            "store_pairing_secrets",
             "unable to store push relay token in secrets.toml",
+            &secrets_file,
+            &error,
         )
     })?;
-    let _ = ensure_e2ee_private_key_locked(&secrets_file, current.e2ee_private_key.as_deref())?;
     persist_settings_to_config(config_path, &next)?;
     cloud.apply_settings(next, now_ms).map_err(|error| {
         ControlCommandError::new(
