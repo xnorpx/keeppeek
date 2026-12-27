@@ -1407,6 +1407,185 @@ fn pairing_identity(
     }))
 }
 
+/// Formats a concise title and summary for an automatic supervisor upgrade downgrade alert.
+#[must_use]
+pub fn format_rollback_alert(
+    failed_slot: &str,
+    restored_slot: Option<&str>,
+    reason: &str,
+) -> (String, String) {
+    let title = "KeepPeek Upgrade Downgraded".to_owned();
+    let target = restored_slot.unwrap_or("installed fallback");
+    let short_reason: String = reason.trim().chars().take(64).collect();
+    let summary = if short_reason.is_empty() {
+        format!("Rolled back {failed_slot} to {target}")
+    } else {
+        format!("Rolled back {failed_slot} to {target}: {short_reason}")
+    };
+    (title, summary)
+}
+
+/// Sends one direct, best-effort KeepPeek Plus alert signal to all paired devices without opening
+/// the notification database.
+///
+/// Leniently reads `[cloud_notifications]` from `config_path` so unknown keys in other sections do
+/// not prevent delivery. Returns `Ok(true)` when the relay returns `202 Accepted`.
+pub fn send_direct_system_alert(
+    config_path: &Path,
+    title: &str,
+    summary: &str,
+    event_id: &str,
+) -> anyhow::Result<bool> {
+    let Some(settings) = load_lenient_cloud_settings(config_path) else {
+        return Ok(false);
+    };
+    let transport = HttpsSignalTransport::new();
+    send_direct_system_alert_with_transport(
+        config_path,
+        &settings,
+        title,
+        summary,
+        event_id,
+        &transport,
+    )
+}
+
+/// Sends one direct KeepPeek Plus alert signal using an explicit [`SignalTransport`].
+pub fn send_direct_system_alert_with_transport(
+    config_path: &Path,
+    settings: &Settings,
+    title: &str,
+    summary: &str,
+    event_id: &str,
+    transport: &dyn SignalTransport,
+) -> anyhow::Result<bool> {
+    if !settings.enabled || !settings.is_paired() {
+        return Ok(false);
+    }
+    let Some(pairing) = settings.pairing_reference()? else {
+        return Ok(false);
+    };
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let now_i64 = i64::try_from(now_secs).unwrap_or(i64::MAX);
+    let cloud_event_id = *Uuid::new_v4().as_bytes();
+    let outcome = match &pairing.auth {
+        PairingAuth::Ed25519 {
+            signing_key_version,
+            signing_key_reference,
+        } => {
+            let resolved = zeroize::Zeroizing::new(config::resolve_secret_references(
+                config_path,
+                signing_key_reference,
+            )?);
+            let seed = SigningSeed::parse(&resolved)?;
+            let body = sign_signal(
+                SignalEnvelope {
+                    nvr_id: pairing.nvr_id,
+                    cloud_event_id,
+                    issued_at_secs: now_secs,
+                    signing_key_version: *signing_key_version,
+                },
+                seed.as_bytes(),
+            )?;
+            transport.send_signal(&pairing.service_origin, &body)
+        }
+        PairingAuth::BearerToken {
+            token_reference,
+            expires_at,
+        } => {
+            let resolved = zeroize::Zeroizing::new(config::resolve_secret_references(
+                config_path,
+                token_reference,
+            )?);
+            let token = RelayBearerToken::parse(&resolved)?;
+            let jwt_exp = extract_jwt_exp(token.as_str());
+            if is_expired(
+                effective_relay_token_expires_at(*expires_at, jwt_exp),
+                now_i64,
+            ) {
+                return Ok(false);
+            }
+            let body = try_seal_direct_system_alert(
+                config_path,
+                settings,
+                &pairing,
+                cloud_event_id,
+                now_secs,
+                title,
+                summary,
+                event_id,
+            )
+            .map_or_else(
+                || encode_json_relay_signal(pairing.nvr_id, cloud_event_id, now_secs),
+                Ok,
+            )?;
+            transport.send_bearer_json_signal(&pairing.service_origin, &token, &body)
+        }
+    };
+    Ok(outcome == SignalDeliveryOutcome::Accepted)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct system alert sealing forwards explicit borrowed metadata fields"
+)]
+fn try_seal_direct_system_alert(
+    config_path: &Path,
+    settings: &Settings,
+    pairing: &PairingReference,
+    cloud_event_id: [u8; 16],
+    issued_at_secs: u64,
+    title: &str,
+    summary: &str,
+    event_id: &str,
+) -> Option<Vec<u8>> {
+    if !settings.encrypted_details_enabled && !settings.encrypted_snapshots_enabled {
+        return None;
+    }
+    let key_ref = settings.e2ee_private_key.as_deref()?;
+    if settings.e2ee_recipients.is_empty() {
+        return None;
+    }
+    let resolved_key =
+        zeroize::Zeroizing::new(config::resolve_secret_references(config_path, key_ref).ok()?);
+    let nvr_key = NvrE2eePrivateKey::parse_b64url(&resolved_key).ok()?;
+    let mut recipients = Vec::with_capacity(settings.e2ee_recipients.len());
+    for entry in &settings.e2ee_recipients {
+        if let Ok(parsed) = E2eeRecipient::from_public_key_b64url(&entry.public_key) {
+            recipients.push(parsed);
+        }
+    }
+    if recipients.is_empty() {
+        return None;
+    }
+    let meta = E2eeMetadataPlaintext {
+        camera_name: Some(title.chars().take(64).collect()),
+        label: Some(summary.chars().take(128).collect()),
+        score: None,
+        occurred_at: i64::try_from(issued_at_secs).ok()?,
+        event_id: Some(event_id.chars().take(64).collect()),
+        blob: None,
+    };
+    CloudSignalRuntime::seal_v2_relay_body(
+        &nvr_key,
+        &recipients,
+        pairing,
+        cloud_event_id,
+        issued_at_secs,
+        &meta,
+        None,
+    )
+}
+
+fn load_lenient_cloud_settings(config_path: &Path) -> Option<Settings> {
+    let text = std::fs::read_to_string(config_path).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let section = table.get("cloud_notifications")?.clone();
+    section.try_into::<Settings>().ok()
+}
+
 fn unix_time_ms() -> i64 {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1435,5 +1614,161 @@ mod tls_provider_tests {
             result.is_err(),
             "closed loopback HTTPS port must return a transport error without panicking"
         );
+    }
+
+    struct CaptureSignalTransport {
+        captured: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl SignalTransport for CaptureSignalTransport {
+        fn send_signal(
+            &self,
+            _service_origin: &str,
+            body: &[u8; CANONICAL_BODY_BYTES],
+        ) -> SignalDeliveryOutcome {
+            self.captured.lock().unwrap().push(body.to_vec());
+            SignalDeliveryOutcome::Accepted
+        }
+
+        fn send_bearer_json_signal(
+            &self,
+            _service_origin: &str,
+            _bearer_token: &RelayBearerToken,
+            body: &[u8],
+        ) -> SignalDeliveryOutcome {
+            self.captured.lock().unwrap().push(body.to_vec());
+            SignalDeliveryOutcome::Accepted
+        }
+    }
+
+    #[test]
+    fn direct_system_alert_delivers_e2ee_signal_to_all_paired_keeppeek_plus_devices() {
+        use crate::config::cloud_notifications::{
+            E2eeRecipientConfig, KEEPPEEK_PUSH_E2EE_SECRET_REF, KEEPPEEK_PUSH_RELAY_SECRET_REF,
+        };
+        use crate::notifications::cloud_e2ee::{X25519_KEY_BYTES, open_push_payload};
+
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-direct-alert-{}",
+            Uuid::new_v4().hyphenated()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        let secrets_path = dir.join("secrets.toml");
+
+        let nvr_key = NvrE2eePrivateKey::generate().unwrap();
+        let nvr_pub = E2eeRecipient::from_public_key_b64url(&nvr_key.public_key_b64url())
+            .unwrap()
+            .public_key;
+        let dev1_raw = [0x11_u8; X25519_KEY_BYTES];
+        let dev2_raw = [0x22_u8; X25519_KEY_BYTES];
+        let dev1_key = NvrE2eePrivateKey::from_raw_bytes(dev1_raw).unwrap();
+        let dev2_key = NvrE2eePrivateKey::from_raw_bytes(dev2_raw).unwrap();
+        let dev1 = E2eeRecipient::from_public_key_b64url(&dev1_key.public_key_b64url()).unwrap();
+        let dev2 = E2eeRecipient::from_public_key_b64url(&dev2_key.public_key_b64url()).unwrap();
+        let nvr_id_uuid = Uuid::new_v4();
+
+        std::fs::write(
+            &secrets_path,
+            format!(
+                "KEEPPEEK_PUSH_RELAY_TOKEN = \"relay-test-token-1234567890\"\n\
+                 KEEPPEEK_PUSH_E2EE_PRIVATE_KEY = \"{}\"\n",
+                nvr_key.to_b64url().as_str()
+            ),
+        )
+        .unwrap();
+        // Include an unknown future section to prove lenient loading succeeds during drift.
+        std::fs::write(
+            &config_path,
+            format!(
+                "[future_unknown_section]\n\
+                 enabled = true\n\
+                 \n\
+                 [cloud_notifications]\n\
+                 enabled = true\n\
+                 encrypted_details_enabled = true\n\
+                 nvr_id = \"{nvr_id_uuid}\"\n\
+                 relay_token = \"{KEEPPEEK_PUSH_RELAY_SECRET_REF}\"\n\
+                 e2ee_private_key = \"{KEEPPEEK_PUSH_E2EE_SECRET_REF}\"\n\
+                 \n\
+                 [[cloud_notifications.e2ee_recipients]]\n\
+                 key_id = \"{}\"\n\
+                 public_key = \"{}\"\n\
+                 \n\
+                 [[cloud_notifications.e2ee_recipients]]\n\
+                 key_id = \"{}\"\n\
+                 public_key = \"{}\"\n",
+                dev1.key_id_hex(),
+                dev1.public_key_b64url(),
+                dev2.key_id_hex(),
+                dev2.public_key_b64url(),
+            ),
+        )
+        .unwrap();
+
+        let settings = load_lenient_cloud_settings(&config_path).expect("lenient settings load");
+        assert_eq!(
+            settings.e2ee_recipients,
+            vec![
+                E2eeRecipientConfig {
+                    key_id: dev1.key_id_hex(),
+                    public_key: dev1.public_key_b64url(),
+                },
+                E2eeRecipientConfig {
+                    key_id: dev2.key_id_hex(),
+                    public_key: dev2.public_key_b64url(),
+                },
+            ]
+        );
+
+        let transport = CaptureSignalTransport {
+            captured: Mutex::new(Vec::new()),
+        };
+        let (title, summary) = format_rollback_alert(
+            "main-0.1.0+478-07d59acbe11b52ba",
+            Some("main-0.1.0+476-eb3123c3331a17ab"),
+            "server failed HTTP health probe",
+        );
+        let accepted = send_direct_system_alert_with_transport(
+            &config_path,
+            &settings,
+            &title,
+            &summary,
+            "rb-test-1",
+            &transport,
+        )
+        .unwrap();
+        assert!(accepted);
+
+        let bodies = transport.captured.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let payload: serde_json::Value = serde_json::from_slice(&bodies[0]).unwrap();
+        assert_eq!(payload["v"], 2);
+        let enc = payload["enc"].as_str().expect("v2 E2EE envelope");
+        let event_uuid = Uuid::parse_str(payload["cloud_event_id"].as_str().unwrap()).unwrap();
+        let issued_at = payload["issued_at"].as_i64().unwrap();
+        let aad = PushAadContext {
+            nvr_id: *nvr_id_uuid.as_bytes(),
+            cloud_event_id: *event_uuid.as_bytes(),
+            issued_at,
+        };
+
+        // Both paired KeepPeek Plus devices must be able to decrypt the downgrade alert.
+        for device_raw in [&dev1_raw, &dev2_raw] {
+            let (meta, _, _) = open_push_payload(enc, device_raw, &nvr_pub, aad)
+                .expect("each paired device must decrypt the alert");
+            assert_eq!(
+                meta.camera_name.as_deref(),
+                Some("KeepPeek Upgrade Downgraded")
+            );
+            assert!(
+                meta.label
+                    .as_deref()
+                    .is_some_and(|text| text.contains("main-0.1.0+478") && text.contains("476"))
+            );
+            assert_eq!(meta.event_id.as_deref(), Some("rb-test-1"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1904,3 +1904,196 @@ fn child_panic_hook_reports_redacted_panic_to_supervisor_and_degraded_http_serve
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }
+
+struct MockHealthServer {
+    addr: std::net::SocketAddr,
+    status_code: Arc<std::sync::atomic::AtomicU16>,
+    stop: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl MockHealthServer {
+    fn start(initial_status: u16) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let status_code = Arc::new(std::sync::atomic::AtomicU16::new(initial_status));
+        let stop = Arc::new(AtomicBool::new(false));
+        let loop_status = Arc::clone(&status_code);
+        let loop_stop = Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            while !loop_stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0_u8; 256];
+                        let _ = stream.read(&mut buf);
+                        let code = loop_status.load(Ordering::Acquire);
+                        let response = format!(
+                            "HTTP/1.1 {code} Status\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            status_code,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn set_status(&self, code: u16) {
+        self.status_code.store(code, Ordering::Release);
+    }
+}
+
+impl Drop for MockHealthServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn unhealthy_http_server_triggers_automatic_downgrade_during_and_after_probation() {
+    let dir = temp_dir("http-health-auto-downgrade");
+    let root = dir.join("supervisor");
+    let v1_bin = copy_test_exe_with_unique_tag(&dir, "health-v1");
+    let v2_bin = copy_test_exe_with_unique_tag(&dir, "health-v2");
+    let v3_bin = copy_test_exe_with_unique_tag(&dir, "health-v3");
+
+    let store = SlotStore::new(&root);
+    let s1 = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v1_bin,
+            ReleaseVersion::new(0, 1, 0),
+            1_750_000_000,
+            1,
+        )
+        .unwrap();
+    store
+        .commit_healthy(ComponentKind::Core, &s1.slot_id)
+        .unwrap();
+
+    let mock_http = MockHealthServer::start(200);
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let notices_cb = Arc::clone(&notices);
+
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.launch_policy.allow_local = true;
+    cfg.core.args = child_helper_args();
+    cfg.core.extra_env = vec![(CHILD_MODE_ENV.to_owned(), "healthy".to_owned())];
+    cfg.core.probation_ms = 150;
+    cfg.core.restart_backoff_ms = 50;
+    cfg.core.health_probe_addr = Some(mock_http.addr);
+    cfg.core.health_probe_interval_ms = 80;
+    cfg.core.health_probe_max_failures = 2;
+    cfg.core.post_probation_rollback_window_secs = 3_600;
+    cfg.on_automatic_rollback = Some(keeppeek_supervisor::supervisor::RollbackCallback::new(
+        move |notice| {
+            notices_cb.lock().unwrap().push(notice.clone());
+        },
+    ));
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start on v1");
+    handle
+        .wait_until_running(ComponentKind::Core, 8_000)
+        .expect("v1 must reach Running");
+
+    // 1. Probation failure: server returns HTTP 503 during v2 probation -> automatic downgrade to v1.
+    let s2 = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v2_bin,
+            ReleaseVersion::new(0, 2, 0),
+            1_750_000_100,
+            1,
+        )
+        .unwrap();
+    mock_http.set_status(503);
+    let req2 =
+        write_control_request(&root, ComponentKind::Core, ControlAction::ApplyPending).unwrap();
+    let err = wait_for_control_completion(&root, ComponentKind::Core, &req2.request_id, 8_000);
+    assert!(
+        matches!(err, Err(ControlError::RolledBack { .. })),
+        "unhealthy HTTP 503 during probation must trigger automatic downgrade, got {err:?}"
+    );
+    mock_http.set_status(200);
+    handle
+        .wait_until_running(ComponentKind::Core, 8_000)
+        .expect("downgraded v1 must return to Running");
+    assert_eq!(
+        store.load_state().unwrap().core.active,
+        Some(s1.slot_id.clone())
+    );
+    assert!(
+        store
+            .load_state()
+            .unwrap()
+            .core
+            .quarantined
+            .contains(&s2.slot_id)
+    );
+    assert_eq!(notices.lock().unwrap().len(), 1);
+    assert_eq!(notices.lock().unwrap()[0].failed_slot, s2.slot_id);
+    assert_eq!(
+        notices.lock().unwrap()[0].restored_slot,
+        Some(s1.slot_id.clone())
+    );
+
+    // 2. Post-probation health failure: v3 passes probation with HTTP 200, then turns HTTP 500 ->
+    // supervisor detects consecutive failed HTTP probes and downgrades back to v1.
+    let s3 = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v3_bin,
+            ReleaseVersion::new(0, 3, 0),
+            1_750_000_200,
+            1,
+        )
+        .unwrap();
+    let req3 =
+        write_control_request(&root, ComponentKind::Core, ControlAction::ApplyPending).unwrap();
+    let promoted = wait_for_control_completion(&root, ComponentKind::Core, &req3.request_id, 8_000)
+        .expect("healthy v3 must pass probation and promote");
+    assert_eq!(promoted.active_slot, Some(s3.slot_id.clone()));
+
+    mock_http.set_status(500);
+    let downgrade_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let state = store.load_state().unwrap();
+        if state.core.active == Some(s1.slot_id.clone())
+            && state.core.quarantined.contains(&s3.slot_id)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < downgrade_deadline,
+            "timed out waiting for post-probation HTTP health downgrade from v3 to v1"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    mock_http.set_status(200);
+    handle
+        .wait_until_running(ComponentKind::Core, 8_000)
+        .expect("v1 must resume Running after post-probation HTTP downgrade");
+    let captured = notices.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[1].failed_slot, s3.slot_id);
+    assert_eq!(captured[1].restored_slot, Some(s1.slot_id));
+    assert!(captured[1].reason.contains("HTTP health probe"));
+
+    handle.stop();
+    drop(mock_http);
+    let _ = fs::remove_dir_all(&dir);
+}

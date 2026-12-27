@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -27,15 +28,16 @@ use crate::control::{
 use crate::degraded::{
     CrashRecord, DegradedHttpServer, DegradedReason, DegradedReport, DegradedServerConfig,
     MAX_RECENT_CRASHES, SlotSummary, current_utc_timestamp, format_exit_code_hex,
-    format_unix_secs_utc, load_lenient_secrets_and_access_key, read_sanitized_log_tail,
-    resolve_degraded_bind_addr, scrub_diagnostic_text, scrub_panic_report,
+    format_unix_secs_utc, load_lenient_secrets_and_access_key, local_probe_addr_for_bind,
+    probe_http_health, read_sanitized_log_tail, resolve_degraded_bind_addr, scrub_diagnostic_text,
+    scrub_panic_report,
 };
 use crate::fetch::{ComponentReleaseSource, ReleaseTransport};
 use crate::manifest::{CURRENT_RUNNER_PROTOCOL_VERSION, ComponentKind};
 use crate::process::{ChildExitStatus, ChildSpawnSpec, ManagedChild, cleanup_stale_sentinels};
 use crate::slots::{
     CachedUpdateCheck, DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS, LaunchPlan, LaunchPolicy,
-    SlotError, SlotStore,
+    RollbackNotice, SlotError, SlotStore,
 };
 use crate::updater::{
     AutoUpdateHandle, SharedUpdateState, UpdaterSpawnArgs, load_initial_policy, spawn_auto_updater,
@@ -65,6 +67,36 @@ pub const DEFAULT_CRASH_LOOP_WINDOW_MS: u64 = 180_000;
 
 /// Maximum consecutive child-initiated immediate restarts (exit code 75) allowed inside the crash-loop window.
 pub const MAX_IMMEDIATE_RESTARTS_IN_WINDOW: u32 = 5;
+
+/// Default interval between live HTTP health probes while supervising a child (10 seconds).
+pub const DEFAULT_HEALTH_PROBE_INTERVAL_MS: u64 = 10_000;
+
+/// Default consecutive failed HTTP health probes before treating a server as unhealthy.
+pub const DEFAULT_HEALTH_PROBE_MAX_FAILURES: u32 = 3;
+
+const DEFAULT_HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Callback invoked whenever the supervisor triggers an automatic upgrade downgrade.
+#[derive(Clone)]
+pub struct RollbackCallback(Arc<dyn Fn(&RollbackNotice) + Send + Sync>);
+
+impl RollbackCallback {
+    /// Wraps a host callback notified whenever an automatic downgrade occurs.
+    #[must_use]
+    pub fn new(callback: impl Fn(&RollbackNotice) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(callback))
+    }
+
+    pub(crate) fn notify(&self, notice: &RollbackNotice) {
+        (self.0)(notice);
+    }
+}
+
+impl fmt::Debug for RollbackCallback {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RollbackCallback(..)")
+    }
+}
 
 /// Default delay after supervisor startup before the first periodic update check (30 seconds).
 ///
@@ -199,6 +231,12 @@ pub struct ComponentConfig {
     pub crash_loop_window_ms: u64,
     /// Post-probation window (seconds) during which a crash loop auto-rolls back to `previous`.
     pub post_probation_rollback_window_secs: u64,
+    /// Optional local HTTP address probed during probation and live supervision.
+    pub health_probe_addr: Option<SocketAddr>,
+    /// Interval between live HTTP health probes in milliseconds.
+    pub health_probe_interval_ms: u64,
+    /// Consecutive HTTP health probe failures before treating the server as unhealthy.
+    pub health_probe_max_failures: u32,
     /// Suppresses console windows when spawning child executables on Windows.
     pub hide_console_window: bool,
 }
@@ -219,6 +257,9 @@ impl ComponentConfig {
             crash_loop_max_exits: DEFAULT_CRASH_LOOP_MAX_EXITS,
             crash_loop_window_ms: DEFAULT_CRASH_LOOP_WINDOW_MS,
             post_probation_rollback_window_secs: DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+            health_probe_addr: None,
+            health_probe_interval_ms: DEFAULT_HEALTH_PROBE_INTERVAL_MS,
+            health_probe_max_failures: DEFAULT_HEALTH_PROBE_MAX_FAILURES,
             hide_console_window: false,
         }
     }
@@ -244,6 +285,8 @@ pub struct SupervisorConfig {
     pub auto_update: AutoUpdateConfig,
     /// Optional degraded HTTP diagnostic server configuration for core failure states.
     pub degraded_server: Option<DegradedServerConfig>,
+    /// Optional callback invoked when an automatic upgrade downgrade occurs.
+    pub on_automatic_rollback: Option<RollbackCallback>,
 }
 
 impl SupervisorConfig {
@@ -259,6 +302,7 @@ impl SupervisorConfig {
             enforce_root_acl: false,
             auto_update: AutoUpdateConfig::default(),
             degraded_server: None,
+            on_automatic_rollback: None,
         }
     }
 }
@@ -752,6 +796,7 @@ impl SupervisorHandle {
             Arc::clone(&core_shared),
             Some(Arc::clone(&update_shared)),
             config.degraded_server,
+            config.on_automatic_rollback,
         )?;
         let vision = match (config.vision, vision_shared) {
             (Some(vision_config), Some(shared)) => Some(spawn_component_worker(
@@ -760,6 +805,7 @@ impl SupervisorHandle {
                 config.launch_policy.clone(),
                 poll_interval,
                 shared,
+                None,
                 None,
                 None,
             )?),
@@ -949,6 +995,10 @@ fn seed_initial_snapshot(shared: &Arc<SharedWorkerState>, slot: &crate::slots::C
     });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "worker spawn forwards explicit owned handles into the component thread"
+)]
 fn spawn_component_worker(
     store: SlotStore,
     config: ComponentConfig,
@@ -957,6 +1007,7 @@ fn spawn_component_worker(
     shared: Arc<SharedWorkerState>,
     updater: Option<Arc<SharedUpdateState>>,
     degraded_server: Option<DegradedServerConfig>,
+    on_rollback: Option<RollbackCallback>,
 ) -> Result<ComponentWorkerHandle, SupervisorError> {
     let worker_shared = Arc::clone(&shared);
     let thread_name = format!("supervisor-{}", config.component.as_str());
@@ -971,6 +1022,7 @@ fn spawn_component_worker(
                 worker_shared,
                 updater,
                 degraded_server,
+                on_rollback,
             );
         })
         .map_err(SupervisorError::ThreadSpawn)?;
@@ -985,6 +1037,7 @@ enum CycleOutcome {
     RestartRequestedByHost,
     RestartRequestedByChild,
     BackoffThenRestart,
+    UnhealthyHealthProbe(String),
     TerminalFailure(String),
 }
 
@@ -1028,6 +1081,10 @@ impl ControlTracker {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "component worker loop owns explicit supervisor configuration and state handles"
+)]
 fn run_component_loop(
     store: SlotStore,
     config: ComponentConfig,
@@ -1036,6 +1093,7 @@ fn run_component_loop(
     shared: Arc<SharedWorkerState>,
     updater: Option<Arc<SharedUpdateState>>,
     degraded_server: Option<DegradedServerConfig>,
+    on_rollback: Option<RollbackCallback>,
 ) {
     let mut crash_timestamps: VecDeque<Instant> = VecDeque::new();
     let mut immediate_restart_timestamps: VecDeque<Instant> = VecDeque::new();
@@ -1130,6 +1188,7 @@ fn run_component_loop(
             &mut control_tracker,
             updater.as_deref(),
             degraded_server.as_ref(),
+            on_rollback.as_ref(),
         );
         match outcome {
             CycleOutcome::Stop => break,
@@ -1140,15 +1199,22 @@ fn run_component_loop(
                     MAX_IMMEDIATE_RESTARTS_IN_WINDOW,
                     config.crash_loop_window_ms,
                 ) {
-                    if try_post_probation_rollback(&store, &config, &launch_policy, &shared) {
-                        crash_timestamps.clear();
-                        immediate_restart_timestamps.clear();
-                        continue;
-                    }
                     let message = format!(
                         "{} exceeded {MAX_IMMEDIATE_RESTARTS_IN_WINDOW} rapid child restarts within {} ms",
                         config.component, config.crash_loop_window_ms
                     );
+                    if try_post_probation_rollback(
+                        &store,
+                        &config,
+                        &launch_policy,
+                        &shared,
+                        &message,
+                        on_rollback.as_ref(),
+                    ) {
+                        crash_timestamps.clear();
+                        immediate_restart_timestamps.clear();
+                        continue;
+                    }
                     if !enter_failed_and_wait(
                         &shared,
                         &store,
@@ -1167,21 +1233,74 @@ fn run_component_loop(
                     immediate_restart_timestamps.clear();
                 }
             }
+            CycleOutcome::UnhealthyHealthProbe(detail) => {
+                if try_post_probation_rollback(
+                    &store,
+                    &config,
+                    &launch_policy,
+                    &shared,
+                    &detail,
+                    on_rollback.as_ref(),
+                ) {
+                    crash_timestamps.clear();
+                    immediate_restart_timestamps.clear();
+                    continue;
+                }
+                if record_window_exceeds_limit(
+                    &mut crash_timestamps,
+                    config.crash_loop_max_exits,
+                    config.crash_loop_window_ms,
+                ) {
+                    if !enter_failed_and_wait(
+                        &shared,
+                        &store,
+                        config.component,
+                        DegradedReason::ChildCrashLoop,
+                        detail,
+                        poll_interval,
+                        &mut control_tracker,
+                        updater.as_deref(),
+                        degraded_server.as_ref(),
+                    ) {
+                        break;
+                    }
+                    recovering_from_failed = true;
+                    crash_timestamps.clear();
+                    immediate_restart_timestamps.clear();
+                    continue;
+                }
+                sleep_until_stopped_or_control(
+                    &shared,
+                    &store,
+                    config.component,
+                    Duration::from_millis(config.restart_backoff_ms),
+                    poll_interval,
+                    &mut control_tracker,
+                    updater.as_deref(),
+                );
+            }
             CycleOutcome::BackoffThenRestart => {
                 if record_window_exceeds_limit(
                     &mut crash_timestamps,
                     config.crash_loop_max_exits,
                     config.crash_loop_window_ms,
                 ) {
-                    if try_post_probation_rollback(&store, &config, &launch_policy, &shared) {
-                        crash_timestamps.clear();
-                        immediate_restart_timestamps.clear();
-                        continue;
-                    }
                     let message = format!(
                         "{} exceeded {} unexpected exits within {} ms",
                         config.component, config.crash_loop_max_exits, config.crash_loop_window_ms
                     );
+                    if try_post_probation_rollback(
+                        &store,
+                        &config,
+                        &launch_policy,
+                        &shared,
+                        &message,
+                        on_rollback.as_ref(),
+                    ) {
+                        crash_timestamps.clear();
+                        immediate_restart_timestamps.clear();
+                        continue;
+                    }
                     if !enter_failed_and_wait(
                         &shared,
                         &store,
@@ -1253,6 +1372,7 @@ fn run_single_child(
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
     degraded_server: Option<&DegradedServerConfig>,
+    on_rollback: Option<&RollbackCallback>,
 ) -> CycleOutcome {
     let spec = ChildSpawnSpec {
         component: plan.component,
@@ -1275,6 +1395,7 @@ fn run_single_child(
                 shared,
                 control_tracker,
                 updater,
+                on_rollback,
                 error.to_string(),
             );
         }
@@ -1291,6 +1412,7 @@ fn run_single_child(
         control_tracker,
         updater,
         degraded_server,
+        on_rollback,
     )
 }
 
@@ -1322,6 +1444,8 @@ struct ChildLifecycleState {
     readiness_deadline: Instant,
     ready_at: Option<Instant>,
     pending_committed: bool,
+    next_health_probe_at: Option<Instant>,
+    consecutive_health_failures: u32,
 }
 
 #[expect(
@@ -1339,12 +1463,15 @@ fn monitor_child_until_exit(
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
     degraded_server: Option<&DegradedServerConfig>,
+    on_rollback: Option<&RollbackCallback>,
 ) -> CycleOutcome {
     let mut lifecycle = ChildLifecycleState {
         readiness_deadline: Instant::now()
             + Duration::from_millis(config.readiness_timeout_ms.max(1)),
         ready_at: None,
         pending_committed: !plan.is_pending_probation,
+        next_health_probe_at: None,
+        consecutive_health_failures: 0,
     };
 
     loop {
@@ -1358,6 +1485,7 @@ fn monitor_child_until_exit(
             shared,
             control_tracker,
             updater,
+            on_rollback,
         ) {
             return outcome;
         }
@@ -1372,6 +1500,7 @@ fn monitor_child_until_exit(
             control_tracker,
             updater,
             degraded_server,
+            on_rollback,
         ) {
             return outcome;
         }
@@ -1441,6 +1570,7 @@ fn poll_control_and_exit(
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
+    on_rollback: Option<&RollbackCallback>,
 ) -> Option<CycleOutcome> {
     if shared.stop_requested.load(Ordering::Acquire) {
         shared.update(|snapshot| snapshot.phase = ComponentPhase::Stopped);
@@ -1488,6 +1618,7 @@ fn poll_control_and_exit(
                 shared,
                 control_tracker,
                 updater,
+                on_rollback,
             ))
         }
         Ok(None) => None,
@@ -1507,6 +1638,7 @@ fn poll_control_and_exit(
                 shared,
                 control_tracker,
                 updater,
+                on_rollback,
                 error.to_string(),
             ))
         }
@@ -1528,6 +1660,7 @@ fn advance_readiness_and_probation(
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
     degraded_server: Option<&DegradedServerConfig>,
+    on_rollback: Option<&RollbackCallback>,
 ) -> Option<CycleOutcome> {
     if lifecycle.ready_at.is_none() {
         if child.is_ready() {
@@ -1536,6 +1669,7 @@ fn advance_readiness_and_probation(
                 shared.update(|snapshot| snapshot.phase = ComponentPhase::Probation);
             } else {
                 persist_last_known_bind(store, plan.component, degraded_server);
+                schedule_next_health_probe(lifecycle, config);
                 shared.update(|snapshot| snapshot.phase = ComponentPhase::Running);
                 control_tracker.complete(shared);
             }
@@ -1559,35 +1693,174 @@ fn advance_readiness_and_probation(
                 shared,
                 control_tracker,
                 updater,
+                on_rollback,
                 detail,
             ));
         }
+        return None;
     }
+
     if let Some(became_ready) = lifecycle.ready_at
         && !lifecycle.pending_committed
         && became_ready.elapsed() >= Duration::from_millis(config.probation_ms)
     {
-        if let Some(slot_id) = plan.slot_id.as_ref() {
-            if let Err(error) = store.commit_healthy(plan.component, slot_id) {
-                let _ = child.stop_and_wait(config.stop_grace_ms);
-                return Some(CycleOutcome::TerminalFailure(error.to_string()));
-            }
-            info!(
-                component = plan.component.as_str(),
-                %slot_id,
-                "committed healthy pending slot as active"
-            );
-        }
-        lifecycle.pending_committed = true;
-        persist_last_known_bind(store, plan.component, degraded_server);
-        refresh_slot_pointers(shared, store, plan.component);
-        if let Some(updater) = updater {
-            updater.mark_apply_succeeded();
-        }
-        shared.update(|snapshot| snapshot.phase = ComponentPhase::Running);
-        control_tracker.complete(shared);
+        return advance_pending_commit_with_health(
+            store,
+            config,
+            plan,
+            child,
+            started_at,
+            lifecycle,
+            shared,
+            control_tracker,
+            updater,
+            degraded_server,
+            on_rollback,
+        );
+    }
+
+    if lifecycle.pending_committed {
+        return poll_running_http_health(config, plan, child, started_at, lifecycle, shared);
     }
     None
+}
+
+fn schedule_next_health_probe(lifecycle: &mut ChildLifecycleState, config: &ComponentConfig) {
+    if config.health_probe_addr.is_some() {
+        lifecycle.next_health_probe_at =
+            Some(Instant::now() + Duration::from_millis(config.health_probe_interval_ms.max(50)));
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "probation commit forwards explicit borrowed handles"
+)]
+fn advance_pending_commit_with_health(
+    store: &SlotStore,
+    config: &ComponentConfig,
+    plan: &LaunchPlan,
+    child: &mut ManagedChild,
+    started_at: Instant,
+    lifecycle: &mut ChildLifecycleState,
+    shared: &Arc<SharedWorkerState>,
+    control_tracker: &mut ControlTracker,
+    updater: Option<&SharedUpdateState>,
+    degraded_server: Option<&DegradedServerConfig>,
+    on_rollback: Option<&RollbackCallback>,
+) -> Option<CycleOutcome> {
+    if let Some(probe_addr) = config.health_probe_addr {
+        if lifecycle
+            .next_health_probe_at
+            .is_some_and(|next| Instant::now() < next)
+        {
+            return None;
+        }
+        let target = local_probe_addr_for_bind(probe_addr);
+        if let Err(err) = probe_http_health(target, DEFAULT_HEALTH_PROBE_TIMEOUT) {
+            lifecycle.consecutive_health_failures =
+                lifecycle.consecutive_health_failures.saturating_add(1);
+            let max_failures = config.health_probe_max_failures.max(1);
+            if lifecycle.consecutive_health_failures < max_failures {
+                let retry_ms = config.health_probe_interval_ms.clamp(50, 500);
+                lifecycle.next_health_probe_at =
+                    Some(Instant::now() + Duration::from_millis(retry_ms));
+                return None;
+            }
+            let detail = format!(
+                "upgraded server failed HTTP health probe on {target} ({max_failures} attempts): {err}"
+            );
+            warn!(
+                component = plan.component.as_str(),
+                pid = child.pid(),
+                "{detail}"
+            );
+            let _ = child.stop_and_wait(config.stop_grace_ms);
+            let uptime_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            record_crash_in_snapshot(shared, Some(child.pid()), uptime_ms, None, detail.clone());
+            return Some(handle_pending_or_active_failure(
+                store,
+                plan,
+                shared,
+                control_tracker,
+                updater,
+                on_rollback,
+                detail,
+            ));
+        }
+        lifecycle.consecutive_health_failures = 0;
+    }
+
+    if let Some(slot_id) = plan.slot_id.as_ref() {
+        if let Err(error) = store.commit_healthy(plan.component, slot_id) {
+            let _ = child.stop_and_wait(config.stop_grace_ms);
+            return Some(CycleOutcome::TerminalFailure(error.to_string()));
+        }
+        info!(
+            component = plan.component.as_str(),
+            %slot_id,
+            "committed healthy pending slot as active"
+        );
+    }
+    lifecycle.pending_committed = true;
+    schedule_next_health_probe(lifecycle, config);
+    persist_last_known_bind(store, plan.component, degraded_server);
+    refresh_slot_pointers(shared, store, plan.component);
+    if let Some(updater) = updater {
+        updater.mark_apply_succeeded();
+    }
+    shared.update(|snapshot| snapshot.phase = ComponentPhase::Running);
+    control_tracker.complete(shared);
+    None
+}
+
+fn poll_running_http_health(
+    config: &ComponentConfig,
+    plan: &LaunchPlan,
+    child: &mut ManagedChild,
+    started_at: Instant,
+    lifecycle: &mut ChildLifecycleState,
+    shared: &Arc<SharedWorkerState>,
+) -> Option<CycleOutcome> {
+    let probe_addr = config.health_probe_addr?;
+    if lifecycle
+        .next_health_probe_at
+        .is_some_and(|next| Instant::now() < next)
+    {
+        return None;
+    }
+    let target = local_probe_addr_for_bind(probe_addr);
+    match probe_http_health(target, DEFAULT_HEALTH_PROBE_TIMEOUT) {
+        Ok(()) => {
+            lifecycle.consecutive_health_failures = 0;
+            schedule_next_health_probe(lifecycle, config);
+            None
+        }
+        Err(err) => {
+            lifecycle.consecutive_health_failures =
+                lifecycle.consecutive_health_failures.saturating_add(1);
+            let max_failures = config.health_probe_max_failures.max(1);
+            warn!(
+                component = plan.component.as_str(),
+                pid = child.pid(),
+                failures = lifecycle.consecutive_health_failures,
+                max_failures,
+                %err,
+                "live HTTP health probe failed"
+            );
+            if lifecycle.consecutive_health_failures < max_failures {
+                schedule_next_health_probe(lifecycle, config);
+                return None;
+            }
+            let detail = format!(
+                "server failed {max_failures} consecutive HTTP health probes on {target}: {err}"
+            );
+            let _ = child.stop_and_wait(config.stop_grace_ms);
+            let uptime_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            record_crash_in_snapshot(shared, Some(child.pid()), uptime_ms, None, detail.clone());
+            Some(CycleOutcome::UnhealthyHealthProbe(detail))
+        }
+    }
 }
 
 #[expect(
@@ -1605,6 +1878,7 @@ fn handle_child_exit(
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
+    on_rollback: Option<&RollbackCallback>,
 ) -> CycleOutcome {
     if status == ChildExitStatus::RestartRequested {
         info!(
@@ -1657,6 +1931,7 @@ fn handle_child_exit(
             shared,
             control_tracker,
             updater,
+            on_rollback,
             detail,
         );
     }
@@ -1683,6 +1958,7 @@ fn handle_pending_or_active_failure(
     shared: &Arc<SharedWorkerState>,
     control_tracker: &mut ControlTracker,
     updater: Option<&SharedUpdateState>,
+    on_rollback: Option<&RollbackCallback>,
     detail: String,
 ) -> CycleOutcome {
     if plan.is_pending_probation {
@@ -1695,7 +1971,7 @@ fn handle_pending_or_active_failure(
             snapshot.pid = None;
             snapshot.last_error = Some(detail.clone());
         });
-        match store.rollback_failed_pending(plan.component) {
+        match store.rollback_failed_pending_with_reason(plan.component, &detail) {
             Ok(Some(outcome)) => {
                 warn!(
                     component = plan.component.as_str(),
@@ -1707,6 +1983,9 @@ fn handle_pending_or_active_failure(
                 shared.update(|snapshot| {
                     snapshot.rollback_count = snapshot.rollback_count.saturating_add(1);
                 });
+                if let Some(callback) = on_rollback {
+                    callback.notify(&outcome.notice);
+                }
                 return CycleOutcome::RestartRequestedByHost;
             }
             Ok(None) => return CycleOutcome::BackoffThenRestart,
@@ -1933,13 +2212,17 @@ fn try_post_probation_rollback(
     config: &ComponentConfig,
     launch_policy: &LaunchPolicy,
     shared: &Arc<SharedWorkerState>,
+    reason: &str,
+    on_rollback: Option<&RollbackCallback>,
 ) -> bool {
     let now_unix_secs = current_unix_time_ms() / 1_000;
     let outcome = match store.rollback_post_probation_active(
         config.component,
         launch_policy,
+        config.fallback_binary.as_deref(),
         now_unix_secs,
         config.post_probation_rollback_window_secs,
+        reason,
     ) {
         Ok(Some(outcome)) => outcome,
         Ok(None) => return false,
@@ -1956,13 +2239,16 @@ fn try_post_probation_rollback(
         component = config.component.as_str(),
         quarantined = %outcome.quarantined_slot,
         fallback = ?outcome.fallback_active,
-        "recently promoted active slot crash-looped; rolled back to previous slot"
+        "recently promoted active slot became unhealthy; downgraded to previous version"
     );
     refresh_slot_pointers(shared, store, config.component);
     shared.update(|snapshot| {
         snapshot.phase = ComponentPhase::RollingBack;
         snapshot.rollback_count = snapshot.rollback_count.saturating_add(1);
     });
+    if let Some(callback) = on_rollback {
+        callback.notify(&outcome.notice);
+    }
     true
 }
 

@@ -50,6 +50,8 @@ pub const MAX_RETAINED_UNREFERENCED_SLOTS: usize = 2;
 /// Default window after promotion during which a crash loop triggers automatic rollback (24 hours).
 pub const DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS: u64 = 24 * 60 * 60;
 
+const MAX_ROLLBACK_REASON_CHARS: usize = 256;
+
 const STATE_FILE_NAME: &str = "supervisor-state.json";
 const STATE_LOCK_FILE_NAME: &str = "supervisor-state.lock";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -259,6 +261,9 @@ pub struct ComponentSlotState {
     /// Bounded list of content-addressed slot IDs quarantined after failed probation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<SlotId>,
+    /// Unsent notice recorded when an automatic upgrade downgrade occurred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_rollback_notice: Option<RollbackNotice>,
     /// SHA-256 hex digest of the installed fallback binary last observed at supervisor startup.
     ///
     /// When a fresh installer replaces the fallback binary on disk, the changed digest supersedes
@@ -411,6 +416,22 @@ pub struct LaunchPlan {
     pub is_pending_probation: bool,
 }
 
+/// Persisted notice of an automatic upgrade downgrade waiting for KeepPeek Plus notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackNotice {
+    /// Unique identifier for idempotent notification delivery and clearing.
+    pub notice_id: String,
+    /// Quarantined slot identifier that failed startup, health checks, or crash-looped.
+    pub failed_slot: SlotId,
+    /// Restored slot identifier, or `None` when downgraded to the installed fallback binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_slot: Option<SlotId>,
+    /// Short bounded explanation of why the automatic downgrade triggered.
+    pub reason: String,
+    /// Whole-second Unix timestamp when the automatic downgrade occurred.
+    pub occurred_at_unix_secs: u64,
+}
+
 /// Outcome returned when rolling back a failed pending upgrade.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackOutcome {
@@ -418,6 +439,8 @@ pub struct RollbackOutcome {
     pub quarantined_slot: SlotId,
     /// Fallback active slot remaining after rollback, if any.
     pub fallback_active: Option<SlotId>,
+    /// Persisted notification record describing this automatic downgrade.
+    pub notice: RollbackNotice,
 }
 
 /// Outcome returned when reconciling an installed fallback binary against persisted slot state.
@@ -1117,11 +1140,12 @@ impl SlotStore {
         Ok(state)
     }
 
-    /// Quarantines a recently promoted `active` slot that crash-loops within `window_secs` and
-    /// restores the verified `previous` slot.
+    /// Quarantines a recently promoted `active` slot that crash-loops or becomes unhealthy within
+    /// `window_secs`, downgrading to a verified `previous` slot or installed `fallback_binary`.
     ///
-    /// Returns `Ok(None)` when `window_secs` is zero, promotion age exceeds `window_secs`, no
-    /// distinct verified `previous` slot exists, or `active` was not recently promoted.
+    /// Returns `Ok(None)` when `window_secs` is zero, promotion age exceeds `window_secs`, `active`
+    /// was not recently promoted, or neither a verified `previous` slot nor a `fallback_binary` is
+    /// available on disk.
     ///
     /// # Errors
     /// Returns [`SlotError`] when loading or saving `supervisor-state.json` fails.
@@ -1129,8 +1153,10 @@ impl SlotStore {
         &self,
         component: ComponentKind,
         policy: &LaunchPolicy,
+        fallback_binary: Option<&Path>,
         now_unix_secs: u64,
         window_secs: u64,
+        reason: &str,
     ) -> Result<Option<RollbackOutcome>, SlotError> {
         if window_secs == 0 {
             return Ok(None);
@@ -1138,41 +1164,67 @@ impl SlotStore {
         let _lock = StateFileLock::acquire(&self.root)?;
         let mut state = self.load_state_unlocked()?;
         let comp = state.component(component);
-        let (Some(active), Some(previous), Some(promoted_at)) = (
-            comp.active.clone(),
-            comp.previous.clone(),
-            comp.active_promoted_at_unix_secs,
-        ) else {
+        let (Some(active), Some(promoted_at)) =
+            (comp.active.clone(), comp.active_promoted_at_unix_secs)
+        else {
             return Ok(None);
         };
-        if active == previous || now_unix_secs.saturating_sub(promoted_at) > window_secs {
+        if now_unix_secs.saturating_sub(promoted_at) > window_secs {
             return Ok(None);
         }
-        if self
-            .verify_published_slot_binary(component, &previous, policy)
-            .is_err()
-        {
+        let verified_previous =
+            comp.previous
+                .clone()
+                .filter(|prev| prev != &active)
+                .filter(|prev| {
+                    self.verify_published_slot_binary(component, prev, policy)
+                        .is_ok()
+                });
+        let can_use_fallback =
+            verified_previous.is_none() && fallback_binary.is_some_and(Path::is_file);
+        if verified_previous.is_none() && !can_use_fallback {
             return Ok(None);
         }
+        let notice = build_rollback_notice(
+            active.clone(),
+            verified_previous.clone(),
+            reason,
+            now_unix_secs,
+        );
         let slot = state.component_mut(component);
         quarantine_slot(slot, active.clone());
-        slot.active = Some(previous.clone());
+        slot.active = verified_previous.clone();
         slot.previous = None;
         slot.active_promoted_at_unix_secs = None;
+        slot.pending_rollback_notice = Some(notice.clone());
         self.save_state_unlocked(&state)?;
         Ok(Some(RollbackOutcome {
             quarantined_slot: active,
-            fallback_active: Some(previous),
+            fallback_active: verified_previous,
+            notice,
         }))
     }
 
-    /// Quarantines the current pending slot immediately and retains the active fallback.
+    /// Quarantines the current pending slot immediately and retains the active or fallback target.
     ///
     /// # Errors
     /// Returns [`SlotError`] when loading or persisting state fails.
     pub fn rollback_failed_pending(
         &self,
         component: ComponentKind,
+    ) -> Result<Option<RollbackOutcome>, SlotError> {
+        self.rollback_failed_pending_with_reason(component, "pending upgrade failed probation")
+    }
+
+    /// Quarantines the current pending slot, retains the active or fallback target, and records a
+    /// [`RollbackNotice`] with `reason`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or persisting state fails.
+    pub fn rollback_failed_pending_with_reason(
+        &self,
+        component: ComponentKind,
+        reason: &str,
     ) -> Result<Option<RollbackOutcome>, SlotError> {
         let _lock = StateFileLock::acquire(&self.root)?;
         let mut state = self.load_state_unlocked()?;
@@ -1182,11 +1234,58 @@ impl SlotStore {
         };
         quarantine_slot(slot, pending.slot.clone());
         let fallback_active = slot.active.clone();
+        let now_unix_secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        let notice = build_rollback_notice(
+            pending.slot.clone(),
+            fallback_active.clone(),
+            reason,
+            now_unix_secs,
+        );
+        slot.pending_rollback_notice = Some(notice.clone());
         self.save_state_unlocked(&state)?;
         Ok(Some(RollbackOutcome {
             quarantined_slot: pending.slot,
             fallback_active,
+            notice,
         }))
+    }
+
+    /// Returns any unsent automatic downgrade [`RollbackNotice`] persisted for `component`.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading `supervisor-state.json` fails.
+    pub fn peek_pending_rollback_notice(
+        &self,
+        component: ComponentKind,
+    ) -> Result<Option<RollbackNotice>, SlotError> {
+        let state = self.load_state()?;
+        Ok(state.component(component).pending_rollback_notice.clone())
+    }
+
+    /// Clears `pending_rollback_notice` for `component` when its `notice_id` matches.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or persisting `supervisor-state.json` fails.
+    pub fn clear_pending_rollback_notice(
+        &self,
+        component: ComponentKind,
+        notice_id: &str,
+    ) -> Result<bool, SlotError> {
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        let slot = state.component_mut(component);
+        let matches = slot
+            .pending_rollback_notice
+            .as_ref()
+            .is_some_and(|notice| notice.notice_id == notice_id);
+        if !matches {
+            return Ok(false);
+        }
+        slot.pending_rollback_notice = None;
+        self.save_state_unlocked(&state)?;
+        Ok(true)
     }
 
     /// Rolls `active` back to `previous` for `component` after verifying integrity under `policy`.
@@ -2006,6 +2105,32 @@ fn publish_content_addressed_slot(
     Ok(())
 }
 
+fn build_rollback_notice(
+    failed_slot: SlotId,
+    restored_slot: Option<SlotId>,
+    reason: &str,
+    occurred_at_unix_secs: u64,
+) -> RollbackNotice {
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let notice_id = format!("rb-{occurred_at_unix_secs}-{}-{seq}", std::process::id());
+    let bounded_reason: String = reason
+        .trim()
+        .chars()
+        .take(MAX_ROLLBACK_REASON_CHARS)
+        .collect();
+    RollbackNotice {
+        notice_id,
+        failed_slot,
+        restored_slot,
+        reason: if bounded_reason.is_empty() {
+            "automatic upgrade downgrade triggered".to_owned()
+        } else {
+            bounded_reason
+        },
+        occurred_at_unix_secs,
+    }
+}
+
 fn quarantine_slot(slot: &mut ComponentSlotState, slot_id: SlotId) {
     if slot.quarantined.contains(&slot_id) {
         return;
@@ -2367,36 +2492,104 @@ mod tests {
             .rollback_post_probation_active(
                 ComponentKind::Core,
                 &policy,
+                None,
                 1_750_000_200 + DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS + 1,
                 DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+                "crash loop",
             )
             .unwrap();
         assert_eq!(outside, None);
 
         // Zero window -> disabled.
         let disabled = store
-            .rollback_post_probation_active(ComponentKind::Core, &policy, 1_750_000_200, 0)
+            .rollback_post_probation_active(
+                ComponentKind::Core,
+                &policy,
+                None,
+                1_750_000_200,
+                0,
+                "crash loop",
+            )
             .unwrap();
         assert_eq!(disabled, None);
 
-        // Exact window boundary -> rolls back to v1 and quarantines v2.
+        // Exact window boundary -> rolls back to v1, quarantines v2, and records RollbackNotice.
         let rolled = store
             .rollback_post_probation_active(
                 ComponentKind::Core,
                 &policy,
+                None,
                 1_750_000_200 + DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
                 DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+                "server failed HTTP health checks",
             )
             .unwrap()
             .expect("must roll back within window");
         assert_eq!(rolled.quarantined_slot, s2.slot_id);
         assert_eq!(rolled.fallback_active, Some(s1.slot_id.clone()));
+        assert_eq!(rolled.notice.failed_slot, s2.slot_id);
+        assert_eq!(rolled.notice.restored_slot, Some(s1.slot_id.clone()));
 
         let after = store.load_state().unwrap();
         assert_eq!(after.core.active, Some(s1.slot_id));
         assert_eq!(after.core.previous, None);
         assert_eq!(after.core.active_promoted_at_unix_secs, None);
         assert!(after.core.quarantined.contains(&s2.slot_id));
+        assert_eq!(
+            store
+                .peek_pending_rollback_notice(ComponentKind::Core)
+                .unwrap()
+                .as_ref()
+                .map(|n| n.notice_id.as_str()),
+            Some(rolled.notice.notice_id.as_str())
+        );
+        assert!(
+            store
+                .clear_pending_rollback_notice(ComponentKind::Core, &rolled.notice.notice_id)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .peek_pending_rollback_notice(ComponentKind::Core)
+                .unwrap(),
+            None
+        );
+
+        // Downgrading when `previous` is None must still fall back to an installed fallback binary.
+        let fallback_bin = dir.join("fallback-keeppeek.exe");
+        fs::write(&fallback_bin, b"installed-fallback").unwrap();
+        let s3 = store
+            .stage_local_binary(
+                ComponentKind::Core,
+                &bin2,
+                ReleaseVersion::new(0, 1, 2),
+                1_750_000_300,
+                1,
+            )
+            .unwrap();
+        // Reset previous to None to simulate upgrading straight from installed fallback binary.
+        let mut state_no_prev = store.load_state().unwrap();
+        state_no_prev.core.active = None;
+        state_no_prev.core.previous = None;
+        store.save_state(&state_no_prev).unwrap();
+        store
+            .commit_healthy_at(ComponentKind::Core, &s3.slot_id, 1_750_000_310)
+            .unwrap();
+        let fallback_rolled = store
+            .rollback_post_probation_active(
+                ComponentKind::Core,
+                &policy,
+                Some(&fallback_bin),
+                1_750_000_400,
+                DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+                "unhealthy after upgrade",
+            )
+            .unwrap()
+            .expect("must downgrade to installed fallback binary when previous slot is None");
+        assert_eq!(fallback_rolled.quarantined_slot, s3.slot_id);
+        assert_eq!(fallback_rolled.fallback_active, None);
+        assert_eq!(fallback_rolled.notice.restored_slot, None);
+        assert_eq!(store.load_state().unwrap().core.active, None);
 
         store.record_last_known_bind("127.0.0.1:9091").unwrap();
         assert_eq!(

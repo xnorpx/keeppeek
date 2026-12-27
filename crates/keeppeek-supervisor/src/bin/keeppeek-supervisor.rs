@@ -19,7 +19,9 @@ use keeppeek_supervisor::control::{
     ControlAction, LiveSupervisorStatus, is_supervisor_running, read_live_status,
     wait_for_control_completion, write_control_request,
 };
-use keeppeek_supervisor::degraded::DegradedServerConfig;
+use keeppeek_supervisor::degraded::{
+    DegradedServerConfig, local_probe_addr_for_bind, resolve_degraded_bind_addr,
+};
 use keeppeek_supervisor::fetch::{
     ComponentReleaseSource, RemoteUpdateOptions, check_remote_channel, fetch_and_stage_remote,
 };
@@ -502,6 +504,13 @@ fn run_supervisor(args: RunArgs) -> Result<(), String> {
 
     let config_path_for_degraded = args.config.clone();
     if let Some(path) = args.config {
+        let last_known = SlotStore::new(&supervisor_config.root)
+            .load_state()
+            .ok()
+            .and_then(|state| state.last_known_bind);
+        let bind_addr =
+            resolve_degraded_bind_addr(None, Some(path.as_path()), last_known.as_deref());
+        supervisor_config.core.health_probe_addr = Some(local_probe_addr_for_bind(bind_addr));
         supervisor_config.auto_update.config_path = Some(path.clone());
         supervisor_config.core.args.push(OsString::from("--config"));
         supervisor_config.core.args.push(path.into_os_string());

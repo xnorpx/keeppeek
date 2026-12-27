@@ -431,6 +431,55 @@ pub fn resolve_host_port(host: &str, port: u16) -> Option<SocketAddr> {
     (trimmed, port).to_socket_addrs().ok()?.next()
 }
 
+/// Converts a server listen address into a connectable local HTTP health probe address.
+#[must_use]
+pub const fn local_probe_addr_for_bind(bind_addr: SocketAddr) -> SocketAddr {
+    match bind_addr {
+        SocketAddr::V4(v4) if v4.ip().is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), v4.port())
+        }
+        SocketAddr::V6(v6) if v6.ip().is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), v6.port())
+        }
+        other => other,
+    }
+}
+
+/// Probes `addr` with a bounded HTTP/1.1 `GET /` request and accepts any `2xx` or `3xx` status.
+///
+/// # Errors
+/// Returns a concise reason when connecting, writing, reading, or status validation fails.
+pub fn probe_http_health(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).map_err(|error| format!("connect: {error}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|error| format!("write: {error}"))?;
+    let _ = stream.flush();
+
+    let mut buffer = [0_u8; 128];
+    let read_bytes = stream
+        .read(&mut buffer)
+        .map_err(|error| format!("read: {error}"))?;
+    if read_bytes == 0 {
+        return Err("empty HTTP response".to_owned());
+    }
+    let header_line = String::from_utf8_lossy(&buffer[..read_bytes]);
+    let status_line = header_line.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|token| token.parse::<u16>().ok())
+        .ok_or_else(|| format!("malformed HTTP status line: {status_line:?}"))?;
+    if (200..400).contains(&status_code) {
+        Ok(())
+    } else {
+        Err(format!("unhealthy HTTP status {status_code}"))
+    }
+}
+
 /// Loads sibling `secrets.toml` values leniently for redaction and `KEEPPEEK_ACCESS_KEY` lookup.
 #[must_use]
 pub fn load_lenient_secrets_and_access_key(config_path: &Path) -> (Vec<String>, Option<String>) {

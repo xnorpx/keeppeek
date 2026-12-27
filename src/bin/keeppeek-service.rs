@@ -25,16 +25,19 @@ mod service {
     use keeppeek::{
         config::{self, ServiceBootstrapConfig},
         logging::{LoggingService, initialize_service_logging},
+        notifications::cloud as cloud_alerts,
     };
     use keeppeek_supervisor::degraded::{
         DegradedHttpServer, DegradedReason, DegradedReport, DegradedServerConfig, SlotSummary,
         TextRedactor, current_utc_timestamp, load_lenient_secrets_and_access_key,
-        read_sanitized_log_tail, resolve_degraded_bind_addr, resolve_host_port,
-        scrub_diagnostic_text,
+        local_probe_addr_for_bind, read_sanitized_log_tail, resolve_degraded_bind_addr,
+        resolve_host_port, scrub_diagnostic_text,
     };
     use keeppeek_supervisor::manifest::ComponentKind;
     use keeppeek_supervisor::slots::SlotStore;
-    use keeppeek_supervisor::supervisor::{ComponentPhase, SupervisorConfig, SupervisorHandle};
+    use keeppeek_supervisor::supervisor::{
+        ComponentPhase, RollbackCallback, SupervisorConfig, SupervisorHandle,
+    };
     use tracing::{error, info};
     use tracing_subscriber::prelude::*;
     use windows_service::{
@@ -172,13 +175,19 @@ mod service {
                 );
             }
         };
-        drive_started_supervisor(status_handle, &mut supervisor, stopping)
+        drive_started_supervisor(
+            status_handle,
+            &mut supervisor,
+            stopping,
+            &bootstrap.config_path,
+        )
     }
 
     fn drive_started_supervisor(
         status_handle: &ServiceStatusHandle,
         supervisor: &mut SupervisorHandle,
         stopping: &AtomicBool,
+        config_path: &Path,
     ) -> u32 {
         let initial_degraded = match wait_for_initial_readiness(status_handle, supervisor, stopping)
         {
@@ -201,7 +210,7 @@ mod service {
             stop_supervisor_with_checkpoints(status_handle, supervisor, 1);
             return 1;
         }
-        monitor_running_service(supervisor, stopping, initial_degraded);
+        monitor_running_service(supervisor, stopping, initial_degraded, config_path);
         stop_supervisor_with_checkpoints(status_handle, supervisor, 0);
         0
     }
@@ -258,17 +267,33 @@ mod service {
         supervisor: &SupervisorHandle,
         stopping: &AtomicBool,
         initially_degraded: bool,
+        config_path: &Path,
     ) {
-        let mut in_degraded = initially_degraded;
+        let mut in_degraded = false;
+        let mut notify_initial_degraded = initially_degraded;
         while !stopping.load(Ordering::Acquire) {
             let core = supervisor.snapshot().core;
             match core.phase {
-                ComponentPhase::Failed if !in_degraded => {
+                ComponentPhase::Failed if !in_degraded || notify_initial_degraded => {
+                    notify_initial_degraded = false;
+                    in_degraded = true;
                     error!(
                         detail = ?core.last_error,
                         "supervised KeepPeek child entered degraded diagnostic mode"
                     );
-                    in_degraded = true;
+                    let summary = core
+                        .last_error
+                        .unwrap_or_else(|| "KeepPeek entered degraded mode".to_owned());
+                    spawn_direct_keeppeek_plus_alert(
+                        config_path.to_path_buf(),
+                        None,
+                        "KeepPeek Service Degraded".to_owned(),
+                        summary,
+                        format!(
+                            "degraded-{}",
+                            keeppeek_supervisor::control::current_unix_time_ms()
+                        ),
+                    );
                 }
                 ComponentPhase::Running if in_degraded => {
                     info!("supervised KeepPeek child recovered from degraded mode");
@@ -302,6 +327,13 @@ mod service {
             redactor.as_ref(),
             reason,
             detail,
+        );
+        spawn_direct_keeppeek_plus_alert(
+            bootstrap.config_path.clone(),
+            None,
+            "KeepPeek Service Degraded".to_owned(),
+            format!("{}: {detail}", reason.headline()),
+            format!("degraded-{}", reason.as_str()),
         );
         if set_status(
             status_handle,
@@ -417,6 +449,31 @@ mod service {
         supervisor.core.hide_console_window = true;
 
         let (_, access_key) = load_lenient_secrets_and_access_key(&bootstrap.config_path);
+        let state = SlotStore::new(supervisor_root)
+            .load_state()
+            .unwrap_or_default();
+        let resolved_bind = resolve_degraded_bind_addr(
+            bootstrap_bind_addr(bootstrap),
+            Some(&bootstrap.config_path),
+            state.last_known_bind.as_deref(),
+        );
+        supervisor.core.health_probe_addr = Some(local_probe_addr_for_bind(resolved_bind));
+        let alert_config_path = bootstrap.config_path.clone();
+        let alert_root = supervisor_root.to_path_buf();
+        supervisor.on_automatic_rollback = Some(RollbackCallback::new(move |notice| {
+            let (title, summary) = cloud_alerts::format_rollback_alert(
+                notice.failed_slot.as_str(),
+                notice.restored_slot.as_ref().map(|slot| slot.as_str()),
+                &notice.reason,
+            );
+            spawn_direct_keeppeek_plus_alert(
+                alert_config_path.clone(),
+                Some((alert_root.clone(), notice.notice_id.clone())),
+                title,
+                summary,
+                notice.notice_id.clone(),
+            );
+        }));
         supervisor.degraded_server = Some(DegradedServerConfig {
             bind_addr: bootstrap_bind_addr(bootstrap),
             config_path: Some(bootstrap.config_path.clone()),
@@ -426,6 +483,37 @@ mod service {
             access_key,
         });
         supervisor
+    }
+
+    fn spawn_direct_keeppeek_plus_alert(
+        config_path: PathBuf,
+        clear_on_accept: Option<(PathBuf, String)>,
+        title: String,
+        summary: String,
+        event_id: String,
+    ) {
+        let _ = std::thread::Builder::new()
+            .name("keeppeek-service-alert".to_owned())
+            .spawn(move || {
+                match cloud_alerts::send_direct_system_alert(
+                    &config_path,
+                    &title,
+                    &summary,
+                    &event_id,
+                ) {
+                    Ok(true) => {
+                        if let Some((root, notice_id)) = clear_on_accept {
+                            let _ = SlotStore::new(&root)
+                                .clear_pending_rollback_notice(ComponentKind::Core, &notice_id);
+                        }
+                        info!(event_id = %event_id, "sent KeepPeek Plus alert notification");
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        error!(%error, "unable to send direct KeepPeek Plus alert notification");
+                    }
+                }
+            });
     }
 
     fn bootstrap_bind_addr(bootstrap: &ServiceBootstrapConfig) -> Option<SocketAddr> {
