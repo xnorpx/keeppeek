@@ -513,6 +513,9 @@ impl Worker {
             self.counts.ignored = self.counts.ignored.saturating_add(1);
         }
         if let Some(events) = &self.events {
+            if let Some((kind, active)) = outcome.live_hint {
+                events.record_live_hint(self.camera.ip, kind, active, received);
+            }
             for change in &outcome.changes {
                 if let KeepPeekEvent::TimelineEventStarted { event } = change {
                     events.record_kind(self.camera.ip, &event.kind);

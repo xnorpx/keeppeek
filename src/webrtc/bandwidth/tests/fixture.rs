@@ -309,6 +309,7 @@ impl SharedFixture {
                 true,
                 now,
                 &mut self.media.permits,
+                None,
             )
             .unwrap();
             assert!(result.data_messages.is_empty());

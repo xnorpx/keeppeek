@@ -212,6 +212,8 @@ impl ReolinkLoop {
         let mut started_ids = Vec::with_capacity(4);
         let mut received_alarm = false;
         let mut received_active_alarm = false;
+        let mut received_live_active = false;
+        let mut live_hint_flags: u16 = 0;
         let mut received_motion_state = false;
         let mut saw_visitor = false;
         for data in events {
@@ -220,6 +222,10 @@ impl ReolinkLoop {
             }
             received_alarm = true;
             received_motion_state |= alarm_carries_non_visitor_state(data);
+            for kind in alarm_event_kinds(data, true) {
+                received_live_active = true;
+                live_hint_flags |= crate::webrtc::stream_metadata::hint_flag_from_kind(&kind);
+            }
             for kind in alarm_event_kinds(data, record_motion) {
                 received_active_alarm = true;
                 if kind == "doorbell_press" {
@@ -240,6 +246,15 @@ impl ReolinkLoop {
                 let event_id = self.emit_alarm_started(kind.clone(), now_ms);
                 active.insert(kind, event_id.clone());
                 started_ids.push(event_id);
+            }
+        }
+        if received_alarm {
+            if received_live_active {
+                self.health
+                    .events
+                    .set_live_hints(self.camera_ip, live_hint_flags, now);
+            } else if received_motion_state {
+                self.health.events.set_live_hints(self.camera_ip, 0, now);
             }
         }
         if received_alarm && !saw_visitor {
@@ -1143,5 +1158,64 @@ mod vendor_event_policy {
             10_000,
         );
         assert!(active.is_empty());
+    }
+
+    #[test]
+    fn generic_motion_updates_live_hints_even_when_persistence_disabled() {
+        let (sent, received) = mpsc::sync_channel(8);
+        let camera = camera_loop(sent);
+        let live_metadata = crate::webrtc::stream_metadata::LiveMetadataStore::default();
+        camera
+            .health
+            .events
+            .set_live_metadata(live_metadata.clone());
+        configure_events(&camera, EventMode::Auto);
+
+        let mut active = HashMap::new();
+        let mut press = super::DoorbellPressState::default();
+        let t0 = Instant::now();
+        let motion = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "MD".try_into().unwrap(),
+            ..Default::default()
+        };
+        let started = camera.record_alarm_events_at(
+            std::slice::from_ref(&motion),
+            false,
+            &mut active,
+            &mut press,
+            t0,
+            1_000,
+        );
+        assert!(started.is_empty());
+        assert!(active.is_empty());
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        let rtp_meta = live_metadata.snapshot_for_rtp(camera.camera_ip, true, t0);
+        assert!(rtp_meta.hints_present);
+        assert_eq!(
+            rtp_meta.hint_flags,
+            crate::webrtc::stream_metadata::HINT_MOTION
+        );
+
+        let idle = reo_proto::alarm::AlarmEventData {
+            channel: 2,
+            status: "none".try_into().unwrap(),
+            ..Default::default()
+        };
+        camera.record_alarm_events_at(
+            std::slice::from_ref(&idle),
+            false,
+            &mut active,
+            &mut press,
+            t0 + Duration::from_secs(1),
+            2_000,
+        );
+        let cleared =
+            live_metadata.snapshot_for_rtp(camera.camera_ip, true, t0 + Duration::from_secs(1));
+        assert_eq!(cleared.hint_flags, 0);
     }
 }

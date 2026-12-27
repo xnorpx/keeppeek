@@ -371,3 +371,147 @@ fn independent_historical_delivery_remains_available_under_its_existing_access_p
     }
     panic!("independently authorized stored data did not reach the viewer");
 }
+
+#[test]
+fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
+    let mut pair = NegotiatedPeers::new();
+    let mut media = ApiMediaRuntime::default();
+    let expected_meta = stream_metadata::StreamMetadata {
+        audio_present: true,
+        sound_activity: true,
+        hints_present: true,
+        hint_flags: stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON,
+        audio_level_dbov: 28,
+    };
+    let frame = MediaFrame {
+        codec: VideoCodec::H264,
+        is_keyframe: true,
+        timestamp: Some(Duration::from_secs(1)),
+        received_at: pair.now,
+        data: test_media_frame_data(MediaFrameData {
+            permit: None,
+            ..MediaFrameData::new(Bytes::from_static(&[0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21]))
+        }),
+    };
+    assert!(
+        write_frame_with_metadata(
+            &mut pair.server,
+            Some(pair.video_mid),
+            &frame,
+            &mut MediaClock::default(),
+            None,
+            &mut media.permits,
+            Some(expected_meta),
+        )
+        .unwrap()
+    );
+    // Loud G.711 A-law sample (0x00) produces non-silent RFC 6464 audio level.
+    let (audio_tx, audio_rx) = bounded(1);
+    audio_tx
+        .send(GuardedMedia {
+            timing: None,
+            value: WebRtcAudioFrame {
+                codec: WebRtcAudioCodec::G711Alaw,
+                sample_rate_hz: 8000,
+                channel_count: 1,
+                duration: Some(Duration::from_millis(20)),
+                timestamp: Some(Duration::from_secs(1)),
+                received_at: pair.now,
+                data: Bytes::copy_from_slice(&[0x00; 160]),
+            },
+            permit: None,
+        })
+        .unwrap();
+    let mut audio_track = AudioTrackRuntime {
+        track_id: TrackId::parse("audio".into()).unwrap(),
+        rx: audio_rx,
+        source: Source {
+            camera_ip: Ipv4Addr::LOCALHOST.into(),
+            stream: StreamKind::Main,
+        },
+        timing: live_timing::Queue::new(Arc::default()),
+        clock: live_timing::AudioClock::default(),
+        delivery: TrackDelivery::Rtp(pair.audio_mid),
+        aac_specific_config: None,
+        aac_to_opus: None,
+    };
+    assert!(
+        drive_audio_track_runtime(
+            &mut pair.server,
+            &mut audio_track,
+            true,
+            pair.now,
+            &mut media.permits,
+        )
+        .unwrap()
+        .wrote_media
+    );
+
+    let mut saw_video_exts = false;
+    let mut saw_audio_level = false;
+    for _ in 0..250 {
+        pair.step();
+        for event in &pair.events {
+            if let Event::MediaData(media) = event {
+                let has_dd = media
+                    .ext_vals
+                    .user_values
+                    .get::<dependency_descriptor::DependencyDescriptor>()
+                    .is_some();
+                let meta = media
+                    .ext_vals
+                    .user_values
+                    .get::<stream_metadata::StreamMetadata>()
+                    .copied();
+                if media.mid == pair.video_mid && has_dd && meta == Some(expected_meta) {
+                    saw_video_exts = true;
+                }
+                if media.mid == pair.audio_mid && media.ext_vals.audio_level.is_some() {
+                    saw_audio_level = true;
+                }
+            }
+        }
+        if saw_video_exts && saw_audio_level {
+            return;
+        }
+    }
+    panic!(
+        "expected DD + StreamMetadata on video ({saw_video_exts}) and RFC 6464 audio level on audio ({saw_audio_level})"
+    );
+}
+
+#[test]
+fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
+    let store = stream_metadata::LiveMetadataStore::default();
+    let ip: IpAddr = "192.0.2.90".parse().unwrap();
+    let now = Instant::now();
+    store.set_camera_hints(
+        ip,
+        stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON,
+        now,
+    );
+    store.record_audio_level(ip, 22, true, now);
+
+    let allowed = store.snapshot_for_rtp(ip, true, now);
+    assert!(allowed.hints_present);
+    assert!(allowed.audio_present);
+    assert_eq!(
+        allowed.hint_flags,
+        stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON
+    );
+
+    let masked_rtp = store.snapshot_for_rtp(ip, false, now);
+    assert_eq!(masked_rtp, stream_metadata::StreamMetadata::silenced());
+    let masked_notif = store.snapshot_for_notification(ip, "cam-90", false, now, 123);
+    assert!(masked_notif.active_hints.is_empty());
+    assert!(!masked_notif.audio_present);
+    assert!(!masked_notif.sound_activity);
+    assert_eq!(
+        masked_notif.audio_level_dbov,
+        u32::from(stream_metadata::AUDIO_LEVEL_SILENCE_DBOV)
+    );
+
+    store.clear_camera(ip);
+    let cleared = store.snapshot_for_rtp(ip, true, now);
+    assert_eq!(cleared, stream_metadata::StreamMetadata::silenced());
+}

@@ -37,9 +37,16 @@ from keeppeek_client import (
 from rtp_video import (
     DD_EXTENSION_ID,
     DD_EXTENSION_URI,
+    HINT_MOTION,
+    HINT_PERSON,
+    STREAM_METADATA_EXTENSION_ID,
+    STREAM_METADATA_EXTENSION_URI,
     DependencyDescriptor,
     RtpVideoAssembler,
+    StreamMetadata,
+    parse_stream_metadata_extension,
     register_aiortc_video_extensions,
+    serialize_stream_metadata_extension,
 )
 
 
@@ -168,6 +175,42 @@ def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None
         frame_number=42,
     )
     assert isinstance(HeaderExtensions(), HeaderExtensions)
+
+    meta_map = HeaderExtensionsMap()
+    meta_map.configure(
+        RTCRtpParameters(
+            headerExtensions=[
+                RTCRtpHeaderExtensionParameters(id=1, uri="urn:ietf:params:rtp-hdrext:sdes:mid"),
+                RTCRtpHeaderExtensionParameters(id=DD_EXTENSION_ID, uri=DD_EXTENSION_URI),
+                RTCRtpHeaderExtensionParameters(
+                    id=STREAM_METADATA_EXTENSION_ID, uri=STREAM_METADATA_EXTENSION_URI
+                ),
+            ]
+        )
+    )
+    meta = StreamMetadata(
+        audio_present=True,
+        sound_activity=True,
+        hints_present=True,
+        hint_flags=HINT_MOTION | HINT_PERSON,
+        audio_level_dbov=28,
+    )
+    meta_pkt = RtpPacket(
+        payload_type=96, sequence_number=13, timestamp=9000, ssrc=1, payload=b"\x65"
+    )
+    meta_pkt.extensions.mid = "0"
+    meta_pkt.extensions.dependency_descriptor = DependencyDescriptor(True, True, True, 43)
+    meta_pkt.extensions.stream_metadata = meta
+    meta_reparsed = RtpPacket.parse(meta_pkt.serialize(meta_map), meta_map)
+    assert meta_reparsed.extensions.dependency_descriptor == DependencyDescriptor(
+        True, True, True, 43
+    )
+    assert meta_reparsed.extensions.stream_metadata == meta
+    assert parse_stream_metadata_extension(b"\x01\x00\x00\x7f") is None
+    assert parse_stream_metadata_extension(b"\x10\x00") is None
+    assert serialize_stream_metadata_extension(
+        StreamMetadata(False, True, False, HINT_MOTION, 10)
+    ) == bytes([0x10, 0x00, 0x00, 0x7F])
 
     h264 = RtpVideoAssembler()
     t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)

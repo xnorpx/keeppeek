@@ -46,6 +46,10 @@ impl Pending {
 }
 
 impl CameraUpdates {
+    pub(super) fn contains(&self, source_id: &str) -> bool {
+        self.state.lock().unwrap().visible.contains_key(source_id)
+    }
+
     pub(super) fn has_work(&self) -> bool {
         self.has_work.load(Ordering::Acquire)
     }

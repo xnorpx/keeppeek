@@ -87,9 +87,19 @@ message Notification {
     CameraUpdated camera_updated = 11;
     TalkbackState talkback_state = 17;
     LogStreamEvent log_stream_event = 18;
+    LiveStreamMetadata live_stream_metadata = 19;
   }
   reserved 5, 8, 12, 13, 14, 15;
   reserved "publication_state", "group_state", "source_session_added", "source_session_removed", "group_member_changed", "publication_control";
+}
+
+message LiveStreamMetadata {
+  string source_id = 1;
+  repeated string active_hints = 2;
+  bool audio_present = 3;
+  bool sound_activity = 4;
+  uint32 audio_level_dbov = 5;
+  int64 updated_at_ms = 6;
 }
 
 message LogEntry {

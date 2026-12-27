@@ -956,44 +956,38 @@ server from runaway producers:
 
 ## Media over data channels
 
-Media over data channels is the fallback when RTP delivery is unavailable or restricted. It uses
-either `reliable-data` or `unreliable-data`, as selected in `MediaDataDelivery`. Unreliable
-delivery can lose, duplicate, and reorder messages; reliable delivery preserves ordered messages.
+Live video always uses RTP with the AOM Dependency Descriptor header extension. Data-channel live
+video (`Message.video`) is removed.
 
-`MediaDataDelivery` establishes one `stream_binding_id` on the reliable control channel. It
-contains the binary channel, selected `CodecDescriptor`, complete `MediaDataFormat`, and initial
-`configuration_revision`. The stream binding identifies every later `AudioDataFrame` or
-`VideoDataFrame`; a frame is invalid on a channel other than the one named by its binding.
+Live media over data channels carries AAC audio on `reliable-data` when RTP audio delivery is
+unavailable. `MediaDataDelivery` establishes one `stream_binding_id` on the reliable control
+channel with the selected `CodecDescriptor`, `MediaDataFormat`, and initial
+`configuration_revision`. Every `AudioDataFrame` must arrive on the channel named by its binding.
 
-When a server-delivered stream changes codec configuration, the server sends a complete
+When a server-delivered audio stream changes codec configuration, the server sends a complete
 `MediaDataConfiguration` on `control-channel` with a higher `configuration_revision` before it
-sends frames using that revision. A client-published media-data stream fixes its configuration
-through `StartPublication.format`; it must stop and start a new publication to change that format.
-A frame always includes the configuration revision needed to decode it.
+sends frames using that revision. A frame always includes the configuration revision needed to
+decode it.
 
 A reliable live AAC listener schedules decoded blocks from the presentation timestamps on the
 active binding. A saved audio delay changes those timestamps on the first frame under the new
 policy, including sources without a usable RTP timestamp. This preserves the correction when the
 browser has already queued decoded audio.
 
-Each binary SCTP message carrying audio contains a `Message.audio.frame` value. `frame_id` is the
-monotonically increasing audio frame number within its stream binding. `timestamp_us` is the
-presentation timestamp, and `duration_us` is the frame duration. For AAC,
-`CodecDescriptor.name` is `aac`, `AudioDataFormat.decoder_config` contains the MPEG-4
-AudioSpecificConfig, and the reassembled payload is exactly one raw AAC access unit without an
-ADTS header.
+Each binary SCTP message carrying live audio contains a `Message.audio.frame` value. `frame_id` is
+the monotonically increasing audio frame number within its stream binding. `timestamp` is the
+presentation timestamp, and `duration` is the frame duration. For AAC, `CodecDescriptor.name` is
+`aac`, `AudioDataFormat.decoder_config` contains the MPEG-4 AudioSpecificConfig, and the
+reassembled payload is exactly one raw AAC access unit without an ADTS header.
 
-Each binary SCTP message carrying video contains a `Message.video.frame` value. `frame_id` is the
-monotonically increasing video frame number within its stream binding. `timestamp_us` is the
-presentation timestamp. When `decode_timestamp_us` is absent, it equals `timestamp_us`; otherwise
-it is the frame's decode timestamp. `key_frame` identifies a random-access frame.
+`VideoDataFrame` is used only inside `StoredMediaKeyFrame` for recorded replay, scrub, and review
+over SCTP (`stored-media` or `stored-media-scrub`).
 
 Large encoded access units may be fragmented across multiple data-channel messages. All fragments
 of one frame have the same stream binding, frame ID, and configuration revision;
 `fragment_index` runs from zero through `fragment_count - 1`. Receivers concatenate fragments in
 index order. A receiver drops the whole frame when any fragment is missing, duplicated,
-inconsistent, or cannot be decoded. After losing a video frame, a decoder waits for a later key
-frame before resuming output.
+inconsistent, or cannot be decoded.
 
 ## Stored media
 
@@ -2174,12 +2168,36 @@ every ~10 minutes.
   detector when set; when omitted or `"motion"`, it toggles base motion detection. Unsupported
   detector toggles reject with `UNAVAILABLE`.
 
-## Live Video Dependency Descriptor RTP Extension
+## Live Video Dependency Descriptor and Stream Metadata RTP Extensions
 
-Live RTP video streams carry the AOM Dependency Descriptor (`https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension`) negotiated in SDP (`extmap` URI
-`https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension`). KeepPeek
-writes `frame_number` alongside active/start/end frame flags on H.264 and H.265 RTP packets so
-analytics and browser consumers correlate decoded RTP frames without DataChannel video transport.
+Live RTP video streams always use RTP and carry the AOM Dependency Descriptor
+(`https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension`,
+negotiated at RFC 8285 ID `12`). KeepPeek writes `frame_number` alongside active/start/end frame
+flags on H.264 and H.265 RTP packets so analytics and browser consumers correlate decoded RTP frames
+without DataChannel live video transport.
+
+Live RTP audio packets carry RFC 6464 audio levels (`urn:ietf:params:rtp-hdrext:ssrc-audio-level`,
+standard ID `10`) with dBov attenuation (`0..=127`) and a voice-activity flag when camera audio is
+present.
+
+Live RTP video packets also carry the KeepPeek Stream Metadata RFC 8285 one-byte header extension
+(ID `14`, URI `https://keeppeek.dev/rtp-ext/stream-metadata-v1`, fixed 4-byte payload):
+
+- Byte 0: `(1 << 4)` version in the upper nibble; `bit 0 = audio_present`,
+  `bit 1 = sound_activity`, `bit 2 = hints_present`.
+- Bytes 1-2 (`uint16`, big-endian): active camera hint bitmask (`bit 0 = motion`,
+  `bit 1 = person`, `bit 2 = vehicle`, `bit 3 = animal`, `bit 4 = package`,
+  `bit 5 = line_crossing`, `bit 6 = intrusion`, `bit 7 = tamper`, `bit 8 = doorbell_press`).
+- Byte 3: `audio_level_dbov` (`0..=127`; `0` is loudest, `127` is silence or unavailable).
+
+Live hints include generic camera motion even when `record_generic_motion_events = false`, because
+hints are decoupled from persisted `LiveEvent` storage and recording triggers. When camera privacy
+mode is active, KeepPeek clears cached hints and audio levels and fails closed by emitting zeroed
+metadata.
+
+Browser viewers and control-channel clients also receive throttled ephemeral
+`Notification.live_stream_metadata` (`LiveStreamMetadata`, tag `19`) updates over
+`control-channel` with the same privacy fail-closed guarantees.
 
 ## Consolidated Control Commands and Typed Errors
 

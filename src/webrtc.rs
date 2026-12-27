@@ -50,6 +50,8 @@ mod camera_updates;
 pub mod dependency_descriptor;
 mod live_timing;
 mod session_registry;
+#[doc(hidden)]
+pub mod stream_metadata;
 mod subscriptions;
 #[cfg(test)]
 mod transport_privacy_tests;
@@ -2453,6 +2455,7 @@ struct Inner {
     camera_generations: Mutex<HashMap<IpAddr, u64>>,
     live_timing: Mutex<HashMap<IpAddr, Arc<live_timing::CameraTiming>>>,
     camera_preview_keyframes: Mutex<HashMap<IpAddr, CameraPreviewKeyframe>>,
+    live_metadata: stream_metadata::LiveMetadataStore,
     privacy_enabled: AtomicBool,
     privacy: RwLock<Option<Arc<PrivacyRegistry>>>,
     privacy_epochs: Mutex<HashMap<IpAddr, u64>>,
@@ -3139,6 +3142,40 @@ impl Drop for SourceSubscription {
 }
 
 impl Inner {
+    fn broadcast_live_metadata(&self, camera_ip: IpAddr) {
+        let privacy_allowed = self.privacy_registry().is_none_or(|reg| {
+            matches!(
+                reg.decision_for_ip(camera_ip, chrono::Utc::now()),
+                Ok((false, _))
+            )
+        });
+        let source_id = self.camera_id(camera_ip);
+        let now = Instant::now();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let payload = self.live_metadata.snapshot_for_notification(
+            camera_ip,
+            &source_id,
+            privacy_allowed,
+            now,
+            now_ms,
+        );
+        let notification = crate::api::proto::Notification {
+            event: Some(crate::api::proto::notification::Event::LiveStreamMetadata(
+                payload,
+            )),
+        };
+        for control in self.sessions.api_controls() {
+            if !control.camera_updates.contains(&source_id) {
+                continue;
+            }
+            let _ = control
+                .data_tx
+                .try_send(ApiSessionCommand::Notification(Box::new(
+                    notification.clone(),
+                )));
+        }
+    }
+
     fn privacy_registry(&self) -> Option<Arc<PrivacyRegistry>> {
         if !self.privacy_enabled.load(Ordering::Acquire) {
             return None;
@@ -3704,6 +3741,16 @@ impl Publisher {
             }
         }
         self.update_audio_capabilities(source, &frame, decoder_config);
+        if let Some((level_dbov, sound_activity)) =
+            stream_metadata::compute_audio_level_for_frame(frame.codec, frame.data.as_ref())
+        {
+            self.inner.live_metadata.record_audio_level(
+                source.camera_ip,
+                level_dbov,
+                sound_activity,
+                frame.received_at,
+            );
+        }
         let has_subscribers = {
             let mut subscribers = self
                 .inner
@@ -4058,6 +4105,7 @@ impl Publisher {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&camera_ip);
         drop(evicted_preview);
+        self.inner.live_metadata.clear_camera(camera_ip);
         self.invalidate_source_streams(|candidate| candidate.camera_ip == camera_ip, true);
         {
             let mut sources = self
@@ -4392,7 +4440,18 @@ impl WebRtc {
     }
 
     pub fn new() -> Self {
-        Self::default()
+        let webrtc = Self::default();
+        let weak = Arc::downgrade(&webrtc.live.inner);
+        webrtc.live.inner.live_metadata.set_notifier(move |ip| {
+            if let Some(inner) = weak.upgrade() {
+                inner.broadcast_live_metadata(ip);
+            }
+        });
+        webrtc
+    }
+
+    pub(crate) fn live_metadata(&self) -> stream_metadata::LiveMetadataStore {
+        self.live.inner.live_metadata.clone()
     }
 
     pub(crate) fn set_privacy_registry(&self, privacy: Arc<PrivacyRegistry>) {
@@ -5359,6 +5418,13 @@ fn rtc_config() -> RtcConfig {
                 dependency_descriptor::DependencyDescriptorSerializer,
             ),
         )
+        .set_extension(
+            stream_metadata::STREAM_METADATA_EXTENSION_ID,
+            Extension::with_serializer(
+                stream_metadata::STREAM_METADATA_EXTENSION_URI,
+                stream_metadata::StreamMetadataSerializer,
+            ),
+        )
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE));
     if let Some(cert) = cert {
         config = config.set_dtls_cert(cert);
@@ -5600,6 +5666,7 @@ fn drive_api_session(
                 transport.connected,
                 now,
                 &mut media.permits,
+                Some(&deps.control.inner.live_metadata),
             )?;
             wrote_media |= result.wrote_media;
             media_data_messages.extend(result.data_messages);
@@ -5935,6 +6002,7 @@ fn drive_track_runtime(
     connected: bool,
     now: Instant,
     permits: &mut TransportPermits,
+    live_metadata: Option<&stream_metadata::LiveMetadataStore>,
 ) -> anyhow::Result<TrackDriveResult> {
     let mut wrote_media = false;
     let mut applied_stream = None;
@@ -5983,6 +6051,13 @@ fn drive_track_runtime(
                         &mut track.media_clock,
                         None,
                         permits,
+                        live_metadata.map(|store| {
+                            store.snapshot_for_rtp(
+                                track.subscription.active_source.camera_ip,
+                                true,
+                                now,
+                            )
+                        }),
                     )?;
                     if wrote_frame {
                         if let Some(notification) = track.delivery.take_configuration_notification()
@@ -6050,6 +6125,9 @@ fn drive_track_runtime(
                 &mut track.media_clock,
                 None,
                 permits,
+                live_metadata.map(|store| {
+                    store.snapshot_for_rtp(track.subscription.active_source.camera_ip, true, now)
+                }),
             )?;
             if wrote_frame {
                 if let Some(notification) = track.delivery.take_configuration_notification() {
@@ -6126,6 +6204,9 @@ fn drive_track_runtime(
                 &mut track.media_clock,
                 timing_permit.as_ref(),
                 permits,
+                live_metadata.map(|store| {
+                    store.snapshot_for_rtp(track.subscription.active_source.camera_ip, true, now)
+                }),
             )?
         } else {
             (false, Vec::new())
@@ -6178,10 +6259,19 @@ fn write_track_frame(
     media_clock: &mut MediaClock,
     timing: Option<&live_timing::DeliveryPermit>,
     permits: &mut TransportPermits,
+    metadata: Option<stream_metadata::StreamMetadata>,
 ) -> anyhow::Result<(bool, Vec<OutboundDataMessage>)> {
     match delivery {
         TrackDelivery::Rtp(mid) => Ok((
-            write_frame(rtc, Some(*mid), frame, media_clock, timing, permits)?,
+            write_frame_with_metadata(
+                rtc,
+                Some(*mid),
+                frame,
+                media_clock,
+                timing,
+                permits,
+                metadata,
+            )?,
             Vec::new(),
         )),
         TrackDelivery::ReliableData(_) => Err(anyhow::anyhow!(
@@ -6242,14 +6332,20 @@ fn write_audio_frame(
                     )
                 },
             );
-            rtc.writer(mid)
-                .expect("audio media disappeared after payload selection")
-                .write(
-                    payload_type,
-                    frame.received_at,
-                    media_time,
-                    frame.data.as_ref(),
-                )?;
+            let level =
+                stream_metadata::compute_audio_level_for_frame(frame.codec, frame.data.as_ref());
+            let mut writer = rtc
+                .writer(mid)
+                .expect("audio media disappeared after payload selection");
+            if let Some((dbov, active)) = level {
+                writer = writer.audio_level(-(dbov as i8), active);
+            }
+            writer.write(
+                payload_type,
+                frame.received_at,
+                media_time,
+                frame.data.as_ref(),
+            )?;
             Ok(true)
         }
         WebRtcAudioCodec::Aac => {
@@ -7982,12 +8078,24 @@ fn write_frame(
     timing: Option<&live_timing::DeliveryPermit>,
     permits: &mut TransportPermits,
 ) -> anyhow::Result<bool> {
+    write_frame_with_metadata(rtc, video_mid, frame, media_clock, timing, permits, None)
+}
+
+fn write_frame_with_metadata(
+    rtc: &mut Rtc,
+    video_mid: Option<Mid>,
+    frame: &MediaFrame,
+    media_clock: &mut MediaClock,
+    timing: Option<&live_timing::DeliveryPermit>,
+    permits: &mut TransportPermits,
+    metadata: Option<stream_metadata::StreamMetadata>,
+) -> anyhow::Result<bool> {
     let wrote = match &frame.data.permit {
         Some(permit) => permit
-            .deliver(|| write_permitted_frame(rtc, video_mid, frame, media_clock, timing))
+            .deliver(|| write_permitted_frame(rtc, video_mid, frame, media_clock, timing, metadata))
             .transpose()?
             .unwrap_or(false),
-        None => write_permitted_frame(rtc, video_mid, frame, media_clock, timing)?,
+        None => write_permitted_frame(rtc, video_mid, frame, media_clock, timing, metadata)?,
     };
     if wrote {
         permits.remember(frame.data.permit.as_ref())?;
@@ -8001,6 +8109,7 @@ fn write_permitted_frame(
     frame: &MediaFrame,
     media_clock: &mut MediaClock,
     timing: Option<&live_timing::DeliveryPermit>,
+    metadata: Option<stream_metadata::StreamMetadata>,
 ) -> anyhow::Result<bool> {
     let Some(mid) = video_mid else {
         return Ok(false);
@@ -8053,6 +8162,9 @@ fn write_permitted_frame(
                 is_keyframe: frame.is_keyframe,
                 frame_number,
             });
+        if let Some(meta) = metadata {
+            ext_vals.user_values.set(meta);
+        }
         stream_tx.write_rtp(
             RtpWrite::new(
                 payload_type,
@@ -14615,8 +14727,15 @@ mod tests {
 
         // First drive immediately replays the full 61-frame GOP and enters live GOP state.
         let connect_now = gop_origin + Duration::from_millis(60 * 33);
-        let initial =
-            drive_track_runtime(&mut server, &mut track, true, connect_now, &mut permits).unwrap();
+        let initial = drive_track_runtime(
+            &mut server,
+            &mut track,
+            true,
+            connect_now,
+            &mut permits,
+            None,
+        )
+        .unwrap();
         assert!(initial.wrote_media);
         assert!(
             track.keyframe_gate.has_live_gop(),
@@ -14637,8 +14756,8 @@ mod tests {
             );
         }
         let live_now = gop_origin + Duration::from_millis(65 * 33);
-        let live =
-            drive_track_runtime(&mut server, &mut track, true, live_now, &mut permits).unwrap();
+        let live = drive_track_runtime(&mut server, &mut track, true, live_now, &mut permits, None)
+            .unwrap();
         assert!(live.wrote_media);
         assert_eq!(track.last_frame_sequence, Some(65));
 
@@ -14787,7 +14906,7 @@ mod tests {
         // Fallback writes the single cached preview keyframe and stays waiting for a live IDR.
         let now = current + Duration::from_secs(2);
         let initial =
-            drive_track_runtime(&mut server, &mut track, true, now, &mut permits).unwrap();
+            drive_track_runtime(&mut server, &mut track, true, now, &mut permits, None).unwrap();
         assert!(initial.wrote_media);
         assert!(!track.keyframe_gate.has_live_gop());
 
@@ -14806,6 +14925,7 @@ mod tests {
             true,
             now + Duration::from_millis(33),
             &mut permits,
+            None,
         )
         .unwrap();
         assert!(!delta.wrote_media);
@@ -14834,6 +14954,7 @@ mod tests {
             true,
             now + Duration::from_millis(99),
             &mut permits,
+            None,
         )
         .unwrap();
         assert!(live.wrote_media);
@@ -14905,6 +15026,7 @@ mod tests {
             true,
             current + Duration::from_millis(400),
             &mut permits,
+            None,
         )
         .unwrap();
         assert!(
