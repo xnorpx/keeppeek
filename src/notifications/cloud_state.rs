@@ -1,7 +1,7 @@
 //! Durable Turso-backed state for bounded Keeppeek Service mobile push signaling.
 //!
 //! Stores random 128-bit `cloud_event_id` aliases, one newest-only pending intent, and one
-//! claimed signal payload (109-byte Ed25519 binary or `<= 256`-byte relay JSON). Also persists
+//! claimed signal payload (109-byte Ed25519 binary or bounded v1/v2 relay JSON). Also persists
 //! exact rolling windows and a monotonic clock floor so restarts never replay accepted intents or
 //! replenish capacity.
 
@@ -23,7 +23,7 @@ use super::{
         NVR_DAILY_LIMIT, PaceDecision, compute_next_retry_at_ms,
     },
     cloud_protocol::{
-        CANONICAL_BODY_BYTES, PRE_PARSE_CEILING_BYTES, SignalEnvelope, encode_json_relay_signal,
+        CANONICAL_BODY_BYTES, MAX_V2_RELAY_SIGNAL_BYTES, SignalEnvelope, encode_json_relay_signal,
         sign_signal,
     },
 };
@@ -74,6 +74,21 @@ pub struct CloudEventAlias {
     pub expires_at_ms: i64,
 }
 
+type BearerJsonEncoder<'a> = &'a dyn Fn(&PendingCloudIntent, u64) -> Option<Vec<u8>>;
+
+/// Optional E2EE context stored atomically with a pending notification intent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingCloudContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_bits: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_path: Option<String>,
+}
+
 /// Newest-only pending production signal waiting for pacing eligibility.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCloudIntent {
@@ -83,6 +98,12 @@ pub struct PendingCloudIntent {
     pub revision: u64,
     pub enqueued_at_ms: i64,
     pub expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<PendingCloudContext>,
 }
 
 /// Claimed production intent holding exact wire payload bytes across retries.
@@ -206,6 +227,7 @@ pub struct StagedAliasInput<'a> {
     pub event_revision: u64,
     pub now_ms: i64,
     pub coalesced_replacements: u32,
+    pub context: Option<&'a PendingCloudContext>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,7 +327,7 @@ impl CloudStateStore {
     }
 
     /// Persists one alias and pending slot while recording `coalesced_replacements` from staging.
-    #[allow(
+    #[expect(
         clippy::too_many_arguments,
         reason = "event identity fields map directly to the durable alias and pending intent schema"
     )]
@@ -318,6 +340,34 @@ impl CloudStateStore {
         event_revision: u64,
         now_ms: i64,
         coalesced_replacements: u32,
+    ) -> anyhow::Result<EnqueueOutcome> {
+        self.enqueue_logical_event_with_context(
+            logical_id,
+            rule_id,
+            event_id,
+            source_id,
+            event_revision,
+            now_ms,
+            coalesced_replacements,
+            None,
+        )
+    }
+
+    /// Persists one alias, pending slot, and optional E2EE context bound to `logical_id`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "event identity fields plus optional E2EE context map to the durable pending slot"
+    )]
+    pub fn enqueue_logical_event_with_context(
+        &self,
+        logical_id: &str,
+        rule_id: &str,
+        event_id: &str,
+        source_id: &str,
+        event_revision: u64,
+        now_ms: i64,
+        coalesced_replacements: u32,
+        context: Option<PendingCloudContext>,
     ) -> anyhow::Result<EnqueueOutcome> {
         let mut guard = self.lock_inner();
         let mut candidate = guard.runtime.clone();
@@ -344,6 +394,9 @@ impl CloudStateStore {
             rule_id,
             event_revision,
             effective_now,
+            Some(event_id.to_owned()),
+            Some(source_id.to_owned()),
+            context,
         );
         pollster::block_on(persist_alias_and_runtime(
             &guard.connection,
@@ -371,7 +424,7 @@ impl CloudStateStore {
         self.claim_next_with_mode(enabled, ClaimMode::Ed25519(signing), raw_now_ms)
     }
 
-    /// Claims the next pending or retryable intent encoded as a `<= 256`-byte JSON relay signal.
+    /// Claims the next pending or retryable intent encoded as a v1 or v2 JSON relay signal.
     pub fn claim_next_bearer_attempt(
         &self,
         enabled: bool,
@@ -389,7 +442,13 @@ impl CloudStateStore {
         signing: SigningMaterial<'_>,
         raw_now_ms: i64,
     ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
-        self.flush_and_claim_with_mode(staged, enabled, ClaimMode::Ed25519(signing), raw_now_ms)
+        self.flush_and_claim_with_mode(
+            staged,
+            enabled,
+            ClaimMode::Ed25519(signing),
+            raw_now_ms,
+            None,
+        )
     }
 
     /// Flushes a staged event and claims the due bearer JSON attempt inside one Turso transaction.
@@ -405,6 +464,25 @@ impl CloudStateStore {
             enabled,
             ClaimMode::BearerJson { nvr_id },
             raw_now_ms,
+            None,
+        )
+    }
+
+    /// Flushes a staged event and encodes the claimed bearer payload in one Turso transaction.
+    pub fn flush_and_claim_bearer_attempt_with_encoder(
+        &self,
+        staged: Option<StagedAliasInput<'_>>,
+        enabled: bool,
+        nvr_id: [u8; 16],
+        raw_now_ms: i64,
+        encoder: BearerJsonEncoder<'_>,
+    ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
+        self.flush_and_claim_with_mode(
+            staged,
+            enabled,
+            ClaimMode::BearerJson { nvr_id },
+            raw_now_ms,
+            Some(encoder),
         )
     }
 
@@ -414,6 +492,7 @@ impl CloudStateStore {
         enabled: bool,
         mode: ClaimMode<'_>,
         raw_now_ms: i64,
+        bearer_encoder: Option<BearerJsonEncoder<'_>>,
     ) -> anyhow::Result<(Option<EnqueueOutcome>, Option<ClaimedAttempt>)> {
         if !enabled {
             return Ok((None, None));
@@ -446,6 +525,9 @@ impl CloudStateStore {
                 input.rule_id,
                 input.event_revision,
                 staged_now,
+                Some(input.event_id.to_owned()),
+                Some(input.source_id.to_owned()),
+                input.context.cloned(),
             ));
             alias_to_write = Some((alias, staged_now));
         }
@@ -453,7 +535,7 @@ impl CloudStateStore {
         let claimed = if candidate.pacing.credential_rejected {
             None
         } else {
-            claim_existing_or_pending(&mut candidate, mode, now_ms)?
+            claim_existing_or_pending(&mut candidate, mode, now_ms, bearer_encoder)?
         };
         if let Some((alias, prune_now)) = alias_to_write {
             pollster::block_on(persist_alias_and_runtime(
@@ -490,7 +572,7 @@ impl CloudStateStore {
         if candidate.pacing.credential_rejected {
             return Ok(None);
         }
-        let claimed = claim_existing_or_pending(&mut candidate, mode, now_ms)?;
+        let claimed = claim_existing_or_pending(&mut candidate, mode, now_ms, None)?;
         if candidate != guard.runtime {
             pollster::block_on(save_runtime_tx(
                 &guard.connection,
@@ -845,6 +927,7 @@ fn claim_existing_or_pending(
     runtime: &mut PersistedCloudRuntime,
     mode: ClaimMode<'_>,
     now_ms: i64,
+    bearer_encoder: Option<BearerJsonEncoder<'_>>,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
     if let Some(attempt) = try_claim_existing(runtime, mode, now_ms) {
         return Ok(Some(attempt));
@@ -852,7 +935,7 @@ fn claim_existing_or_pending(
     if runtime.claimed.is_some() {
         return Ok(None);
     }
-    try_claim_pending(runtime, mode, now_ms)
+    try_claim_pending(runtime, mode, now_ms, bearer_encoder)
 }
 
 fn claimed_matches_mode(claimed: &ClaimedCloudIntent, mode: ClaimMode<'_>) -> bool {
@@ -866,7 +949,7 @@ fn claimed_matches_mode(claimed: &ClaimedCloudIntent, mode: ClaimMode<'_>) -> bo
             claimed
                 .json_body
                 .as_ref()
-                .is_some_and(|body| !body.is_empty() && body.len() <= PRE_PARSE_CEILING_BYTES)
+                .is_some_and(|body| !body.is_empty() && body.len() <= MAX_V2_RELAY_SIGNAL_BYTES)
                 && claimed.nvr_id == nvr_id
         }
     }
@@ -992,6 +1075,7 @@ fn try_claim_pending(
     runtime: &mut PersistedCloudRuntime,
     mode: ClaimMode<'_>,
     now_ms: i64,
+    bearer_encoder: Option<BearerJsonEncoder<'_>>,
 ) -> anyhow::Result<Option<ClaimedAttempt>> {
     let Some(pending) = runtime.pending.as_ref() else {
         return Ok(None);
@@ -1011,7 +1095,17 @@ fn try_claim_pending(
         .expect("pending intent must exist after check");
     let issued_at_secs =
         u64::try_from((now_ms.max(0)) / 1_000).expect("non-negative Unix seconds must fit in u64");
-    let encoded = encode_claimed_payload(mode, pending.cloud_event_id, issued_at_secs)?;
+    let mut encoded = encode_claimed_payload(mode, pending.cloud_event_id, issued_at_secs)?;
+    if matches!(mode, ClaimMode::BearerJson { .. })
+        && let Some(encoder) = bearer_encoder
+        && let Some(custom_json) = encoder(&pending, issued_at_secs)
+    {
+        anyhow::ensure!(
+            !custom_json.is_empty() && custom_json.len() <= MAX_V2_RELAY_SIGNAL_BYTES,
+            "encoded JSON relay payload exceeds maximum allowed size"
+        );
+        encoded.json_body = Some(custom_json);
+    }
     runtime.pacing.consume_gcra_attempt(now_ms);
     let payload = payload_from_parts(encoded.canonical_body, encoded.json_body.as_deref());
     let claimed = ClaimedCloudIntent {
@@ -1071,6 +1165,10 @@ fn build_alias(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "captures pending notification identity and optional E2EE context in one record"
+)]
 fn apply_pending_enqueue(
     candidate: &mut PersistedCloudRuntime,
     cloud_event_id: [u8; 16],
@@ -1078,6 +1176,9 @@ fn apply_pending_enqueue(
     rule_id: &str,
     event_revision: u64,
     effective_now: i64,
+    event_id: Option<String>,
+    source_id: Option<String>,
+    context: Option<PendingCloudContext>,
 ) -> EnqueueOutcome {
     if candidate.accepted_ids.contains(&cloud_event_id) {
         return EnqueueOutcome {
@@ -1101,6 +1202,9 @@ fn apply_pending_enqueue(
         revision: event_revision,
         enqueued_at_ms: effective_now,
         expires_at_ms: effective_now.saturating_add(INTENT_TTL_MS),
+        event_id,
+        source_id,
+        context,
     });
     EnqueueOutcome {
         cloud_event_id,
@@ -1541,7 +1645,7 @@ mod canonical_body_serde {
 mod bounded_json_body_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-    use super::PRE_PARSE_CEILING_BYTES;
+    use super::MAX_V2_RELAY_SIGNAL_BYTES;
 
     pub fn serialize<S>(bytes: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1556,10 +1660,10 @@ mod bounded_json_body_serde {
     {
         let decoded = Option::<Vec<u8>>::deserialize(deserializer)?;
         if let Some(body) = &decoded
-            && (body.is_empty() || body.len() > PRE_PARSE_CEILING_BYTES)
+            && (body.is_empty() || body.len() > MAX_V2_RELAY_SIGNAL_BYTES)
         {
             return Err(de::Error::custom(
-                "persisted JSON relay signal body must be 1..=256 bytes",
+                "persisted JSON relay signal body exceeds maximum size",
             ));
         }
         Ok(decoded)

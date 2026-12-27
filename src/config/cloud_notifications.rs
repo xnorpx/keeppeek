@@ -30,6 +30,15 @@ pub const KEEPPEEK_PUSH_RELAY_SECRET_KEY: &str = "KEEPPEEK_PUSH_RELAY_TOKEN";
 /// Secret reference persisted in `config.toml` for the bearer Relay JWT.
 pub const KEEPPEEK_PUSH_RELAY_SECRET_REF: &str = "{secret:KEEPPEEK_PUSH_RELAY_TOKEN}";
 
+/// Secret key name stored in `secrets.toml` for the NVR static X25519 private key.
+pub const KEEPPEEK_PUSH_E2EE_SECRET_KEY: &str = "KEEPPEEK_PUSH_E2EE_PRIVATE_KEY";
+
+/// Secret reference persisted in `config.toml` for the NVR static X25519 private key.
+pub const KEEPPEEK_PUSH_E2EE_SECRET_REF: &str = "{secret:KEEPPEEK_PUSH_E2EE_PRIVATE_KEY}";
+
+/// Maximum paired E2EE recipient devices persisted per NVR.
+pub const MAX_E2EE_RECIPIENTS: usize = 8;
+
 /// Clients should rotate the Relay JWT once fewer than 7 days remain.
 pub const RELAY_TOKEN_ROTATE_LEAD_SECS: i64 = 7 * 24 * 60 * 60;
 
@@ -53,6 +62,14 @@ const _: () = {
     assert!(MAX_RELAY_TOKEN_BYTES >= 128);
 };
 
+/// One paired device X25519 public key entry stored under `[cloud_notifications]`.
+#[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct E2eeRecipientConfig {
+    pub key_id: String,
+    pub public_key: String,
+}
+
 /// Configuration persisted under `[cloud_notifications]` in `config.toml`.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +80,10 @@ pub struct Settings {
     pub enabled: bool,
     #[serde(default)]
     pub image_previews_enabled: bool,
+    #[serde(default)]
+    pub encrypted_details_enabled: bool,
+    #[serde(default)]
+    pub encrypted_snapshots_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvr_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +94,10 @@ pub struct Settings {
     pub relay_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token_expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub e2ee_recipients: Vec<E2eeRecipientConfig>,
 }
 
 /// Authentication mechanism configured for an active cloud notification pairing.
@@ -83,7 +108,7 @@ pub enum PairingAuth {
         signing_key_version: u32,
         signing_key_reference: String,
     },
-    /// Bearer-authenticated compact JSON (`<= 256` bytes) push relay mode.
+    /// Bearer-authenticated JSON push relay mode (v1 wake signal or optional v2 E2EE envelope).
     BearerToken {
         token_reference: String,
         expires_at: Option<i64>,
@@ -229,8 +254,14 @@ impl fmt::Debug for Settings {
             .field("revision", &self.revision)
             .field("enabled", &self.enabled)
             .field("image_previews_enabled", &self.image_previews_enabled)
+            .field("encrypted_details_enabled", &self.encrypted_details_enabled)
+            .field(
+                "encrypted_snapshots_enabled",
+                &self.encrypted_snapshots_enabled,
+            )
             .field("paired", &self.is_paired())
             .field("relay_token_expires_at", &self.relay_token_expires_at)
+            .field("e2ee_recipient_count", &self.e2ee_recipients.len())
             .finish()
     }
 }
@@ -265,6 +296,45 @@ impl Settings {
         if self.image_previews_enabled && (!self.enabled || !self.is_paired()) {
             anyhow::bail!(
                 "cloud notification image previews require enabled cloud notifications and active pairing"
+            );
+        }
+        if self.encrypted_details_enabled && (!self.enabled || !self.is_paired()) {
+            anyhow::bail!(
+                "cloud notification encrypted details require enabled cloud notifications and active pairing"
+            );
+        }
+        if self.encrypted_snapshots_enabled && (!self.enabled || !self.is_paired()) {
+            anyhow::bail!(
+                "cloud notification encrypted snapshots require enabled cloud notifications and active pairing"
+            );
+        }
+        if (self.encrypted_details_enabled || self.encrypted_snapshots_enabled)
+            && self.relay_token.is_none()
+        {
+            anyhow::bail!(
+                "cloud notification E2EE features require bearer relay_token pairing mode"
+            );
+        }
+        if let Some(reference) = &self.e2ee_private_key {
+            validate_secret_reference(reference, "e2ee_private_key")?;
+        }
+        anyhow::ensure!(
+            self.e2ee_recipients.len() <= MAX_E2EE_RECIPIENTS,
+            "cloud notification e2ee_recipients exceeds {MAX_E2EE_RECIPIENTS}"
+        );
+        for (idx, recipient) in self.e2ee_recipients.iter().enumerate() {
+            let parsed = crate::notifications::cloud_e2ee::E2eeRecipient::from_public_key_b64url(
+                &recipient.public_key,
+            )?;
+            anyhow::ensure!(
+                parsed.key_id_hex() == recipient.key_id,
+                "cloud notification e2ee_recipients key_id mismatch"
+            );
+            anyhow::ensure!(
+                !self.e2ee_recipients[..idx]
+                    .iter()
+                    .any(|prev| prev.key_id == recipient.key_id),
+                "cloud notification e2ee_recipients contains duplicate key_id"
             );
         }
         if let Some(nvr_id) = &self.nvr_id {
@@ -509,6 +579,8 @@ mod tests {
         let default = Config::default();
         assert!(!default.cloud_notifications.enabled);
         assert!(!default.cloud_notifications.image_previews_enabled);
+        assert!(!default.cloud_notifications.encrypted_details_enabled);
+        assert!(!default.cloud_notifications.encrypted_snapshots_enabled);
         assert!(!default.cloud_notifications.is_paired());
 
         let source = toml::from_str(

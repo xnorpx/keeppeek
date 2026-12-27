@@ -554,6 +554,41 @@ pub(super) fn capture_camera_jpeg_for_homekit(
     })
 }
 
+/// Captures a bounded, privacy-checked JPEG snapshot for an authorized camera.
+///
+/// Battery cameras use warm cache or recent event thumbnails only so test alerts never wake them.
+pub(super) fn capture_camera_jpeg_for_push_test(
+    state: &ServerState,
+    camera: &CameraEntry,
+    max_dimension: u32,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    if camera.sleep_when_idle {
+        let permit = verify_privacy_or_evict(state, camera).ok()?;
+        let now = Instant::now();
+        if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
+            &camera.info.id,
+            max_dimension,
+            max_bytes,
+            now,
+            BATTERY_RPC_CACHE_FRESH_WINDOW,
+            true,
+        ) {
+            return permit.deliver(|| cached.payload);
+        }
+        let frame = mcp_snapshot::capture_latest_event_frame(state, &camera.info.id).ok()?;
+        let (processed, _) =
+            encode_for_control(&frame.jpeg_bytes, max_dimension, max_bytes).ok()?;
+        return permit.deliver(|| processed.jpeg_bytes);
+    }
+    let now = Instant::now();
+    let deadline = now + timeout;
+    let (snapshot, _cached, permit) =
+        get_or_capture(state, camera, max_dimension, max_bytes, now, deadline).ok()?;
+    permit.deliver(|| snapshot.payload)
+}
+
 pub(super) fn spawn_battery_snapshot_refresher(
     state: ServerState,
     shutdown: Shutdown,

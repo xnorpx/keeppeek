@@ -796,8 +796,8 @@ paths:
       summary: Read cloud push pairing state, token expiry, and stable NVR ID
       description: >-
         Requires an authenticated user (User or Administrator role). Lazily generates and persists a canonical UUID
-        nvr_id on first call so multiple Apple devices share the same NVR identity.
-        Responses use Cache-Control no-store and never return relay_token.
+        nvr_id and X25519 push encryption key on first call so multiple devices share the same NVR identity.
+        Responses use Cache-Control no-store and never return relay_token or private keys.
       responses:
         "200":
           description: Sanitized cloud push status.
@@ -856,8 +856,8 @@ paths:
       summary: Unlink the NVR and remove the stored Push Relay JWT
       description: >-
         Requires an authenticated user (User or Administrator role). Removes KEEPPEEK_PUSH_RELAY_TOKEN from
-        secrets.toml, clears pairing metadata in config.toml, disables cloud
-        notifications, preserves nvr_id, and cancels pending intents.
+        secrets.toml, clears pairing metadata, paired E2EE recipients, and encrypted feature flags in config.toml,
+        disables cloud notifications, preserves nvr_id and nvr_e2ee_public_key, and cancels pending intents.
       responses:
         "204":
           description: Pairing removed.
@@ -1285,6 +1285,11 @@ components:
         - next_eligible_at
         - last_accepted_at
         - last_failure
+        - nvr_e2ee_public_key
+        - e2ee_enabled
+        - e2ee_recipient_count
+        - encrypted_details_enabled
+        - encrypted_snapshots_enabled
       properties:
         revision:
           type: integer
@@ -1334,6 +1339,20 @@ components:
             - cloud_credential_rejected
             - cloud_integrity
             - cloud_expired
+        nvr_e2ee_public_key:
+          type: [string, "null"]
+          description: URL-safe base64 no-pad X25519 public key for push encryption.
+        e2ee_enabled:
+          type: boolean
+        e2ee_recipient_count:
+          type: integer
+          format: uint64
+          minimum: 0
+          maximum: 8
+        encrypted_details_enabled:
+          type: boolean
+        encrypted_snapshots_enabled:
+          type: boolean
     PutCloudNotificationPairingRequest:
       type: object
       additionalProperties: false
@@ -1359,6 +1378,13 @@ components:
           format: int64
         enabled:
           type: boolean
+        device_e2ee_public_key:
+          type: [string, "null"]
+          description: Optional URL-safe base64 no-pad X25519 device public key.
+        encrypted_details_enabled:
+          type: [boolean, "null"]
+        encrypted_snapshots_enabled:
+          type: [boolean, "null"]
     CloudNotificationTestResponse:
       type: object
       additionalProperties: false

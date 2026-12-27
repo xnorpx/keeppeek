@@ -115,6 +115,7 @@ fn setup_server(
             signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
             relay_token: None,
             relay_token_expires_at: None,
+            ..Settings::default()
         }
     } else {
         Settings::default()
@@ -1138,6 +1139,7 @@ fn tamper_proof_jwt_expiry_blocks_outbound_calls_and_rotation_recovers() {
         signing_key: None,
         relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
         relay_token_expires_at: Some(now_secs + 365 * 86_400),
+        ..Settings::default()
     };
     let transport = Arc::new(CountingBearerTransport {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1188,6 +1190,7 @@ fn tamper_proof_jwt_expiry_blocks_outbound_calls_and_rotation_recovers() {
                 signing_key: None,
                 relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
                 relay_token_expires_at: Some(fresh_exp),
+                ..Settings::default()
             },
             now_ms + 1_000,
         )
@@ -1197,5 +1200,656 @@ fn tamper_proof_jwt_expiry_blocks_outbound_calls_and_rotation_recovers() {
     assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     drop(cloud);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct CapturingBearerTransport {
+    bodies: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+
+impl SignalTransport for CapturingBearerTransport {
+    fn send_signal(
+        &self,
+        _service_origin: &str,
+        _body: &[u8; CANONICAL_BODY_BYTES],
+    ) -> SignalDeliveryOutcome {
+        panic!("expected bearer JSON transport");
+    }
+
+    fn send_bearer_json_signal(
+        &self,
+        _service_origin: &str,
+        _bearer_token: &RelayBearerToken,
+        body: &[u8],
+    ) -> SignalDeliveryOutcome {
+        self.bodies.lock().unwrap().push(body.to_vec());
+        SignalDeliveryOutcome::Accepted
+    }
+}
+
+#[test]
+fn http_e2ee_pairing_and_test_signal_round_trips_encrypted_metadata_and_blob() {
+    use crate::config::cloud_notifications::{
+        KEEPPEEK_PUSH_E2EE_SECRET_KEY, KEEPPEEK_PUSH_E2EE_SECRET_REF,
+    };
+    use crate::notifications::cloud_e2ee::{
+        NvrE2eePrivateKey, PushAadContext, decode_fixed_b64url, generate_synthetic_test_jpeg,
+        open_push_blob, open_push_payload,
+    };
+
+    let dir = std::env::temp_dir().join(format!("keeppeek-cloud-e2ee-http-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let transport = Arc::new(CapturingBearerTransport {
+        bodies: std::sync::Mutex::new(Vec::new()),
+    });
+    let cloud = CloudSignalRuntime::open_with_transport(
+        config_path.clone(),
+        &dir.join("cloud-notifications.db"),
+        Settings::default(),
+        transport.clone(),
+        1_000_000,
+    )
+    .unwrap();
+    let runtime =
+        crate::notifications::Runtime::open_with_cloud(&config_path, cloud.clone()).unwrap();
+    let catalog = crate::storage::RecordingCatalog::open(&dir.join("recordings.db")).unwrap();
+    let event_store =
+        crate::storage::EventStore::new(catalog.handle(), &dir.join("events"), 10 * 1024 * 1024)
+            .unwrap();
+    let state = ServerState::empty()
+        .with_camera_config_path(config_path.clone())
+        .with_event_store(event_store)
+        .with_notifications(runtime.handle())
+        .with_cloud_notifications(cloud);
+    let cam_cfg: crate::cameras::CameraConfig =
+        toml::from_str("ip = '192.0.2.42'\nname = 'Garden Cam'").unwrap();
+    let cam_entry = super::super::camera_entry(&cam_cfg, None);
+    let cam_id = cam_entry.info.id.clone();
+    state.cameras.write().unwrap().push(cam_entry);
+    let sample_jpeg = generate_synthetic_test_jpeg().unwrap();
+    state.camera_snapshots.seed_from_jpeg(&cam_id, &sample_jpeg);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+
+    let (status_code, initial, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    assert_eq!(status_code, 200);
+    let nvr_id = initial["nvr_id"].as_str().unwrap().to_owned();
+    let nvr_pub_b64 = initial["nvr_e2ee_public_key"].as_str().unwrap().to_owned();
+    assert!(!nvr_pub_b64.is_empty());
+    assert_eq!(initial["e2ee_enabled"].as_bool(), Some(false));
+    assert_eq!(initial["encrypted_details_enabled"].as_bool(), Some(false));
+    assert_eq!(
+        initial["encrypted_snapshots_enabled"].as_bool(),
+        Some(false)
+    );
+
+    let app_priv_bytes = [0x22_u8; 32];
+    let app_key = NvrE2eePrivateKey::from_raw_bytes(app_priv_bytes).unwrap();
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+
+    // 1) Default pairing sends regular v1 wake signals with zero encryption flags enabled.
+    let (put_status, default_paired, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 0,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true,
+            "device_e2ee_public_key": app_key.public_key_b64url()
+        })),
+    );
+    assert_eq!(put_status, 200);
+    assert_eq!(default_paired["e2ee_enabled"].as_bool(), Some(false));
+    assert_eq!(
+        default_paired["encrypted_details_enabled"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        default_paired["encrypted_snapshots_enabled"].as_bool(),
+        Some(false)
+    );
+
+    let (test1_status, test1_resp, _) = http_json(
+        &state,
+        &router_tx,
+        "POST",
+        "/cloud-notifications/test",
+        None,
+        None,
+    );
+    assert_eq!(test1_status, 200);
+    assert_eq!(test1_resp["accepted"].as_bool(), Some(true));
+    let wire1: Value = serde_json::from_slice(&transport.bodies.lock().unwrap()[0]).unwrap();
+    assert_eq!(wire1["v"].as_u64(), Some(1));
+    assert!(wire1.get("enc").is_none());
+    assert!(wire1.get("encrypted_blob").is_none());
+
+    // 2) Details-only pairing sends v2 with camera name + "Peekaboo" and no snapshot blob.
+    let (put2_status, details_paired, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 1,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true,
+            "encrypted_details_enabled": true,
+            "encrypted_snapshots_enabled": false
+        })),
+    );
+    assert_eq!(put2_status, 200);
+    assert_eq!(details_paired["e2ee_enabled"].as_bool(), Some(true));
+    assert_eq!(
+        details_paired["encrypted_details_enabled"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        details_paired["encrypted_snapshots_enabled"].as_bool(),
+        Some(false)
+    );
+
+    let (test2_status, test2_resp, _) = http_json(
+        &state,
+        &router_tx,
+        "POST",
+        "/cloud-notifications/test",
+        None,
+        None,
+    );
+    assert_eq!(test2_status, 200);
+    assert_eq!(test2_resp["accepted"].as_bool(), Some(true));
+    let wire2: Value = serde_json::from_slice(&transport.bodies.lock().unwrap()[1]).unwrap();
+    assert_eq!(wire2["v"].as_u64(), Some(2));
+    assert!(wire2.get("encrypted_blob").is_none());
+    let nvr_pub = decode_fixed_b64url::<32>(&nvr_pub_b64, "nvr_e2ee_public_key").unwrap();
+    let ctx2 = PushAadContext {
+        nvr_id: *Uuid::parse_str(&nvr_id).unwrap().as_bytes(),
+        cloud_event_id: *Uuid::parse_str(wire2["cloud_event_id"].as_str().unwrap())
+            .unwrap()
+            .as_bytes(),
+        issued_at: wire2["issued_at"].as_i64().unwrap(),
+    };
+    let (meta2, _, _) = open_push_payload(
+        wire2["enc"].as_str().unwrap(),
+        &app_priv_bytes,
+        &nvr_pub,
+        ctx2,
+    )
+    .unwrap();
+    assert_eq!(meta2.camera_name.as_deref(), Some("Garden Cam"));
+    assert_eq!(meta2.label.as_deref(), Some("Peekaboo"));
+    assert!(meta2.blob.is_none());
+
+    // 3) Details + snapshots pairing captures the seeded camera JPEG and seals it in v2 blob.
+    let (put3_status, full_paired, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 2,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true,
+            "encrypted_details_enabled": true,
+            "encrypted_snapshots_enabled": true
+        })),
+    );
+    assert_eq!(put3_status, 200);
+    assert_eq!(full_paired["e2ee_enabled"].as_bool(), Some(true));
+    assert_eq!(full_paired["e2ee_recipient_count"].as_u64(), Some(1));
+    assert_eq!(
+        full_paired["encrypted_details_enabled"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        full_paired["encrypted_snapshots_enabled"].as_bool(),
+        Some(true)
+    );
+
+    let config_text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(config_text.contains(KEEPPEEK_PUSH_E2EE_SECRET_REF));
+    let secrets_path = dir.join("secrets.toml");
+    let secrets_text = std::fs::read_to_string(&secrets_path).unwrap();
+    assert!(secrets_text.contains(KEEPPEEK_PUSH_E2EE_SECRET_KEY));
+    assert!(
+        !config_text.contains(
+            secrets_text
+                .lines()
+                .find(|l| l.contains(KEEPPEEK_PUSH_E2EE_SECRET_KEY))
+                .unwrap()
+                .split('"')
+                .nth(1)
+                .unwrap()
+        )
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&secrets_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let (test3_status, test3_resp, _) = http_json(
+        &state,
+        &router_tx,
+        "POST",
+        "/cloud-notifications/test",
+        None,
+        None,
+    );
+    assert_eq!(test3_status, 200);
+    assert_eq!(test3_resp["accepted"].as_bool(), Some(true));
+
+    let wire3: Value = serde_json::from_slice(&transport.bodies.lock().unwrap()[2]).unwrap();
+    assert_eq!(wire3["v"].as_u64(), Some(2));
+    assert_eq!(wire3["nvr_id"].as_str(), Some(nvr_id.as_str()));
+    let cloud_event_id = wire3["cloud_event_id"].as_str().unwrap();
+    let issued_at = wire3["issued_at"].as_i64().unwrap();
+    let enc = wire3["enc"].as_str().unwrap();
+    let blob_id = wire3["blob_id"].as_str().unwrap();
+    let blob_token_sha256 = wire3["blob_token_sha256"].as_str().unwrap();
+    let encrypted_blob_b64 = wire3["encrypted_blob"].as_str().unwrap();
+    assert_eq!(blob_id.len(), 32);
+    assert_eq!(blob_token_sha256.len(), 64);
+
+    let ctx3 = PushAadContext {
+        nvr_id: *Uuid::parse_str(&nvr_id).unwrap().as_bytes(),
+        cloud_event_id: *Uuid::parse_str(cloud_event_id).unwrap().as_bytes(),
+        issued_at,
+    };
+    let (meta3, dek3, eph_pub3) = open_push_payload(enc, &app_priv_bytes, &nvr_pub, ctx3).unwrap();
+    assert_eq!(meta3.camera_name.as_deref(), Some("Garden Cam"));
+    assert_eq!(meta3.label.as_deref(), Some("Peekaboo"));
+    let descriptor = meta3
+        .blob
+        .expect("test signal should attach encrypted JPEG descriptor");
+    assert_eq!(descriptor.id, blob_id);
+    let raw_blob = URL_SAFE_NO_PAD
+        .decode(encrypted_blob_b64.as_bytes())
+        .unwrap();
+    let jpeg = open_push_blob(&raw_blob, &descriptor, &dek3, &eph_pub3, ctx3).unwrap();
+    assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+    let (del_status, _, _) = http_json(
+        &state,
+        &router_tx,
+        "DELETE",
+        "/cloud-notifications/pairing",
+        None,
+        None,
+    );
+    assert_eq!(del_status, 204);
+    let (_, after, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    assert_eq!(after["e2ee_enabled"].as_bool(), Some(false));
+    assert_eq!(after["e2ee_recipient_count"].as_u64(), Some(0));
+    assert_eq!(after["encrypted_details_enabled"].as_bool(), Some(false));
+    assert_eq!(after["encrypted_snapshots_enabled"].as_bool(), Some(false));
+    assert_eq!(
+        after["nvr_e2ee_public_key"].as_str(),
+        Some(nvr_pub_b64.as_str())
+    );
+
+    runtime.shutdown();
+    catalog.shutdown();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn e2ee_rbac_disable_validation_and_no_cross_camera_mixup() {
+    use crate::config::cloud_notifications::{
+        KEEPPEEK_PUSH_E2EE_SECRET_KEY, KEEPPEEK_PUSH_E2EE_SECRET_REF,
+    };
+    use crate::notifications::cloud::StagedCloudContext;
+    use crate::notifications::cloud_e2ee::{
+        NvrE2eePrivateKey, PushAadContext, decode_fixed_b64url, encode_b64url, open_push_blob,
+        open_push_payload,
+    };
+
+    // 1) Restricted User cannot enroll E2EE keys or enable encrypted details/snapshots.
+    let (dir, state, runtime, cloud, catalog) = setup_server("e2ee-guards", false);
+    let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+    let (_, initial, _) = http_json(
+        &state,
+        &router_tx,
+        "GET",
+        "/cloud-notifications/status",
+        None,
+        None,
+    );
+    let nvr_id = initial["nvr_id"].as_str().unwrap().to_owned();
+    let nvr_pub_b64 = initial["nvr_e2ee_public_key"].as_str().unwrap().to_owned();
+    let nvr_pub = decode_fixed_b64url::<32>(&nvr_pub_b64, "nvr_pub").unwrap();
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+
+    let restricted = state
+        .access_manager
+        .create_credential("Restricted User", None, AccessRole::User, None, 1_000)
+        .unwrap();
+    state
+        .access_manager
+        .set_camera_access(
+            restricted.metadata.id,
+            restricted.metadata.revision,
+            CameraAccess {
+                all_cameras: false,
+                group_ids: Vec::new(),
+                camera_ids: vec!["front-gate".to_owned()],
+            },
+        )
+        .unwrap();
+    let restricted_key = restricted.access_key.canonical();
+    let app_priv = [0x22_u8; 32];
+    let app_key = NvrE2eePrivateKey::from_raw_bytes(app_priv).unwrap();
+    let remote = SocketAddr::from(([203, 0, 113, 9], 42_001));
+    let restricted_body = serde_json::to_vec(&json!({
+        "expected_revision": 0,
+        "nvr_id": nvr_id,
+        "relay_token": jwt,
+        "relay_token_expires_at": future_exp,
+        "enabled": true,
+        "device_e2ee_public_key": app_key.public_key_b64url(),
+        "encrypted_details_enabled": true
+    }))
+    .unwrap();
+    let restricted_req = Request::fake_https_from(
+        remote,
+        "PUT",
+        "/cloud-notifications/pairing",
+        vec![
+            (
+                "Authorization".to_owned(),
+                format!("Bearer {restricted_key}"),
+            ),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ],
+        restricted_body,
+    );
+    let (status_403, _, _) =
+        read_json_response(handle_request(&restricted_req, &router_tx, &state));
+    assert_eq!(status_403, 403);
+
+    // 2) Low-order device key returns 400 without mutating secrets.toml.
+    let secrets_path = dir.join("secrets.toml");
+    let secrets_before = std::fs::read_to_string(&secrets_path).unwrap();
+    let (status_400, _, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 0,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true,
+            "device_e2ee_public_key": encode_b64url(&[0_u8; 32]),
+            "encrypted_details_enabled": true
+        })),
+    );
+    assert_eq!(status_400, 400);
+    assert_eq!(
+        std::fs::read_to_string(&secrets_path).unwrap(),
+        secrets_before
+    );
+
+    // 3) Valid E2EE pairing succeeds; WebRTC UpdateCloudNotificationSettings(enabled=false)
+    //    disables cleanly instead of failing validation with 400.
+    let (status_ok, _, _) = http_json(
+        &state,
+        &router_tx,
+        "PUT",
+        "/cloud-notifications/pairing",
+        None,
+        Some(json!({
+            "expected_revision": 0,
+            "nvr_id": nvr_id,
+            "relay_token": jwt,
+            "relay_token_expires_at": future_exp,
+            "enabled": true,
+            "device_e2ee_public_key": app_key.public_key_b64url(),
+            "encrypted_details_enabled": true,
+            "encrypted_snapshots_enabled": true
+        })),
+    );
+    assert_eq!(status_ok, 200);
+    let admin_session = SessionId::from_u64(40);
+    state
+        .api_session_owners
+        .lock()
+        .unwrap()
+        .insert(admin_session, local_test_session());
+    let handler = test_control_handler(state);
+    let disable_resp = send_cloud(
+        &handler,
+        admin_session,
+        cloud_notification_command::Action::UpdateSettings(
+            proto::UpdateCloudNotificationSettings {
+                expected_revision: 1,
+                enabled: false,
+                image_previews_enabled: false,
+            },
+        ),
+    );
+    assert!(matches!(
+        disable_resp.result,
+        Some(control_response::Result::Ok(_))
+    ));
+    let after_disable = cloud.settings();
+    assert!(!after_disable.enabled);
+    assert!(!after_disable.encrypted_details_enabled);
+    assert!(!after_disable.encrypted_snapshots_enabled);
+    drop(handler);
+    runtime.shutdown();
+    catalog.shutdown();
+
+    // 4) Production event pipeline binds E2EE context to pending.logical_id so a post-accept
+    //    revision update for Front Door cannot overwrite Backyard Camera's payload, and retries
+    //    reuse the exact same persisted v2 bytes.
+    struct FlakyOnceCapture {
+        calls: std::sync::Mutex<Vec<Vec<u8>>>,
+    }
+    impl SignalTransport for FlakyOnceCapture {
+        fn send_signal(&self, _: &str, _: &[u8; CANONICAL_BODY_BYTES]) -> SignalDeliveryOutcome {
+            panic!("expected bearer JSON");
+        }
+        fn send_bearer_json_signal(
+            &self,
+            _: &str,
+            _: &RelayBearerToken,
+            body: &[u8],
+        ) -> SignalDeliveryOutcome {
+            let mut guard = self.calls.lock().unwrap();
+            guard.push(body.to_vec());
+            if guard.len() == 2 {
+                SignalDeliveryOutcome::DependencyFailure
+            } else {
+                SignalDeliveryOutcome::Accepted
+            }
+        }
+    }
+
+    let nvr_key_b64 = std::fs::read_to_string(&secrets_path)
+        .unwrap()
+        .lines()
+        .find(|l| l.contains(KEEPPEEK_PUSH_E2EE_SECRET_KEY))
+        .unwrap()
+        .split('"')
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let nvr_key_bytes = decode_fixed_b64url::<32>(&nvr_key_b64, "nvr_priv").unwrap();
+    let nvr_key = NvrE2eePrivateKey::from_raw_bytes(nvr_key_bytes).unwrap();
+    let recipient = crate::notifications::cloud_e2ee::E2eeRecipient::from_public_key_b64url(
+        &app_key.public_key_b64url(),
+    )
+    .unwrap();
+    let e2ee_transport = Arc::new(FlakyOnceCapture {
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    let settings = Settings {
+        revision: 1,
+        enabled: true,
+        encrypted_details_enabled: true,
+        encrypted_snapshots_enabled: true,
+        nvr_id: Some(nvr_id.clone()),
+        relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+        relay_token_expires_at: Some(future_exp),
+        e2ee_private_key: Some(KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned()),
+        e2ee_recipients: vec![crate::config::cloud_notifications::E2eeRecipientConfig {
+            key_id: recipient.key_id_hex(),
+            public_key: recipient.public_key_b64url(),
+        }],
+        ..Settings::default()
+    };
+    let e2ee_cloud = CloudSignalRuntime::open_with_transport(
+        dir.join("config.toml"),
+        &dir.join("cloud-e2ee-mixup.db"),
+        settings,
+        e2ee_transport.clone(),
+        2_000_000,
+    )
+    .unwrap();
+    let thumb_path = dir.join("backyard.jpg");
+    std::fs::write(
+        &thumb_path,
+        crate::notifications::cloud_e2ee::generate_synthetic_test_jpeg().unwrap(),
+    )
+    .unwrap();
+
+    // Deliver logical-A (Front Door) so it becomes accepted.
+    assert!(e2ee_cloud.stage_logical_event_with_context(
+        "logical-A",
+        "rule-1",
+        "evt-A",
+        "front-door",
+        1,
+        2_000_000,
+        StagedCloudContext {
+            camera_name: Some("Front Door".to_owned()),
+            label: Some("person".to_owned()),
+            score: Some(0.95),
+            attachment_path: None,
+        },
+    ));
+    assert!(e2ee_cloud.step_once(2_000_000, 0.5).unwrap());
+
+    // Queue logical-B (Backyard) and flush BEFORE claim.
+    assert!(e2ee_cloud.stage_logical_event_with_context(
+        "logical-B",
+        "rule-1",
+        "evt-B",
+        "backyard",
+        1,
+        2_005_000,
+        StagedCloudContext {
+            camera_name: Some("Backyard".to_owned()),
+            label: Some("dog".to_owned()),
+            score: Some(f64::NAN),
+            attachment_path: Some(thumb_path.to_string_lossy().into_owned()),
+        },
+    ));
+    e2ee_cloud.flush_staged().unwrap();
+
+    // Now stage a post-accept revision update for logical-A (Front Door).
+    assert!(e2ee_cloud.stage_logical_event_with_context(
+        "logical-A",
+        "rule-1",
+        "evt-A",
+        "front-door",
+        2,
+        2_006_000,
+        StagedCloudContext {
+            camera_name: Some("Front Door".to_owned()),
+            label: Some("intruder".to_owned()),
+            score: Some(0.99),
+            attachment_path: None,
+        },
+    ));
+
+    // Attempt 1 for logical-B returns DependencyFailure; Attempt 2 succeeds with identical bytes.
+    assert!(e2ee_cloud.step_once(2_040_000, 0.5).unwrap());
+    assert!(e2ee_cloud.step_once(2_100_000, 0.5).unwrap());
+
+    let calls = e2ee_transport.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1], calls[2],
+        "retry must resend exact persisted v2 bytes"
+    );
+    let wire_b: Value = serde_json::from_slice(&calls[1]).unwrap();
+    assert_eq!(wire_b["v"].as_u64(), Some(2));
+    let ctx_b = PushAadContext {
+        nvr_id: *Uuid::parse_str(&nvr_id).unwrap().as_bytes(),
+        cloud_event_id: *Uuid::parse_str(wire_b["cloud_event_id"].as_str().unwrap())
+            .unwrap()
+            .as_bytes(),
+        issued_at: wire_b["issued_at"].as_i64().unwrap(),
+    };
+    let (meta_b, dek_b, eph_b) = open_push_payload(
+        wire_b["enc"].as_str().unwrap(),
+        &app_priv,
+        nvr_key.public_key_bytes(),
+        ctx_b,
+    )
+    .unwrap();
+    assert_eq!(meta_b.camera_name.as_deref(), Some("Backyard"));
+    assert_eq!(meta_b.label.as_deref(), Some("dog"));
+    assert_eq!(meta_b.score, None);
+    let desc_b = meta_b.blob.expect("Backyard JPEG descriptor expected");
+    let raw_b = URL_SAFE_NO_PAD
+        .decode(wire_b["encrypted_blob"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let jpeg_b = open_push_blob(&raw_b, &desc_b, &dek_b, &eph_b, ctx_b).unwrap();
+    assert!(jpeg_b.starts_with(&[0xFF, 0xD8, 0xFF]));
+    assert_eq!(nvr_pub, *nvr_key.public_key_bytes());
+
+    drop(calls);
+    drop(e2ee_cloud);
     std::fs::remove_dir_all(dir).unwrap();
 }

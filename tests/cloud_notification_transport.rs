@@ -16,8 +16,9 @@ use keeppeek::{
             CloudFailureCode, CloudState, INTENT_TTL_MS, ROLLING_DAY_MS, ROLLING_HOUR_MS,
         },
         cloud_protocol::{
-            CANONICAL_BODY_BYTES, PRE_PARSE_CEILING_BYTES, SignalEnvelope,
-            encode_json_relay_signal, parse_and_verify_signal, public_key_from_seed, sign_signal,
+            CANONICAL_BODY_BYTES, MAX_V2_RELAY_SIGNAL_BYTES, PRE_PARSE_CEILING_BYTES,
+            SignalEnvelope, encode_json_relay_signal, parse_and_verify_signal,
+            public_key_from_seed, sign_signal,
         },
         cloud_state::SignalDeliveryOutcome,
     },
@@ -250,6 +251,7 @@ fn setup_scripted_runtime(
         signing_key: Some("{secret:CLOUD_KEY}".to_owned()),
         relay_token: None,
         relay_token_expires_at: None,
+        ..Settings::default()
     };
     let transport = Arc::new(ScriptedTransport {
         outcomes: Mutex::new(VecDeque::from(outcomes)),
@@ -755,7 +757,11 @@ fn bearer_relay_token_mode_sends_media_free_json_signal_with_bearer_header_over_
         SignalDeliveryOutcome::BadRequest
     );
     assert_eq!(
-        transport.send_bearer_json_signal(&origin, &token, &[b'a'; PRE_PARSE_CEILING_BYTES + 1]),
+        transport.send_bearer_json_signal(
+            &origin,
+            &token,
+            &vec![b'a'; MAX_V2_RELAY_SIGNAL_BYTES + 1],
+        ),
         SignalDeliveryOutcome::BadRequest
     );
     assert_eq!(

@@ -1045,13 +1045,30 @@ impl Store {
             return;
         }
         let queued = cloud.is_some_and(|runtime| {
-            runtime.stage_logical_event(
+            let attachment_path = if candidate.privacy_active {
+                None
+            } else {
+                context.attachment_path.map(str::to_owned)
+            };
+            runtime.stage_logical_event_with_context(
                 context.logical_id.as_str(),
                 &rule.id,
                 &candidate.source_identity,
                 &candidate.source_id,
                 candidate.revision,
                 candidate.occurred_at_ms,
+                super::cloud::StagedCloudContext {
+                    camera_name: candidate
+                        .source_name
+                        .clone()
+                        .or_else(|| Some(candidate.source_id.clone())),
+                    label: candidate
+                        .event_kind
+                        .clone()
+                        .or_else(|| Some(context.default_title.to_owned())),
+                    score: candidate.confidence,
+                    attachment_path,
+                },
             )
         });
         if queued {

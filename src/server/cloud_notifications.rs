@@ -16,13 +16,15 @@ use crate::{
     config::{
         self,
         cloud_notifications::{
-            KEEPPEEK_PUSH_RELAY_SECRET_KEY, KEEPPEEK_PUSH_RELAY_SECRET_REF,
+            E2eeRecipientConfig, KEEPPEEK_PUSH_E2EE_SECRET_KEY, KEEPPEEK_PUSH_E2EE_SECRET_REF,
+            KEEPPEEK_PUSH_RELAY_SECRET_KEY, KEEPPEEK_PUSH_RELAY_SECRET_REF, MAX_E2EE_RECIPIENTS,
             RELAY_TOKEN_ROTATE_LEAD_SECS, Settings, parse_and_validate_relay_jwt, parse_nvr_id,
         },
         secrets_store,
     },
     notifications::{
-        cloud::CloudSignalRuntime,
+        cloud::{CloudSignalRuntime, TestSignalContext},
+        cloud_e2ee::{E2eeRecipient, MAX_SNAPSHOT_JPEG_BYTES, NvrE2eePrivateKey},
         cloud_limits::{CloudFailureCode, CloudState},
     },
     webrtc::SessionId,
@@ -94,13 +96,17 @@ pub(super) fn dispatch(
         }
         Some(cloud_notification_command::Action::Test(_)) => {
             ensure_admin(principal)?;
-            let test = cloud.send_test_signal(now_ms).map_err(|error| {
-                ControlCommandError::new(
-                    proto::ErrorCode::Internal,
-                    500,
-                    format!("cloud notification test failed: {error}"),
-                )
-            })?;
+            let test = cloud
+                .send_test_signal_with_context_fn(now_ms, || {
+                    build_test_signal_context(state, principal, cloud)
+                })
+                .map_err(|error| {
+                    ControlCommandError::new(
+                        proto::ErrorCode::Internal,
+                        500,
+                        format!("cloud notification test failed: {error}"),
+                    )
+                })?;
             cloud_notification_result::Result::Test(proto::CloudNotificationTestResult {
                 accepted: test.accepted,
                 next_eligible_at: test.next_eligible_at_ms.map(millis_timestamp),
@@ -203,6 +209,8 @@ fn update_settings(
         revision: next_revision,
         enabled: request.enabled,
         image_previews_enabled: request.image_previews_enabled,
+        encrypted_details_enabled: current.encrypted_details_enabled && request.enabled,
+        encrypted_snapshots_enabled: current.encrypted_snapshots_enabled && request.enabled,
         ..current
     };
     next.validate().map_err(|error| {
@@ -415,6 +423,11 @@ struct HttpStatusResponse {
     next_eligible_at: Option<i64>,
     last_accepted_at: Option<i64>,
     last_failure: &'static str,
+    nvr_e2ee_public_key: Option<String>,
+    e2ee_enabled: bool,
+    e2ee_recipient_count: u64,
+    encrypted_details_enabled: bool,
+    encrypted_snapshots_enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -425,6 +438,12 @@ struct PutPairingRequest {
     relay_token: String,
     relay_token_expires_at: i64,
     enabled: bool,
+    #[serde(default)]
+    device_e2ee_public_key: Option<String>,
+    #[serde(default)]
+    encrypted_details_enabled: Option<bool>,
+    #[serde(default)]
+    encrypted_snapshots_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -467,7 +486,7 @@ pub(super) fn http_put_pairing(
         Err(response) => return no_store(response),
     };
     let now_ms = unix_time_ms();
-    let result = apply_http_pairing(state, cloud, &payload, now_ms);
+    let result = apply_http_pairing(state, cloud, &identity.principal, &payload, now_ms);
     let outcome_label = if result.is_ok() { "success" } else { "failed" };
     record_access_audit(
         state,
@@ -524,7 +543,9 @@ pub(super) fn http_post_test(state: &ServerState, identity: &AuthenticatedApiReq
         ));
     };
     let now_ms = unix_time_ms();
-    let result = cloud.send_test_signal(now_ms);
+    let result = cloud.send_test_signal_with_context_fn(now_ms, || {
+        build_test_signal_context(state, &identity.principal, cloud)
+    });
     let outcome_label = if result.as_ref().is_ok_and(|res| res.accepted) {
         "success"
     } else {
@@ -554,13 +575,68 @@ pub(super) fn http_post_test(state: &ServerState, identity: &AuthenticatedApiReq
     }
 }
 
+fn ensure_e2ee_private_key_locked(
+    secrets_file: &std::path::Path,
+    current_ref: Option<&str>,
+) -> Result<String, ControlCommandError> {
+    if let Some(existing) = current_ref {
+        return Ok(existing.to_owned());
+    }
+    let generated_key = NvrE2eePrivateKey::generate().map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            format!("unable to generate push E2EE key: {error}"),
+        )
+    })?;
+    secrets_store::set_secret_entry_locked(
+        secrets_file,
+        KEEPPEEK_PUSH_E2EE_SECRET_KEY,
+        &generated_key.to_b64url(),
+    )
+    .map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            "unable to store push E2EE key in secrets.toml",
+        )
+    })?;
+    Ok(KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned())
+}
+
+fn upsert_e2ee_recipient(
+    current: &[E2eeRecipientConfig],
+    raw_pub: Option<&str>,
+) -> Result<Vec<E2eeRecipientConfig>, ControlCommandError> {
+    let mut recipients = current.to_vec();
+    let Some(raw_pub) = raw_pub else {
+        return Ok(recipients);
+    };
+    let recipient = E2eeRecipient::from_public_key_b64url(raw_pub).map_err(|error| {
+        ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.to_string())
+    })?;
+    let key_id = recipient.key_id_hex();
+    recipients.retain(|entry| entry.key_id != key_id);
+    if recipients.len() >= MAX_E2EE_RECIPIENTS {
+        recipients.remove(0);
+    }
+    recipients.push(E2eeRecipientConfig {
+        key_id,
+        public_key: recipient.public_key_b64url(),
+    });
+    Ok(recipients)
+}
+
 fn ensure_stable_nvr_id(
     state: &ServerState,
     cloud: &CloudSignalRuntime,
     now_ms: i64,
 ) -> Result<String, ControlCommandError> {
-    if let Some(existing) = cloud.settings().nvr_id {
-        return Ok(existing);
+    let existing = cloud.settings();
+    if let Some(nvr_id) = existing.nvr_id
+        && existing.e2ee_private_key.is_some()
+    {
+        return Ok(nvr_id);
     }
     let config_path = state.camera_config_path.as_ref().ok_or_else(|| {
         ControlCommandError::new(
@@ -574,12 +650,21 @@ fn ensure_stable_nvr_id(
         .lock()
         .expect("configuration update mutex must not be poisoned");
     let current = cloud.settings();
-    if let Some(existing) = current.nvr_id {
-        return Ok(existing);
+    if let Some(nvr_id) = current.nvr_id.as_ref()
+        && current.e2ee_private_key.is_some()
+    {
+        return Ok(nvr_id.clone());
     }
-    let generated = Uuid::new_v4().hyphenated().to_string();
+    let nvr_id = current
+        .nvr_id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().hyphenated().to_string());
+    let secrets_file = config::secrets_path(config_path);
+    let e2ee_private_key =
+        ensure_e2ee_private_key_locked(&secrets_file, current.e2ee_private_key.as_deref())?;
     let next = Settings {
-        nvr_id: Some(generated.clone()),
+        nvr_id: Some(nvr_id.clone()),
+        e2ee_private_key: Some(e2ee_private_key),
         ..current
     };
     persist_settings_to_config(config_path, &next)?;
@@ -590,7 +675,7 @@ fn ensure_stable_nvr_id(
             format!("unable to apply cloud notification settings: {error}"),
         )
     })?;
-    Ok(generated)
+    Ok(nvr_id)
 }
 
 fn parse_pairing_json(request: &Request) -> Result<PutPairingRequest, Response> {
@@ -667,6 +752,7 @@ fn validate_http_pairing_input(
 fn apply_http_pairing(
     state: &ServerState,
     cloud: &CloudSignalRuntime,
+    principal: &ApiPrincipal,
     payload: &PutPairingRequest,
     now_ms: i64,
 ) -> Result<String, ControlCommandError> {
@@ -685,12 +771,55 @@ fn apply_http_pairing(
     let now_secs = now_ms.max(0) / 1_000;
     let (canonical_nvr_id, effective_expires_at) =
         validate_http_pairing_input(&current, payload, now_secs)?;
+    let encrypted_details_enabled = payload
+        .encrypted_details_enabled
+        .unwrap_or(current.encrypted_details_enabled)
+        && payload.enabled;
+    let encrypted_snapshots_enabled = payload
+        .encrypted_snapshots_enabled
+        .unwrap_or(current.encrypted_snapshots_enabled)
+        && payload.enabled;
+    let touches_e2ee = payload.device_e2ee_public_key.is_some()
+        || encrypted_details_enabled
+        || encrypted_snapshots_enabled;
+    if touches_e2ee && !camera_access::for_principal(state, principal)?.all_cameras {
+        return Err(ControlCommandError::new(
+            proto::ErrorCode::Rejected,
+            403,
+            "all-camera access is required to configure push E2EE",
+        ));
+    }
     let next_revision = current.revision.checked_add(1).ok_or_else(|| {
         ControlCommandError::new(
             proto::ErrorCode::Internal,
             500,
             "cloud notification settings revision is exhausted",
         )
+    })?;
+    let e2ee_recipients = upsert_e2ee_recipient(
+        &current.e2ee_recipients,
+        payload.device_e2ee_public_key.as_deref(),
+    )?;
+    let next_key_ref = current
+        .e2ee_private_key
+        .clone()
+        .unwrap_or_else(|| KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned());
+    let next = Settings {
+        revision: next_revision,
+        enabled: payload.enabled,
+        image_previews_enabled: current.image_previews_enabled && payload.enabled,
+        encrypted_details_enabled,
+        encrypted_snapshots_enabled,
+        nvr_id: Some(canonical_nvr_id.clone()),
+        signing_key_version: None,
+        signing_key: None,
+        relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+        relay_token_expires_at: Some(effective_expires_at),
+        e2ee_private_key: Some(next_key_ref),
+        e2ee_recipients,
+    };
+    next.validate().map_err(|error| {
+        ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.to_string())
     })?;
     let secrets_file = config::secrets_path(config_path);
     secrets_store::set_secret_entry_locked(
@@ -705,16 +834,7 @@ fn apply_http_pairing(
             "unable to store push relay token in secrets.toml",
         )
     })?;
-    let next = Settings {
-        revision: next_revision,
-        enabled: payload.enabled,
-        image_previews_enabled: current.image_previews_enabled && payload.enabled,
-        nvr_id: Some(canonical_nvr_id.clone()),
-        signing_key_version: None,
-        signing_key: None,
-        relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
-        relay_token_expires_at: Some(effective_expires_at),
-    };
+    let _ = ensure_e2ee_private_key_locked(&secrets_file, current.e2ee_private_key.as_deref())?;
     persist_settings_to_config(config_path, &next)?;
     cloud.apply_settings(next, now_ms).map_err(|error| {
         ControlCommandError::new(
@@ -765,11 +885,15 @@ fn clear_http_pairing(
         revision: next_revision,
         enabled: false,
         image_previews_enabled: false,
+        encrypted_details_enabled: false,
+        encrypted_snapshots_enabled: false,
         nvr_id: current.nvr_id,
         signing_key_version: None,
         signing_key: None,
         relay_token: None,
         relay_token_expires_at: None,
+        e2ee_private_key: current.e2ee_private_key,
+        e2ee_recipients: Vec::new(),
     };
     persist_settings_to_config(config_path, &next)?;
     cloud.apply_settings(next, now_ms).map_err(|error| {
@@ -794,6 +918,13 @@ fn build_http_status(
     let relay_token_expires_at = cloud.effective_token_expires_at();
     let relay_token_expiring_soon = relay_token_expires_at
         .is_some_and(|exp| exp.saturating_sub(now_secs) <= RELAY_TOKEN_ROTATE_LEAD_SECS);
+    let nvr_e2ee_public_key = cloud.e2ee_public_key_b64url();
+    let e2ee_recipient_count = u64::try_from(settings.e2ee_recipients.len()).unwrap_or(u64::MAX);
+    let e2ee_enabled = settings.enabled
+        && settings.relay_token.is_some()
+        && nvr_e2ee_public_key.is_some()
+        && e2ee_recipient_count > 0
+        && (settings.encrypted_details_enabled || settings.encrypted_snapshots_enabled);
     HttpStatusResponse {
         revision: settings.revision,
         enabled: settings.enabled,
@@ -810,7 +941,70 @@ fn build_http_status(
         next_eligible_at: status.next_eligible_at_ms,
         last_accepted_at: status.last_accepted_at_ms,
         last_failure: status.last_failure.as_str(),
+        nvr_e2ee_public_key,
+        e2ee_enabled,
+        e2ee_recipient_count,
+        encrypted_details_enabled: settings.encrypted_details_enabled,
+        encrypted_snapshots_enabled: settings.encrypted_snapshots_enabled,
     }
+}
+
+fn build_test_signal_context(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    cloud: &CloudSignalRuntime,
+) -> Option<TestSignalContext> {
+    use rand::seq::SliceRandom as _;
+
+    let settings = cloud.settings();
+    if !settings.encrypted_details_enabled && !settings.encrypted_snapshots_enabled {
+        return None;
+    }
+    let access = camera_access::for_principal(state, principal).ok()?;
+    let mut cameras: Vec<_> = camera_access::query_cameras(state, &access, &[])
+        .ok()?
+        .into_iter()
+        .filter(|camera| {
+            super::mcp_snapshot::verify_camera_privacy_fail_closed(state, camera).is_ok()
+        })
+        .collect();
+    cameras.shuffle(&mut rand::rng());
+    cameras.sort_by_key(|camera| camera.sleep_when_idle);
+
+    let display_name = |camera: &super::CameraEntry| {
+        camera
+            .info
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&camera.info.id)
+            .to_owned()
+    };
+
+    if settings.encrypted_snapshots_enabled {
+        for camera in cameras.iter().take(3) {
+            if let Some(jpeg_bytes) = super::camera_snapshot::capture_camera_jpeg_for_push_test(
+                state,
+                camera,
+                480,
+                MAX_SNAPSHOT_JPEG_BYTES,
+                std::time::Duration::from_secs(6),
+            ) {
+                return Some(TestSignalContext {
+                    camera_name: Some(display_name(camera)),
+                    label: Some("Peekaboo".to_owned()),
+                    jpeg_bytes: Some(jpeg_bytes),
+                });
+            }
+        }
+    }
+
+    Some(TestSignalContext {
+        camera_name: cameras.first().map(display_name),
+        label: Some("Peekaboo".to_owned()),
+        jpeg_bytes: None,
+    })
 }
 
 fn no_store(response: Response) -> Response {
