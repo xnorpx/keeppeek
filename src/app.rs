@@ -379,6 +379,9 @@ pub fn run_with_dashboard(
     keeppeek.set_recording_demand(recording_demand);
     keeppeek.set_privacy_registry(server_state.privacy_registry());
     keeppeek.set_event_store(event_store);
+    health_registry
+        .events
+        .set_live_metadata(webrtc.live_metadata());
     keeppeek.set_health_registry(health_registry);
     keeppeek.set_status_sender(router_tx.clone());
     keeppeek.set_notifications(notification_handle.clone());

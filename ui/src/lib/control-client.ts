@@ -721,6 +721,17 @@ export type LiveEventNotification = {
 	subscriptionId: string;
 };
 
+export type LiveStreamMetadataUpdate = {
+	sourceId: string;
+	activeHints: string[];
+	audioPresent: boolean;
+	soundActivity: boolean;
+	audioLevelDbov: number;
+	updatedAtMs: number;
+};
+
+type LiveStreamMetadataListener = (update: LiveStreamMetadataUpdate) => void;
+
 type EventSubscriptionEntry = {
 	subscriptionId: string;
 	sourceIds: string[];
@@ -763,6 +774,7 @@ export class ControlClient {
 	#objectUrls = new Set<string>();
 	#capabilityIds: readonly string[] = [];
 	#capabilityListeners = new Set<CapabilityListener>();
+	#liveStreamMetadataListeners = new Set<LiveStreamMetadataListener>();
 	#accessKey: HttpCredential = null;
 	#previousSession: string | undefined;
 	readonly externalAuthentication = new ExternalAuthentication();
@@ -921,6 +933,11 @@ export class ControlClient {
 		this.#accessStateListeners.add(listener);
 		listener(this.#accessState);
 		return () => this.#accessStateListeners.delete(listener);
+	}
+
+	onLiveStreamMetadata(listener: LiveStreamMetadataListener): () => void {
+		this.#liveStreamMetadataListeners.add(listener);
+		return () => this.#liveStreamMetadataListeners.delete(listener);
 	}
 
 	subscribeEvents(options: {
@@ -4008,6 +4025,19 @@ export class ControlClient {
 			}
 			if (envelope.message.value.event.case === 'liveEvent') {
 				this.dispatchLiveEvent(envelope.message.value.event.value);
+				return;
+			}
+			if (envelope.message.value.event.case === 'liveStreamMetadata') {
+				const value = envelope.message.value.event.value;
+				const update: LiveStreamMetadataUpdate = {
+					sourceId: value.sourceId,
+					activeHints: [...value.activeHints],
+					audioPresent: value.audioPresent,
+					soundActivity: value.soundActivity,
+					audioLevelDbov: value.audioLevelDbov,
+					updatedAtMs: numeric(value.updatedAtMs)
+				};
+				for (const listener of this.#liveStreamMetadataListeners) listener(update);
 				return;
 			}
 			if (envelope.message.value.event.case === 'storedMediaState') {

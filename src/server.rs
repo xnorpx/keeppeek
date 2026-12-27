@@ -2684,6 +2684,24 @@ impl ServerControlHandler {
                 published_event.canonical_attachment_id = committed.canonical_attachment_id.clone();
                 published_event.bounding_box_attachment_id = committed.bbox_attachment_id.clone();
                 self.state.event_rate_limit.record_publish_event_accepted();
+                if let Some(camera_ip) = self
+                    .state
+                    .camera_entries()
+                    .into_iter()
+                    .find(|entry| entry.info.id == committed.camera_id)
+                    .and_then(|entry| entry.info.ip.parse::<std::net::IpAddr>().ok())
+                {
+                    let label = committed
+                        .object
+                        .as_ref()
+                        .map_or(committed.kind.as_str(), |obj| obj.class_name.as_str());
+                    self.state.webrtc.live_metadata().record_motion_object(
+                        camera_ip,
+                        label,
+                        committed.end_time_ms.is_none(),
+                        std::time::Instant::now(),
+                    );
+                }
                 self.route_committed_event(published_event.clone(), committed, None);
                 Ok(())
             }

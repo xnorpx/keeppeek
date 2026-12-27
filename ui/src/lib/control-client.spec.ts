@@ -74,6 +74,7 @@ import {
 	HealthProfileSummarySchema,
 	HealthTotalsSnapshotSchema,
 	LiveAudioTimingSchema,
+	LiveStreamMetadataSchema,
 	LogBufferStatsSchema,
 	LogEntrySchema,
 	LogSnapshotResultSchema,
@@ -6108,6 +6109,61 @@ describe('ControlClient reliable-data rejection safety', () => {
 		await expect(client.getRecordingCoverage({ pageToken: 'old' })).rejects.toMatchObject({
 			status: 409
 		});
+		await client.close();
+	});
+
+	it('dispatches liveStreamMetadata notifications to listeners', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		api.createSession.mockResolvedValueOnce({
+			session_id: 'live-meta-sub',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		const client = new ControlClient();
+		const received: unknown[] = [];
+		const unsubscribe = client.onLiveStreamMetadata((update) => received.push(update));
+		await client.getServerCapabilities();
+		const channel = FakePeerConnection.latest!.channels.find(
+			(item) => item.label === 'control-channel'
+		)!;
+
+		const envelope = create(ControlEnvelopeSchema, {
+			message: {
+				case: 'notification',
+				value: create(NotificationSchema, {
+					event: {
+						case: 'liveStreamMetadata',
+						value: create(LiveStreamMetadataSchema, {
+							sourceId: '192.0.2.142',
+							activeHints: ['motion', 'person'],
+							audioPresent: true,
+							soundActivity: true,
+							audioLevelDbov: 31,
+							updatedAtMs: 1700000000000n
+						})
+					}
+				})
+			}
+		});
+		channel.onmessage?.({
+			data: toBinary(ControlEnvelopeSchema, envelope).buffer
+		} as MessageEvent);
+
+		expect(received).toEqual([
+			{
+				sourceId: '192.0.2.142',
+				activeHints: ['motion', 'person'],
+				audioPresent: true,
+				soundActivity: true,
+				audioLevelDbov: 31,
+				updatedAtMs: 1700000000000
+			}
+		]);
+
+		unsubscribe();
+		channel.onmessage?.({
+			data: toBinary(ControlEnvelopeSchema, envelope).buffer
+		} as MessageEvent);
+		expect(received).toHaveLength(1);
 		await client.close();
 	});
 });

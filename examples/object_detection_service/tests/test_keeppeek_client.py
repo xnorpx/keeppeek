@@ -35,11 +35,20 @@ from keeppeek_client import (
     read_stream_limited,
 )
 from rtp_video import (
+    COCO80_LABELS,
     DD_EXTENSION_ID,
     DD_EXTENSION_URI,
+    MOTION_EXTENSION_ID,
+    MOTION_EXTENSION_URI,
+    MOTION_OTHER,
     DependencyDescriptor,
+    MotionExtension,
     RtpVideoAssembler,
+    motion_code_from_label,
+    motion_label,
+    parse_motion_extension,
     register_aiortc_video_extensions,
+    serialize_motion_extension,
 )
 
 
@@ -168,6 +177,48 @@ def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None
         frame_number=42,
     )
     assert isinstance(HeaderExtensions(), HeaderExtensions)
+
+    meta_map = HeaderExtensionsMap()
+    meta_map.configure(
+        RTCRtpParameters(
+            headerExtensions=[
+                RTCRtpHeaderExtensionParameters(id=1, uri="urn:ietf:params:rtp-hdrext:sdes:mid"),
+                RTCRtpHeaderExtensionParameters(id=DD_EXTENSION_ID, uri=DD_EXTENSION_URI),
+                RTCRtpHeaderExtensionParameters(id=MOTION_EXTENSION_ID, uri=MOTION_EXTENSION_URI),
+            ]
+        )
+    )
+    meta_pkt = RtpPacket(
+        payload_type=96, sequence_number=13, timestamp=9000, ssrc=1, payload=b"\x65"
+    )
+    meta_pkt.extensions.mid = "0"
+    meta_pkt.extensions.dependency_descriptor = DependencyDescriptor(True, True, True, 43)
+    meta_pkt.extensions.motion = MotionExtension(code=18)
+    meta_reparsed = RtpPacket.parse(meta_pkt.serialize(meta_map), meta_map)
+    assert meta_reparsed.extensions.dependency_descriptor == DependencyDescriptor(
+        True, True, True, 43
+    )
+    assert meta_reparsed.extensions.motion == MotionExtension(code=18)
+    assert len(COCO80_LABELS) == 80
+    assert motion_label(0) is None
+    assert motion_label(1) == "motion"
+    assert motion_label(2) == "person"
+    assert motion_label(18) == "dog"
+    assert motion_label(81) == "toothbrush"
+    assert motion_label(90) is None
+    assert motion_label(100_000) is None
+    assert motion_label(MOTION_OTHER) == "other"
+    assert MOTION_OTHER == 0xFFFF_FFFF
+    assert motion_code_from_label("HAIR_DRYER") == 80
+    assert motion_code_from_label("doorbell_press") == 86
+    assert parse_motion_extension(b"") is None
+    assert parse_motion_extension(b"\x01") is None
+    assert parse_motion_extension(b"\x01\x02\x03") is None
+    assert parse_motion_extension(b"\x01\x02\x03\x04\x05") is None
+    assert serialize_motion_extension(MotionExtension(code=18)) == b"\x00\x00\x00\x12"
+    assert serialize_motion_extension(MotionExtension(code=MOTION_OTHER)) == b"\xff\xff\xff\xff"
+    assert parse_motion_extension(b"\x00\x01\x86\xa0") == MotionExtension(code=100_000)
+    assert parse_motion_extension(b"\xff\xff\xff\xff") == MotionExtension(code=0xFFFF_FFFF)
 
     h264 = RtpVideoAssembler()
     t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
