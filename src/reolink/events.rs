@@ -1194,11 +1194,12 @@ mod vendor_event_policy {
             Err(mpsc::TryRecvError::Empty)
         ));
 
-        let rtp_meta = live_metadata.snapshot_for_rtp(camera.camera_ip, true, t0);
-        assert!(rtp_meta.hints_present);
+        let notif =
+            live_metadata.snapshot_for_notification(camera.camera_ip, "cam-2", true, t0, 1_000);
+        assert_eq!(notif.active_hints, vec!["motion"]);
         assert_eq!(
-            rtp_meta.hint_flags,
-            crate::webrtc::stream_metadata::HINT_MOTION
+            live_metadata.snapshot_motion_for_rtp(camera.camera_ip, true, t0),
+            crate::webrtc::motion::MotionExtension::GENERIC
         );
 
         let idle = reo_proto::alarm::AlarmEventData {
@@ -1214,8 +1215,21 @@ mod vendor_event_policy {
             t0 + Duration::from_secs(1),
             2_000,
         );
-        let cleared =
-            live_metadata.snapshot_for_rtp(camera.camera_ip, true, t0 + Duration::from_secs(1));
-        assert_eq!(cleared.hint_flags, 0);
+        let cleared = live_metadata.snapshot_for_notification(
+            camera.camera_ip,
+            "cam-2",
+            true,
+            t0 + Duration::from_secs(1),
+            2_000,
+        );
+        assert!(cleared.active_hints.is_empty());
+        assert_eq!(
+            live_metadata.snapshot_motion_for_rtp(
+                camera.camera_ip,
+                true,
+                t0 + Duration::from_secs(1)
+            ),
+            crate::webrtc::motion::MotionExtension::NONE
+        );
     }
 }

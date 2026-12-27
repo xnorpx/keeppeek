@@ -1,29 +1,14 @@
-//! Per-frame live camera hints and audio levels for RTP header extensions and WebUI notifications.
+//! Live camera hints and audio levels for WebUI notifications and the `motion` RTP extension.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use str0m::rtp::{ExtensionSerializer, ExtensionValues};
-
 use crate::api::proto;
 use crate::webrtc::audio::{AudioCodec, decode_g711};
 
-/// RFC 8285 one-byte header extension ID reserved for KeepPeek live stream metadata.
-/// `ExtensionMap::standard()` uses IDs 1, 2, 3, 4, 10, 11, and 13; Dependency Descriptor uses 12.
-pub const STREAM_METADATA_EXTENSION_ID: u8 = 14;
-/// SDP `extmap` URI for the KeepPeek live stream metadata RTP header extension.
-pub const STREAM_METADATA_EXTENSION_URI: &str = "https://keeppeek.app/rtp-ext/stream-metadata-v1";
-/// Fixed encoded payload length of the v1 metadata extension.
-pub const STREAM_METADATA_BYTES: usize = 4;
-
-const METADATA_VERSION: u8 = 1;
-const FLAG_AUDIO_PRESENT: u8 = 1 << 0;
-const FLAG_SOUND_ACTIVITY: u8 = 1 << 1;
-const FLAG_HINTS_PRESENT: u8 = 1 << 2;
-
-/// Active camera hint bitmask bits carried in bytes 1-2 of the RTP extension.
+/// Active camera hint bitmask flags tracked per camera.
 pub const HINT_MOTION: u16 = 1 << 0;
 pub const HINT_PERSON: u16 = 1 << 1;
 pub const HINT_VEHICLE: u16 = 1 << 2;
@@ -82,133 +67,6 @@ pub fn hint_flags_to_names(flags: u16) -> Vec<String> {
         }
     }
     names
-}
-
-/// Compact per-frame live metadata serialized in KeepPeek RTP header extension ID 14.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamMetadata {
-    pub audio_present: bool,
-    pub sound_activity: bool,
-    pub hints_present: bool,
-    pub hint_flags: u16,
-    pub audio_level_dbov: u8,
-}
-
-impl Default for StreamMetadata {
-    fn default() -> Self {
-        Self {
-            audio_present: false,
-            sound_activity: false,
-            hints_present: false,
-            hint_flags: 0,
-            audio_level_dbov: AUDIO_LEVEL_SILENCE_DBOV,
-        }
-    }
-}
-
-impl StreamMetadata {
-    /// Returns a fail-closed zeroed value used when privacy mode is active.
-    #[must_use]
-    pub const fn silenced() -> Self {
-        Self {
-            audio_present: false,
-            sound_activity: false,
-            hints_present: false,
-            hint_flags: 0,
-            audio_level_dbov: AUDIO_LEVEL_SILENCE_DBOV,
-        }
-    }
-
-    /// Encodes the metadata into its fixed 4-byte wire format.
-    #[must_use]
-    pub const fn encode(self) -> [u8; STREAM_METADATA_BYTES] {
-        let mut flags = METADATA_VERSION << 4;
-        if self.audio_present {
-            flags |= FLAG_AUDIO_PRESENT;
-        }
-        if self.audio_present && self.sound_activity {
-            flags |= FLAG_SOUND_ACTIVITY;
-        }
-        if self.hints_present {
-            flags |= FLAG_HINTS_PRESENT;
-        }
-        let hint_bytes = if self.hints_present {
-            self.hint_flags.to_be_bytes()
-        } else {
-            [0, 0]
-        };
-        let dbov = if self.audio_present {
-            if self.audio_level_dbov > AUDIO_LEVEL_SILENCE_DBOV {
-                AUDIO_LEVEL_SILENCE_DBOV
-            } else {
-                self.audio_level_dbov
-            }
-        } else {
-            AUDIO_LEVEL_SILENCE_DBOV
-        };
-        [flags, hint_bytes[0], hint_bytes[1], dbov]
-    }
-
-    /// Decodes a 4-byte wire payload, rejecting wrong versions or lengths.
-    #[must_use]
-    pub const fn decode(buf: &[u8]) -> Option<Self> {
-        if buf.len() != STREAM_METADATA_BYTES {
-            return None;
-        }
-        let version = buf[0] >> 4;
-        if version != METADATA_VERSION {
-            return None;
-        }
-        let audio_present = (buf[0] & FLAG_AUDIO_PRESENT) != 0;
-        let sound_activity = audio_present && (buf[0] & FLAG_SOUND_ACTIVITY) != 0;
-        let hints_present = (buf[0] & FLAG_HINTS_PRESENT) != 0;
-        let hint_flags = u16::from_be_bytes([buf[1], buf[2]]);
-        let audio_level_dbov = if audio_present {
-            buf[3] & 0x7F
-        } else {
-            AUDIO_LEVEL_SILENCE_DBOV
-        };
-        Some(Self {
-            audio_present,
-            sound_activity,
-            hints_present,
-            hint_flags: if hints_present { hint_flags } else { 0 },
-            audio_level_dbov,
-        })
-    }
-}
-
-/// `str0m` RTP header extension serializer and parser for [`StreamMetadata`].
-#[derive(Debug, Default)]
-pub struct StreamMetadataSerializer;
-
-impl ExtensionSerializer for StreamMetadataSerializer {
-    fn write_to(&self, buf: &mut [u8], ev: &ExtensionValues) -> usize {
-        let Some(meta) = ev.user_values.get::<StreamMetadata>() else {
-            return 0;
-        };
-        if buf.len() < STREAM_METADATA_BYTES {
-            return 0;
-        }
-        buf[..STREAM_METADATA_BYTES].copy_from_slice(&meta.encode());
-        STREAM_METADATA_BYTES
-    }
-
-    fn parse_value(&self, buf: &[u8], ev: &mut ExtensionValues) -> bool {
-        let Some(meta) = StreamMetadata::decode(buf) else {
-            return false;
-        };
-        ev.user_values.set(meta);
-        true
-    }
-
-    fn is_video(&self) -> bool {
-        true
-    }
-
-    fn is_audio(&self) -> bool {
-        false
-    }
 }
 
 /// Computes RFC 6464 RMS attenuation (`0..=127` dBov) and sound-activity flag from signed 16-bit PCM.
@@ -301,18 +159,6 @@ impl CameraMetadataState {
             Some((self.audio_level_dbov, self.sound_activity))
         } else {
             None
-        }
-    }
-
-    fn snapshot(&self, now: Instant) -> StreamMetadata {
-        let hint_flags = self.effective_hints(now);
-        let audio = self.effective_audio(now);
-        StreamMetadata {
-            audio_present: audio.is_some(),
-            sound_activity: audio.is_some_and(|(_, active)| active),
-            hints_present: self.hints_updated_at.is_some(),
-            hint_flags,
-            audio_level_dbov: audio.map_or(AUDIO_LEVEL_SILENCE_DBOV, |(level, _)| level),
         }
     }
 }
@@ -486,7 +332,7 @@ impl LiveMetadataStore {
         }
     }
 
-    /// Returns the fail-closed 1-byte `motion` RTP header extension value for one camera.
+    /// Returns the fail-closed 4-byte `motion` RTP header extension value for one camera.
     #[must_use]
     pub fn snapshot_motion_for_rtp(
         &self,
@@ -506,24 +352,6 @@ impl LiveMetadataStore {
             })
     }
 
-    /// Returns the fail-closed RTP header extension value for one camera.
-    #[must_use]
-    pub fn snapshot_for_rtp(
-        &self,
-        ip: IpAddr,
-        privacy_allowed: bool,
-        now: Instant,
-    ) -> StreamMetadata {
-        if !privacy_allowed {
-            return StreamMetadata::silenced();
-        }
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&ip)
-            .map_or_else(StreamMetadata::default, |state| state.snapshot(now))
-    }
-
     /// Builds a fail-closed ephemeral `LiveStreamMetadata` notification for browser viewers.
     #[must_use]
     pub fn snapshot_for_notification(
@@ -534,13 +362,30 @@ impl LiveMetadataStore {
         now: Instant,
         now_ms: i64,
     ) -> proto::LiveStreamMetadata {
-        let meta = self.snapshot_for_rtp(ip, privacy_allowed, now);
+        if !privacy_allowed {
+            return proto::LiveStreamMetadata {
+                source_id: source_id.to_owned(),
+                active_hints: Vec::new(),
+                audio_present: false,
+                sound_activity: false,
+                audio_level_dbov: u32::from(AUDIO_LEVEL_SILENCE_DBOV),
+                updated_at_ms: now_ms,
+            };
+        }
+        let (hint_flags, audio) = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&ip)
+            .map_or((0, None), |state| {
+                (state.effective_hints(now), state.effective_audio(now))
+            });
         proto::LiveStreamMetadata {
             source_id: source_id.to_owned(),
-            active_hints: hint_flags_to_names(meta.hint_flags),
-            audio_present: meta.audio_present,
-            sound_activity: meta.sound_activity,
-            audio_level_dbov: u32::from(meta.audio_level_dbov),
+            active_hints: hint_flags_to_names(hint_flags),
+            audio_present: audio.is_some(),
+            sound_activity: audio.is_some_and(|(_, active)| active),
+            audio_level_dbov: u32::from(audio.map_or(AUDIO_LEVEL_SILENCE_DBOV, |(level, _)| level)),
             updated_at_ms: now_ms,
         }
     }
@@ -569,30 +414,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_metadata_round_trips_and_rejects_bad_frames() {
-        let serializer = StreamMetadataSerializer;
-        let meta = StreamMetadata {
-            audio_present: true,
-            sound_activity: true,
-            hints_present: true,
-            hint_flags: HINT_MOTION | HINT_PERSON | HINT_PACKAGE,
-            audio_level_dbov: 28,
-        };
-        let mut tx = ExtensionValues::default();
-        tx.user_values.set(meta);
-        let mut buf = [0_u8; STREAM_METADATA_BYTES];
-        assert_eq!(serializer.write_to(&mut buf, &tx), STREAM_METADATA_BYTES);
-
-        let mut rx = ExtensionValues::default();
-        assert!(serializer.parse_value(&buf, &mut rx));
-        assert_eq!(rx.user_values.get::<StreamMetadata>(), Some(&meta));
-
-        assert!(StreamMetadata::decode(&[0x20, 0, 0, 0]).is_none());
-        assert!(StreamMetadata::decode(&[0x10, 0, 0]).is_none());
-        assert!(!serializer.parse_value(&[0x20, 0, 0, 0], &mut rx));
-    }
-
-    #[test]
     fn audio_level_distinguishes_silence_from_loud_signal() {
         assert_eq!(compute_audio_level_pcm_i16(&[0; 160]), (127, false));
         let loud = [16_384_i16; 160];
@@ -616,31 +437,41 @@ mod tests {
         assert!(store.record_hint(ip, "person", true, t0));
         assert!(store.record_audio_level(ip, 30, true, t0));
 
-        let active = store.snapshot_for_rtp(ip, true, t0);
-        assert!(active.hints_present);
-        assert_eq!(active.hint_flags, HINT_MOTION | HINT_PERSON);
+        let active = store.snapshot_for_notification(ip, "cam-1", true, t0, 123);
+        assert_eq!(active.active_hints, vec!["motion", "person"]);
         assert!(active.audio_present);
         assert!(active.sound_activity);
         assert_eq!(active.audio_level_dbov, 30);
+        assert_eq!(
+            store.snapshot_motion_for_rtp(ip, true, t0),
+            super::super::motion::MotionExtension(2)
+        );
 
-        let denied = store.snapshot_for_rtp(ip, false, t0);
-        assert_eq!(denied, StreamMetadata::silenced());
         let denied_notice = store.snapshot_for_notification(ip, "cam-1", false, t0, 123);
         assert!(denied_notice.active_hints.is_empty());
         assert!(!denied_notice.audio_present);
         assert_eq!(denied_notice.audio_level_dbov, 127);
+        assert_eq!(
+            store.snapshot_motion_for_rtp(ip, false, t0),
+            super::super::motion::MotionExtension::NONE
+        );
 
-        let after_audio_ttl = store.snapshot_for_rtp(ip, true, t0 + Duration::from_secs(3));
+        let after_audio_ttl =
+            store.snapshot_for_notification(ip, "cam-1", true, t0 + Duration::from_secs(3), 123);
         assert!(!after_audio_ttl.audio_present);
-        assert_eq!(after_audio_ttl.hint_flags, HINT_MOTION | HINT_PERSON);
+        assert_eq!(after_audio_ttl.active_hints, vec!["motion", "person"]);
 
-        let after_hint_ttl = store.snapshot_for_rtp(ip, true, t0 + Duration::from_secs(16));
-        assert_eq!(after_hint_ttl.hint_flags, 0);
+        let after_hint_ttl =
+            store.snapshot_for_notification(ip, "cam-1", true, t0 + Duration::from_secs(16), 123);
+        assert!(after_hint_ttl.active_hints.is_empty());
+        assert_eq!(
+            store.snapshot_motion_for_rtp(ip, true, t0 + Duration::from_secs(16)),
+            super::super::motion::MotionExtension::NONE
+        );
 
         store.clear_camera(ip);
-        assert_eq!(
-            store.snapshot_for_rtp(ip, true, t0),
-            StreamMetadata::default()
-        );
+        let cleared = store.snapshot_for_notification(ip, "cam-1", true, t0, 123);
+        assert!(cleared.active_hints.is_empty());
+        assert!(!cleared.audio_present);
     }
 }

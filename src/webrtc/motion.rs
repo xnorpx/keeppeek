@@ -1,14 +1,15 @@
-//! KeepPeek 1-byte `motion` RTP header extension (`u8` object class code).
+//! KeepPeek 4-byte `motion` RTP header extension (`u32` object class code).
 //!
 //! Negotiated at RFC 8285 one-byte ID `9` under URI `https://keeppeek.app/rtp-ext/motion-v1`.
-//! Both sender and receiver share the exact 0..=255 table below:
+//! Payload is a fixed 4-byte big-endian unsigned integer (`u32`).
+//! Both sender and receiver share the exact code table below:
 //! - `0`: none / idle (also emitted fail-closed under privacy mode or after TTL expiry)
 //! - `1`: `"motion"` (generic motion)
 //! - `2..=81`: COCO-80 labels in canonical 0-indexed order (`code = coco_index + 2`)
 //! - `82..=89`: KeepPeek camera event classes (`vehicle`, `animal`, `package`, `face`,
 //!   `doorbell_press`, `line_crossing`, `intrusion`, `tamper`)
-//! - `90..=254`: reserved for future common objects
-//! - `255`: `"other"` (active object without a dedicated code)
+//! - `90..=0xFFFF_FFFE`: reserved for future common objects
+//! - `0xFFFF_FFFF` (`u32::MAX`): `"other"` (active object without a dedicated code)
 
 use str0m::rtp::{ExtensionSerializer, ExtensionValues};
 
@@ -19,23 +20,23 @@ use super::stream_metadata::{
 
 /// RFC 8285 one-byte header extension ID reserved for the KeepPeek `motion` extension.
 pub const MOTION_EXTENSION_ID: u8 = 9;
-/// SDP `extmap` URI for the KeepPeek 1-byte `motion` RTP header extension.
+/// SDP `extmap` URI for the KeepPeek 4-byte `motion` RTP header extension.
 pub const MOTION_EXTENSION_URI: &str = "https://keeppeek.app/rtp-ext/motion-v1";
-/// Fixed encoded payload length (`u8`).
-pub const MOTION_EXTENSION_BYTES: usize = 1;
+/// Fixed encoded payload length (`u32`, big-endian).
+pub const MOTION_EXTENSION_BYTES: usize = 4;
 
-pub const MOTION_NONE: u8 = 0;
-pub const MOTION_GENERIC: u8 = 1;
-pub const MOTION_COCO_OFFSET: u8 = 2;
-pub const MOTION_VEHICLE: u8 = 82;
-pub const MOTION_ANIMAL: u8 = 83;
-pub const MOTION_PACKAGE: u8 = 84;
-pub const MOTION_FACE: u8 = 85;
-pub const MOTION_DOORBELL_PRESS: u8 = 86;
-pub const MOTION_LINE_CROSSING: u8 = 87;
-pub const MOTION_INTRUSION: u8 = 88;
-pub const MOTION_TAMPER: u8 = 89;
-pub const MOTION_OTHER: u8 = 255;
+pub const MOTION_NONE: u32 = 0;
+pub const MOTION_GENERIC: u32 = 1;
+pub const MOTION_COCO_OFFSET: u32 = 2;
+pub const MOTION_VEHICLE: u32 = 82;
+pub const MOTION_ANIMAL: u32 = 83;
+pub const MOTION_PACKAGE: u32 = 84;
+pub const MOTION_FACE: u32 = 85;
+pub const MOTION_DOORBELL_PRESS: u32 = 86;
+pub const MOTION_LINE_CROSSING: u32 = 87;
+pub const MOTION_INTRUSION: u32 = 88;
+pub const MOTION_TAMPER: u32 = 89;
+pub const MOTION_OTHER: u32 = u32::MAX;
 
 /// Canonical COCO-80 labels mapped to wire codes `2..=81` (`code = index + 2`).
 pub const COCO80_LABELS: [&str; 80] = [
@@ -121,18 +122,18 @@ pub const COCO80_LABELS: [&str; 80] = [
     "toothbrush",
 ];
 
-/// Single-byte live motion / detected object class carried in RTP header extension ID 9.
+/// Four-byte big-endian live motion / detected object class carried in RTP header extension ID 9.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct MotionExtension(pub u8);
+pub struct MotionExtension(pub u32);
 
 impl MotionExtension {
     pub const NONE: Self = Self(MOTION_NONE);
     pub const GENERIC: Self = Self(MOTION_GENERIC);
     pub const OTHER: Self = Self(MOTION_OTHER);
 
-    /// Returns the raw `u8` wire code.
+    /// Returns the raw `u32` wire code.
     #[must_use]
-    pub const fn code(self) -> u8 {
+    pub const fn code(self) -> u32 {
         self.0
     }
 
@@ -142,11 +143,26 @@ impl MotionExtension {
         self.0 != MOTION_NONE
     }
 
+    /// Encodes the code as a 4-byte big-endian payload.
+    #[must_use]
+    pub const fn encode(self) -> [u8; MOTION_EXTENSION_BYTES] {
+        self.0.to_be_bytes()
+    }
+
+    /// Decodes a 4-byte big-endian payload, rejecting wrong lengths.
+    #[must_use]
+    pub const fn decode(buf: &[u8]) -> Option<Self> {
+        if buf.len() != MOTION_EXTENSION_BYTES {
+            return None;
+        }
+        Some(Self(u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]])))
+    }
+
     /// Constructs a code from a 0-based COCO-80 class index (`0..80`).
     #[must_use]
     pub const fn from_coco_index(index: u8) -> Option<Self> {
         if index < 80 {
-            Some(Self(MOTION_COCO_OFFSET + index))
+            Some(Self(MOTION_COCO_OFFSET + index as u32))
         } else {
             None
         }
@@ -156,13 +172,13 @@ impl MotionExtension {
     #[must_use]
     pub const fn coco_index(self) -> Option<u8> {
         if self.0 >= MOTION_COCO_OFFSET && self.0 < MOTION_COCO_OFFSET + 80 {
-            Some(self.0 - MOTION_COCO_OFFSET)
+            Some((self.0 - MOTION_COCO_OFFSET) as u8)
         } else {
             None
         }
     }
 
-    /// Resolves a canonical object or event label onto its `u8` wire code.
+    /// Resolves a canonical object or event label onto its `u32` wire code.
     /// Matching is case-insensitive and normalizes underscores to spaces.
     #[must_use]
     pub fn from_label(label: &str) -> Option<Self> {
@@ -183,11 +199,11 @@ impl MotionExtension {
             candidate => COCO80_LABELS
                 .iter()
                 .position(|&name| name == candidate)
-                .map(|index| Self(MOTION_COCO_OFFSET + index as u8)),
+                .map(|index| Self(MOTION_COCO_OFFSET + index as u32)),
         }
     }
 
-    /// Returns the canonical label for assigned codes, or `None` for `0` and reserved `90..=254`.
+    /// Returns the canonical label for assigned codes, or `None` for `0` and reserved `90..=0xFFFF_FFFE`.
     #[must_use]
     pub const fn label(self) -> Option<&'static str> {
         match self.0 {
@@ -216,7 +232,7 @@ impl MotionExtension {
     }
 }
 
-/// Maps the live camera hint bitmask onto the highest-priority single-byte `motion` code.
+/// Maps the live camera hint bitmask onto the highest-priority `motion` code.
 #[must_use]
 pub const fn hint_flags_to_motion(flags: u16) -> MotionExtension {
     if flags & HINT_PERSON != 0 {
@@ -254,15 +270,15 @@ impl ExtensionSerializer for MotionExtensionSerializer {
         if buf.len() < MOTION_EXTENSION_BYTES {
             return 0;
         }
-        buf[0] = motion.0;
+        buf[..MOTION_EXTENSION_BYTES].copy_from_slice(&motion.encode());
         MOTION_EXTENSION_BYTES
     }
 
     fn parse_value(&self, buf: &[u8], ev: &mut ExtensionValues) -> bool {
-        if buf.len() != MOTION_EXTENSION_BYTES {
+        let Some(motion) = MotionExtension::decode(buf) else {
             return false;
-        }
-        ev.user_values.set(MotionExtension(buf[0]));
+        };
+        ev.user_values.set(motion);
         true
     }
 
@@ -291,7 +307,7 @@ mod tests {
         assert_eq!(COCO80_LABELS[79], "toothbrush");
         for (index, &name) in COCO80_LABELS.iter().enumerate() {
             let ext = MotionExtension::from_coco_index(index as u8).unwrap();
-            assert_eq!(ext.code(), MOTION_COCO_OFFSET + index as u8);
+            assert_eq!(ext.code(), MOTION_COCO_OFFSET + index as u32);
             assert_eq!(ext.coco_index(), Some(index as u8));
             assert_eq!(ext.label(), Some(name));
             assert_eq!(MotionExtension::from_label(name), Some(ext));
@@ -311,8 +327,9 @@ mod tests {
         assert_eq!(MotionExtension(82).label(), Some("vehicle"));
         assert_eq!(MotionExtension(89).label(), Some("tamper"));
         assert_eq!(MotionExtension(90).label(), None);
-        assert_eq!(MotionExtension(254).label(), None);
-        assert_eq!(MotionExtension(255).label(), Some("other"));
+        assert_eq!(MotionExtension(100_000).label(), None);
+        assert_eq!(MotionExtension(u32::MAX - 1).label(), None);
+        assert_eq!(MotionExtension::OTHER.label(), Some("other"));
         assert_eq!(
             MotionExtension::from_label("doorbell_press"),
             Some(MotionExtension(MOTION_DOORBELL_PRESS))
@@ -325,21 +342,23 @@ mod tests {
     }
 
     #[test]
-    fn serializer_accepts_only_single_byte_payloads() {
+    fn serializer_accepts_only_four_byte_big_endian_payloads() {
         let serializer = MotionExtensionSerializer;
         let mut src = ExtensionValues::default();
-        src.user_values.set(MotionExtension(18));
-        let mut buf = [0u8; 1];
-        assert_eq!(serializer.write_to(&mut buf, &src), 1);
-        assert_eq!(buf, [18]);
+        src.user_values.set(MotionExtension(0x0102_0304));
+        let mut buf = [0u8; 4];
+        assert_eq!(serializer.write_to(&mut buf, &src), 4);
+        assert_eq!(buf, [0x01, 0x02, 0x03, 0x04]);
 
         let mut dst = ExtensionValues::default();
         assert!(serializer.parse_value(&buf, &mut dst));
         assert_eq!(
             MotionExtension::from_extension_values(&dst),
-            Some(MotionExtension(18))
+            Some(MotionExtension(0x0102_0304))
         );
         assert!(!serializer.parse_value(&[], &mut dst));
-        assert!(!serializer.parse_value(&[1, 2], &mut dst));
+        assert!(!serializer.parse_value(&[1], &mut dst));
+        assert!(!serializer.parse_value(&[1, 2, 3], &mut dst));
+        assert!(!serializer.parse_value(&[1, 2, 3, 4, 5], &mut dst));
     }
 }

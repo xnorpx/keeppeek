@@ -27,7 +27,7 @@ DD_EXTENSION_URI = (
 DD_EXTENSION_ID = 12
 MOTION_EXTENSION_URI = "https://keeppeek.app/rtp-ext/motion-v1"
 MOTION_EXTENSION_ID = 9
-MOTION_EXTENSION_BYTES = 1
+MOTION_EXTENSION_BYTES = 4
 MOTION_NONE = 0
 MOTION_GENERIC = 1
 MOTION_COCO_OFFSET = 2
@@ -39,7 +39,7 @@ MOTION_DOORBELL_PRESS = 86
 MOTION_LINE_CROSSING = 87
 MOTION_INTRUSION = 88
 MOTION_TAMPER = 89
-MOTION_OTHER = 255
+MOTION_OTHER = 0xFFFF_FFFF
 COCO80_LABELS: tuple[str, ...] = (
     "person",
     "bicycle",
@@ -136,23 +136,6 @@ _MOTION_SPECIAL_LABELS: dict[int, str] = {
 }
 _MOTION_ATTR = "motion"
 _MOTION_ID_ATTR = "_motion_id"
-STREAM_METADATA_EXTENSION_URI = "https://keeppeek.app/rtp-ext/stream-metadata-v1"
-STREAM_METADATA_EXTENSION_ID = 14
-STREAM_METADATA_VERSION = 1
-STREAM_METADATA_BYTES = 4
-_META_FLAG_AUDIO_PRESENT = 1 << 0
-_META_FLAG_SOUND_ACTIVITY = 1 << 1
-_META_FLAG_HINTS_PRESENT = 1 << 2
-AUDIO_LEVEL_SILENCE_DBOV = 127
-HINT_MOTION = 1 << 0
-HINT_PERSON = 1 << 1
-HINT_VEHICLE = 1 << 2
-HINT_ANIMAL = 1 << 3
-HINT_PACKAGE = 1 << 4
-HINT_LINE_CROSSING = 1 << 5
-HINT_INTRUSION = 1 << 6
-HINT_TAMPER = 1 << 7
-HINT_DOORBELL_PRESS = 1 << 8
 H265_PAYLOAD_TYPE = 103
 H265_RTX_PAYLOAD_TYPE = 104
 MAX_RTP_FRAME_BYTES = 8 * 1024 * 1024
@@ -161,8 +144,6 @@ MAX_RTP_FRAME_PACKETS = 1024
 _DD_KEYFRAME_TEMPLATE_STRUCTURE = bytes([0x80, 0x00, 0x3F, 0x40, 0x00])
 _DD_ATTR = "dependency_descriptor"
 _DD_ID_ATTR = "_dependency_descriptor_id"
-_META_ATTR = "stream_metadata"
-_META_ID_ATTR = "_stream_metadata_id"
 _PATCHED_ATTR = "_keeppeek_dd_patched"
 
 
@@ -180,7 +161,7 @@ class MotionExtension:
 
 
 def motion_label(code: int) -> str | None:
-    """Return the canonical label for a 0..=255 `motion` RTP extension code."""
+    """Return the canonical label for a `u32` `motion` RTP extension code."""
     if code == MOTION_NONE:
         return None
     if MOTION_COCO_OFFSET <= code < MOTION_COCO_OFFSET + len(COCO80_LABELS):
@@ -189,7 +170,7 @@ def motion_label(code: int) -> str | None:
 
 
 def motion_code_from_label(label: str) -> int | None:
-    """Resolve an object or event label onto its 0..=255 `motion` wire code."""
+    """Resolve an object or event label onto its `u32` `motion` wire code."""
     normalized = label.strip().lower().replace("_", " ")
     if normalized in {"", "none"}:
         return MOTION_NONE
@@ -207,64 +188,15 @@ def motion_code_from_label(label: str) -> int | None:
 
 
 def parse_motion_extension(payload: bytes) -> MotionExtension | None:
-    """Parse KeepPeek's 1-byte `u8` `motion` RTP header extension."""
+    """Parse KeepPeek's 4-byte big-endian `u32` `motion` RTP header extension."""
     if len(payload) != MOTION_EXTENSION_BYTES:
         return None
-    return MotionExtension(code=payload[0])
+    return MotionExtension(code=int.from_bytes(payload, "big"))
 
 
 def serialize_motion_extension(motion: MotionExtension) -> bytes:
-    """Serialize KeepPeek's 1-byte `u8` `motion` RTP header extension."""
-    return bytes([motion.code & 0xFF])
-
-
-@dataclass(frozen=True)
-class StreamMetadata:
-    audio_present: bool
-    sound_activity: bool
-    hints_present: bool
-    hint_flags: int
-    audio_level_dbov: int
-
-
-def parse_stream_metadata_extension(payload: bytes) -> StreamMetadata | None:
-    """Parse KeepPeek's 4-byte v1 live stream metadata RTP header extension."""
-    if len(payload) != STREAM_METADATA_BYTES:
-        return None
-    if (payload[0] >> 4) != STREAM_METADATA_VERSION:
-        return None
-    audio_present = (payload[0] & _META_FLAG_AUDIO_PRESENT) != 0
-    sound_activity = audio_present and (payload[0] & _META_FLAG_SOUND_ACTIVITY) != 0
-    hints_present = (payload[0] & _META_FLAG_HINTS_PRESENT) != 0
-    hint_flags = int.from_bytes(payload[1:3], "big") if hints_present else 0
-    dbov = payload[3] if audio_present else AUDIO_LEVEL_SILENCE_DBOV
-    if dbov > AUDIO_LEVEL_SILENCE_DBOV:
-        dbov = AUDIO_LEVEL_SILENCE_DBOV
-    return StreamMetadata(
-        audio_present=audio_present,
-        sound_activity=sound_activity,
-        hints_present=hints_present,
-        hint_flags=hint_flags,
-        audio_level_dbov=dbov,
-    )
-
-
-def serialize_stream_metadata_extension(metadata: StreamMetadata) -> bytes:
-    """Serialize KeepPeek's 4-byte v1 live stream metadata RTP header extension."""
-    flags = STREAM_METADATA_VERSION << 4
-    if metadata.audio_present:
-        flags |= _META_FLAG_AUDIO_PRESENT
-    if metadata.audio_present and metadata.sound_activity:
-        flags |= _META_FLAG_SOUND_ACTIVITY
-    if metadata.hints_present:
-        flags |= _META_FLAG_HINTS_PRESENT
-    hint_flags = (metadata.hint_flags & 0xFFFF) if metadata.hints_present else 0
-    dbov = (
-        min(max(metadata.audio_level_dbov, 0), AUDIO_LEVEL_SILENCE_DBOV)
-        if metadata.audio_present
-        else AUDIO_LEVEL_SILENCE_DBOV
-    )
-    return bytes([flags]) + hint_flags.to_bytes(2, "big") + bytes([dbov])
+    """Serialize KeepPeek's 4-byte big-endian `u32` `motion` RTP header extension."""
+    return (motion.code & 0xFFFF_FFFF).to_bytes(MOTION_EXTENSION_BYTES, "big")
 
 
 def serialize_dd_extension(dd: DependencyDescriptor) -> bytes:
@@ -292,8 +224,6 @@ def patch_aiortc_dependency_descriptor() -> None:
 
     if not hasattr(HeaderExtensions, _DD_ATTR):
         setattr(HeaderExtensions, _DD_ATTR, None)
-    if not hasattr(HeaderExtensions, _META_ATTR):
-        setattr(HeaderExtensions, _META_ATTR, None)
     if not hasattr(HeaderExtensions, _MOTION_ATTR):
         setattr(HeaderExtensions, _MOTION_ATTR, None)
 
@@ -309,16 +239,6 @@ def patch_aiortc_dependency_descriptor() -> None:
         )
         if dd_id is not None:
             setattr(self, _DD_ID_ATTR, dd_id)
-        meta_id = next(
-            (
-                ext.id
-                for ext in parameters.headerExtensions
-                if ext.uri == STREAM_METADATA_EXTENSION_URI
-            ),
-            getattr(self, _META_ID_ATTR, None),
-        )
-        if meta_id is not None:
-            setattr(self, _META_ID_ATTR, meta_id)
         motion_id = next(
             (ext.id for ext in parameters.headerExtensions if ext.uri == MOTION_EXTENSION_URI),
             getattr(self, _MOTION_ID_ATTR, None),
@@ -331,21 +251,16 @@ def patch_aiortc_dependency_descriptor() -> None:
     ) -> HeaderExtensions:
         values = original_get(self, extension_profile, extension_value)
         dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
-        meta_id = cast(int | None, getattr(self, _META_ID_ATTR, None))
         motion_id = cast(int | None, getattr(self, _MOTION_ID_ATTR, None))
         dd: DependencyDescriptor | None = None
-        meta: StreamMetadata | None = None
         motion: MotionExtension | None = None
-        if dd_id is not None or meta_id is not None or motion_id is not None:
+        if dd_id is not None or motion_id is not None:
             for x_id, x_value in unpack_header_extensions(extension_profile, extension_value):
                 if dd_id is not None and x_id == dd_id:
                     dd = parse_dd_extension(x_value)
-                elif meta_id is not None and x_id == meta_id:
-                    meta = parse_stream_metadata_extension(x_value)
                 elif motion_id is not None and x_id == motion_id:
                     motion = parse_motion_extension(x_value)
         setattr(values, _DD_ATTR, dd)
-        setattr(values, _META_ATTR, meta)
         setattr(values, _MOTION_ATTR, motion)
         return values
 
@@ -353,15 +268,9 @@ def patch_aiortc_dependency_descriptor() -> None:
         extension_profile, extension_value = original_set(self, values)
         dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
         dd = getattr(values, _DD_ATTR, None)
-        meta_id = cast(int | None, getattr(self, _META_ID_ATTR, None))
-        meta = getattr(values, _META_ATTR, None)
         motion_id = cast(int | None, getattr(self, _MOTION_ID_ATTR, None))
         motion = getattr(values, _MOTION_ATTR, None)
-        if (
-            (dd_id is None or dd is None)
-            and (meta_id is None or meta is None)
-            and (motion_id is None or motion is None)
-        ):
+        if (dd_id is None or dd is None) and (motion_id is None or motion is None):
             return extension_profile, extension_value
         extensions = (
             unpack_header_extensions(extension_profile, extension_value) if extension_value else []
@@ -373,13 +282,6 @@ def patch_aiortc_dependency_descriptor() -> None:
                 else serialize_dd_extension(cast(DependencyDescriptor, dd))
             )
             extensions.append((dd_id, raw_dd))
-        if meta_id is not None and meta is not None:
-            raw_meta = (
-                meta
-                if isinstance(meta, bytes)
-                else serialize_stream_metadata_extension(cast(StreamMetadata, meta))
-            )
-            extensions.append((meta_id, raw_meta))
         if motion_id is not None and motion is not None:
             raw_motion = (
                 motion
@@ -484,14 +386,6 @@ def register_aiortc_video_extensions() -> None:
         if ext_id in used_ids:
             ext_id = next(candidate for candidate in range(1, 15) if candidate not in used_ids)
         video_exts.append(RTCRtpHeaderExtensionParameters(id=ext_id, uri=DD_EXTENSION_URI))
-    if not any(ext.uri == STREAM_METADATA_EXTENSION_URI for ext in video_exts):
-        used_ids = {ext.id for ext in video_exts}
-        ext_id = STREAM_METADATA_EXTENSION_ID
-        if ext_id in used_ids:
-            ext_id = next(candidate for candidate in range(1, 15) if candidate not in used_ids)
-        video_exts.append(
-            RTCRtpHeaderExtensionParameters(id=ext_id, uri=STREAM_METADATA_EXTENSION_URI)
-        )
     if not any(ext.uri == MOTION_EXTENSION_URI for ext in video_exts):
         used_ids = {ext.id for ext in video_exts}
         ext_id = MOTION_EXTENSION_ID

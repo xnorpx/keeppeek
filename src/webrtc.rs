@@ -5426,13 +5426,6 @@ fn rtc_config() -> RtcConfig {
                 dependency_descriptor::DependencyDescriptorSerializer,
             ),
         )
-        .set_extension(
-            stream_metadata::STREAM_METADATA_EXTENSION_ID,
-            Extension::with_serializer(
-                stream_metadata::STREAM_METADATA_EXTENSION_URI,
-                stream_metadata::StreamMetadataSerializer,
-            ),
-        )
         .enable_bwe(Some(INITIAL_EGRESS_BITRATE));
     if let Some(cert) = cert {
         config = config.set_dtls_cert(cert);
@@ -6060,13 +6053,6 @@ fn drive_track_runtime(
                         None,
                         permits,
                         live_metadata.map(|store| {
-                            store.snapshot_for_rtp(
-                                track.subscription.active_source.camera_ip,
-                                true,
-                                now,
-                            )
-                        }),
-                        live_metadata.map(|store| {
                             store.snapshot_motion_for_rtp(
                                 track.subscription.active_source.camera_ip,
                                 true,
@@ -6140,9 +6126,6 @@ fn drive_track_runtime(
                 &mut track.media_clock,
                 None,
                 permits,
-                live_metadata.map(|store| {
-                    store.snapshot_for_rtp(track.subscription.active_source.camera_ip, true, now)
-                }),
                 live_metadata.map(|store| {
                     store.snapshot_motion_for_rtp(
                         track.subscription.active_source.camera_ip,
@@ -6227,9 +6210,6 @@ fn drive_track_runtime(
                 timing_permit.as_ref(),
                 permits,
                 live_metadata.map(|store| {
-                    store.snapshot_for_rtp(track.subscription.active_source.camera_ip, true, now)
-                }),
-                live_metadata.map(|store| {
                     store.snapshot_motion_for_rtp(
                         track.subscription.active_source.camera_ip,
                         true,
@@ -6281,7 +6261,6 @@ fn drive_track_runtime(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_track_frame(
     rtc: &mut Rtc,
     delivery: &mut TrackDelivery,
@@ -6289,21 +6268,11 @@ fn write_track_frame(
     media_clock: &mut MediaClock,
     timing: Option<&live_timing::DeliveryPermit>,
     permits: &mut TransportPermits,
-    metadata: Option<stream_metadata::StreamMetadata>,
     motion: Option<motion::MotionExtension>,
 ) -> anyhow::Result<(bool, Vec<OutboundDataMessage>)> {
     match delivery {
         TrackDelivery::Rtp(mid) => Ok((
-            write_frame_with_metadata(
-                rtc,
-                Some(*mid),
-                frame,
-                media_clock,
-                timing,
-                permits,
-                metadata,
-                motion,
-            )?,
+            write_frame_with_motion(rtc, Some(*mid), frame, media_clock, timing, permits, motion)?,
             Vec::new(),
         )),
         TrackDelivery::ReliableData(_) => Err(anyhow::anyhow!(
@@ -8110,39 +8079,24 @@ fn write_frame(
     timing: Option<&live_timing::DeliveryPermit>,
     permits: &mut TransportPermits,
 ) -> anyhow::Result<bool> {
-    write_frame_with_metadata(
-        rtc,
-        video_mid,
-        frame,
-        media_clock,
-        timing,
-        permits,
-        None,
-        None,
-    )
+    write_frame_with_motion(rtc, video_mid, frame, media_clock, timing, permits, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_frame_with_metadata(
+fn write_frame_with_motion(
     rtc: &mut Rtc,
     video_mid: Option<Mid>,
     frame: &MediaFrame,
     media_clock: &mut MediaClock,
     timing: Option<&live_timing::DeliveryPermit>,
     permits: &mut TransportPermits,
-    metadata: Option<stream_metadata::StreamMetadata>,
     motion: Option<motion::MotionExtension>,
 ) -> anyhow::Result<bool> {
     let wrote = match &frame.data.permit {
         Some(permit) => permit
-            .deliver(|| {
-                write_permitted_frame(rtc, video_mid, frame, media_clock, timing, metadata, motion)
-            })
+            .deliver(|| write_permitted_frame(rtc, video_mid, frame, media_clock, timing, motion))
             .transpose()?
             .unwrap_or(false),
-        None => {
-            write_permitted_frame(rtc, video_mid, frame, media_clock, timing, metadata, motion)?
-        }
+        None => write_permitted_frame(rtc, video_mid, frame, media_clock, timing, motion)?,
     };
     if wrote {
         permits.remember(frame.data.permit.as_ref())?;
@@ -8156,7 +8110,6 @@ fn write_permitted_frame(
     frame: &MediaFrame,
     media_clock: &mut MediaClock,
     timing: Option<&live_timing::DeliveryPermit>,
-    metadata: Option<stream_metadata::StreamMetadata>,
     motion: Option<motion::MotionExtension>,
 ) -> anyhow::Result<bool> {
     let Some(mid) = video_mid else {
@@ -8210,9 +8163,6 @@ fn write_permitted_frame(
                 is_keyframe: frame.is_keyframe,
                 frame_number,
             });
-        if let Some(meta) = metadata {
-            ext_vals.user_values.set(meta);
-        }
         if let Some(motion) = motion {
             ext_vals.user_values.set(motion);
         }

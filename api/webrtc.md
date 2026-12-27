@@ -2180,30 +2180,9 @@ Live RTP audio packets carry RFC 6464 audio levels (`urn:ietf:params:rtp-hdrext:
 standard ID `10`) with dBov attenuation (`0..=127`) and a voice-activity flag when camera audio is
 present.
 
-Live RTP video packets also carry the KeepPeek Stream Metadata RFC 8285 one-byte header extension
-(ID `14`, URI `https://keeppeek.app/rtp-ext/stream-metadata-v1`, fixed 4-byte payload):
-
-- Byte 0: `(1 << 4)` version in the upper nibble; `bit 0 = audio_present`,
-  `bit 1 = sound_activity`, `bit 2 = hints_present`.
-- Bytes 1-2 (`uint16`, big-endian): active camera hint bitmask (`bit 0 = motion`,
-  `bit 1 = person`, `bit 2 = vehicle`, `bit 3 = animal`, `bit 4 = package`,
-  `bit 5 = line_crossing`, `bit 6 = intrusion`, `bit 7 = tamper`, `bit 8 = doorbell_press`).
-- Byte 3: `audio_level_dbov` (`0..=127`; `0` is loudest, `127` is silence or unavailable).
-
-Live hints include generic camera motion even when `record_generic_motion_events = false`, because
-hints are decoupled from persisted `LiveEvent` storage and recording triggers. When camera privacy
-mode is active, KeepPeek clears cached hints and audio levels and fails closed by emitting zeroed
-metadata.
-
-Browser viewers and control-channel clients also receive throttled ephemeral
-`Notification.live_stream_metadata` (`LiveStreamMetadata`, tag `19`) updates over
-`control-channel` with the same privacy fail-closed guarantees.
-
-### KeepPeek `motion` RTP Header Extension (1-byte `u8`)
-
-KeepPeek also negotiates a compact video-only `motion` RTP header extension
-(preferred RFC 8285 one-byte ID `9`, URI `https://keeppeek.app/rtp-ext/motion-v1`,
-fixed 1-byte `u8` payload). Both sender and receiver share this exact 0..=255 table:
+Live RTP video packets also carry the single custom KeepPeek `motion` RFC 8285 one-byte header
+extension (preferred ID `9`, URI `https://keeppeek.app/rtp-ext/motion-v1`, fixed 4-byte big-endian
+`u32` payload). Both sender and receiver share this exact `u32` table:
 
 | Code | Label / Meaning |
 | --- | --- |
@@ -2218,8 +2197,17 @@ fixed 1-byte `u8` payload). Both sender and receiver share this exact 0..=255 ta
 | `87` | `line_crossing` |
 | `88` | `intrusion` |
 | `89` | `tamper` |
-| `90..=254` | reserved for future common objects |
-| `255` | `other` (active object without a dedicated code) |
+| `90..=0xFFFF_FFFE` | reserved for future common objects |
+| `0xFFFF_FFFF` (`u32::MAX`) | `other` (active object without a dedicated code) |
+
+Live hints include generic camera motion even when `record_generic_motion_events = false`, because
+hints are decoupled from persisted `LiveEvent` storage and recording triggers. When camera privacy
+mode is active, KeepPeek clears cached hints, detected objects, and audio levels and fails closed by
+emitting `0` on `motion-v1` and empty/silent notifications.
+
+Browser viewers and control-channel clients also receive throttled ephemeral
+`Notification.live_stream_metadata` (`LiveStreamMetadata`, tag `19`) updates over
+`control-channel` with the same privacy fail-closed guarantees.
 
 ## Consolidated Control Commands and Typed Errors
 

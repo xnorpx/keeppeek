@@ -38,23 +38,17 @@ from rtp_video import (
     COCO80_LABELS,
     DD_EXTENSION_ID,
     DD_EXTENSION_URI,
-    HINT_MOTION,
-    HINT_PERSON,
     MOTION_EXTENSION_ID,
     MOTION_EXTENSION_URI,
-    STREAM_METADATA_EXTENSION_ID,
-    STREAM_METADATA_EXTENSION_URI,
+    MOTION_OTHER,
     DependencyDescriptor,
     MotionExtension,
     RtpVideoAssembler,
-    StreamMetadata,
     motion_code_from_label,
     motion_label,
     parse_motion_extension,
-    parse_stream_metadata_extension,
     register_aiortc_video_extensions,
     serialize_motion_extension,
-    serialize_stream_metadata_extension,
 )
 
 
@@ -190,32 +184,20 @@ def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None
             headerExtensions=[
                 RTCRtpHeaderExtensionParameters(id=1, uri="urn:ietf:params:rtp-hdrext:sdes:mid"),
                 RTCRtpHeaderExtensionParameters(id=DD_EXTENSION_ID, uri=DD_EXTENSION_URI),
-                RTCRtpHeaderExtensionParameters(
-                    id=STREAM_METADATA_EXTENSION_ID, uri=STREAM_METADATA_EXTENSION_URI
-                ),
                 RTCRtpHeaderExtensionParameters(id=MOTION_EXTENSION_ID, uri=MOTION_EXTENSION_URI),
             ]
         )
-    )
-    meta = StreamMetadata(
-        audio_present=True,
-        sound_activity=True,
-        hints_present=True,
-        hint_flags=HINT_MOTION | HINT_PERSON,
-        audio_level_dbov=28,
     )
     meta_pkt = RtpPacket(
         payload_type=96, sequence_number=13, timestamp=9000, ssrc=1, payload=b"\x65"
     )
     meta_pkt.extensions.mid = "0"
     meta_pkt.extensions.dependency_descriptor = DependencyDescriptor(True, True, True, 43)
-    meta_pkt.extensions.stream_metadata = meta
     meta_pkt.extensions.motion = MotionExtension(code=18)
     meta_reparsed = RtpPacket.parse(meta_pkt.serialize(meta_map), meta_map)
     assert meta_reparsed.extensions.dependency_descriptor == DependencyDescriptor(
         True, True, True, 43
     )
-    assert meta_reparsed.extensions.stream_metadata == meta
     assert meta_reparsed.extensions.motion == MotionExtension(code=18)
     assert len(COCO80_LABELS) == 80
     assert motion_label(0) is None
@@ -224,17 +206,19 @@ def test_dd_extension_extraction_and_rtp_video_assembler_h264_and_h265() -> None
     assert motion_label(18) == "dog"
     assert motion_label(81) == "toothbrush"
     assert motion_label(90) is None
-    assert motion_label(255) == "other"
+    assert motion_label(100_000) is None
+    assert motion_label(MOTION_OTHER) == "other"
+    assert MOTION_OTHER == 0xFFFF_FFFF
     assert motion_code_from_label("HAIR_DRYER") == 80
     assert motion_code_from_label("doorbell_press") == 86
     assert parse_motion_extension(b"") is None
-    assert parse_motion_extension(b"\x01\x02") is None
-    assert serialize_motion_extension(MotionExtension(code=18)) == b"\x12"
-    assert parse_stream_metadata_extension(b"\x01\x00\x00\x7f") is None
-    assert parse_stream_metadata_extension(b"\x10\x00") is None
-    assert serialize_stream_metadata_extension(
-        StreamMetadata(False, True, False, HINT_MOTION, 10)
-    ) == bytes([0x10, 0x00, 0x00, 0x7F])
+    assert parse_motion_extension(b"\x01") is None
+    assert parse_motion_extension(b"\x01\x02\x03") is None
+    assert parse_motion_extension(b"\x01\x02\x03\x04\x05") is None
+    assert serialize_motion_extension(MotionExtension(code=18)) == b"\x00\x00\x00\x12"
+    assert serialize_motion_extension(MotionExtension(code=MOTION_OTHER)) == b"\xff\xff\xff\xff"
+    assert parse_motion_extension(b"\x00\x01\x86\xa0") == MotionExtension(code=100_000)
+    assert parse_motion_extension(b"\xff\xff\xff\xff") == MotionExtension(code=0xFFFF_FFFF)
 
     h264 = RtpVideoAssembler()
     t0 = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)

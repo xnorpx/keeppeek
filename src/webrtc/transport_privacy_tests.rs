@@ -8,14 +8,19 @@ struct NegotiatedPeers {
     channels: SessionChannels,
     audio_mid: Mid,
     video_mid: Mid,
+    answer_sdp: String,
     now: Instant,
     events: Vec<Event>,
 }
 
 impl NegotiatedPeers {
     fn new() -> Self {
+        Self::new_with_client_config(rtc_config())
+    }
+
+    fn new_with_client_config(browser_config: RtcConfig) -> Self {
         let now = Instant::now();
-        let mut browser = rtc_config().build(now);
+        let mut browser = browser_config.build(now);
         let mut server = rtc_config().set_ice_lite(true).build(now);
         for (rtc, port) in [(&mut browser, 12001), (&mut server, 12002)] {
             rtc.add_local_candidate(
@@ -32,6 +37,7 @@ impl NegotiatedPeers {
         }
         let (offer, pending) = changes.apply().unwrap();
         let answer = server.sdp_api().accept_offer(offer).unwrap();
+        let answer_sdp = answer.to_sdp_string();
         browser.sdp_api().accept_answer(pending, answer).unwrap();
         let mut pair = Self {
             server,
@@ -39,6 +45,7 @@ impl NegotiatedPeers {
             channels,
             audio_mid,
             video_mid,
+            answer_sdp,
             now,
             events: Vec::new(),
         };
@@ -373,16 +380,14 @@ fn independent_historical_delivery_remains_available_under_its_existing_access_p
 }
 
 #[test]
-fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
+fn negotiated_rtp_carries_dd_motion_and_rfc6464_audio_level() {
     let mut pair = NegotiatedPeers::new();
+    assert!(
+        pair.answer_sdp.contains(motion::MOTION_EXTENSION_URI),
+        "expected str0m-to-str0m answer SDP to negotiate {}",
+        motion::MOTION_EXTENSION_URI
+    );
     let mut media = ApiMediaRuntime::default();
-    let expected_meta = stream_metadata::StreamMetadata {
-        audio_present: true,
-        sound_activity: true,
-        hints_present: true,
-        hint_flags: stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON,
-        audio_level_dbov: 28,
-    };
     let frame = MediaFrame {
         codec: VideoCodec::H264,
         is_keyframe: true,
@@ -395,14 +400,13 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
     };
     let expected_motion = motion::MotionExtension::from_label("person").unwrap();
     assert!(
-        write_frame_with_metadata(
+        write_frame_with_motion(
             &mut pair.server,
             Some(pair.video_mid),
             &frame,
             &mut MediaClock::default(),
             None,
             &mut media.permits,
-            Some(expected_meta),
             Some(expected_motion),
         )
         .unwrap()
@@ -460,21 +464,12 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
                     .user_values
                     .get::<dependency_descriptor::DependencyDescriptor>()
                     .is_some();
-                let meta = media
-                    .ext_vals
-                    .user_values
-                    .get::<stream_metadata::StreamMetadata>()
-                    .copied();
                 let motion_ext = media
                     .ext_vals
                     .user_values
                     .get::<motion::MotionExtension>()
                     .copied();
-                if media.mid == pair.video_mid
-                    && has_dd
-                    && meta == Some(expected_meta)
-                    && motion_ext == Some(expected_motion)
-                {
+                if media.mid == pair.video_mid && has_dd && motion_ext == Some(expected_motion) {
                     saw_video_exts = true;
                 }
                 if media.mid == pair.audio_mid && media.ext_vals.audio_level.is_some() {
@@ -487,8 +482,89 @@ fn negotiated_rtp_carries_dd_stream_metadata_and_rfc6464_audio_level() {
         }
     }
     panic!(
-        "expected DD + StreamMetadata on video ({saw_video_exts}) and RFC 6464 audio level on audio ({saw_audio_level})"
+        "expected DD + motion on video ({saw_video_exts}) and RFC 6464 audio level on audio ({saw_audio_level})"
     );
+}
+
+#[test]
+fn browser_offer_without_motion_ext_negotiates_and_streams_video_cleanly() {
+    let (provider, cert) = shared_dtls_identity();
+    let mut browser_config = RtcConfig::new()
+        .set_crypto_provider(provider)
+        .set_snap_enabled(true)
+        .set_dtls_version(DtlsVersion::Auto)
+        .set_sctp_max_buffered_amount(SCTP_MAX_BUFFERED_AMOUNT_BYTES)
+        .clear_codecs()
+        .enable_pcma(true, false)
+        .enable_pcmu(true, false)
+        .enable_opus(true, false)
+        .enable_h264(true)
+        .enable_h265(true)
+        .set_extension(
+            dependency_descriptor::DD_EXTENSION_ID,
+            Extension::with_serializer(
+                dependency_descriptor::DD_EXTENSION_URI,
+                dependency_descriptor::DependencyDescriptorSerializer,
+            ),
+        );
+    if let Some(cert) = cert {
+        browser_config = browser_config.set_dtls_cert(cert);
+    }
+
+    let mut pair = NegotiatedPeers::new_with_client_config(browser_config);
+    assert!(
+        !pair.answer_sdp.contains(motion::MOTION_EXTENSION_URI),
+        "server must omit {} when browser offer does not advertise it",
+        motion::MOTION_EXTENSION_URI
+    );
+
+    let mut media = ApiMediaRuntime::default();
+    let frame = MediaFrame {
+        codec: VideoCodec::H264,
+        is_keyframe: true,
+        timestamp: Some(Duration::from_secs(1)),
+        received_at: pair.now,
+        data: test_media_frame_data(MediaFrameData {
+            permit: None,
+            ..MediaFrameData::new(Bytes::from_static(&[0, 0, 0, 4, 0x65, 0x88, 0x84, 0x21]))
+        }),
+    };
+    assert!(
+        write_frame_with_motion(
+            &mut pair.server,
+            Some(pair.video_mid),
+            &frame,
+            &mut MediaClock::default(),
+            None,
+            &mut media.permits,
+            Some(motion::MotionExtension::from_label("person").unwrap()),
+        )
+        .unwrap()
+    );
+
+    for _ in 0..250 {
+        pair.step();
+        for event in &pair.events {
+            if let Event::MediaData(media) = event
+                && media.mid == pair.video_mid
+            {
+                assert!(
+                    media
+                        .ext_vals
+                        .user_values
+                        .get::<dependency_descriptor::DependencyDescriptor>()
+                        .is_some(),
+                    "expected DD extension on video even without motion-v1"
+                );
+                assert_eq!(
+                    media.ext_vals.user_values.get::<motion::MotionExtension>(),
+                    None
+                );
+                return;
+            }
+        }
+    }
+    panic!("expected video frame with DD and without motion-v1 extension");
 }
 
 #[test]
@@ -504,20 +580,14 @@ fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
     store.record_audio_level(ip, 22, true, now);
     store.record_motion_object(ip, "dog", true, now);
 
-    let allowed = store.snapshot_for_rtp(ip, true, now);
-    assert!(allowed.hints_present);
+    let allowed = store.snapshot_for_notification(ip, "cam-90", true, now, 123);
+    assert_eq!(allowed.active_hints, vec!["motion", "person"]);
     assert!(allowed.audio_present);
-    assert_eq!(
-        allowed.hint_flags,
-        stream_metadata::HINT_MOTION | stream_metadata::HINT_PERSON
-    );
     assert_eq!(
         store.snapshot_motion_for_rtp(ip, true, now),
         motion::MotionExtension(18)
     );
 
-    let masked_rtp = store.snapshot_for_rtp(ip, false, now);
-    assert_eq!(masked_rtp, stream_metadata::StreamMetadata::silenced());
     assert_eq!(
         store.snapshot_motion_for_rtp(ip, false, now),
         motion::MotionExtension::NONE
@@ -532,8 +602,9 @@ fn live_metadata_privacy_mode_and_clear_zero_fail_closed() {
     );
 
     store.clear_camera(ip);
-    let cleared = store.snapshot_for_rtp(ip, true, now);
-    assert_eq!(cleared, stream_metadata::StreamMetadata::silenced());
+    let cleared = store.snapshot_for_notification(ip, "cam-90", true, now, 123);
+    assert!(cleared.active_hints.is_empty());
+    assert!(!cleared.audio_present);
     assert_eq!(
         store.snapshot_motion_for_rtp(ip, true, now),
         motion::MotionExtension::NONE
