@@ -151,6 +151,10 @@ fn child_helper_entrypoint() {
 
     match effective_mode.as_str() {
         "crash_immediately" => std::process::exit(9),
+        "panic_immediately" => {
+            keeppeek_supervisor::install_panic_hook_from_env();
+            panic!("boom on rtsp://admin:panicleak@192.168.1.99/stream");
+        }
         "hang_without_ready" => {
             while !stop_requested(stop_file.as_deref()) {
                 thread::sleep(Duration::from_millis(20));
@@ -172,12 +176,21 @@ fn child_helper_entrypoint() {
             let restart_trigger = scenario_dir
                 .as_ref()
                 .map(|dir| dir.join(format!("{component}-{version}.trigger_restart")));
+            let crash_trigger = scenario_dir
+                .as_ref()
+                .map(|dir| dir.join(format!("{component}-{version}.trigger_crash")));
             while !stop_requested(stop_file.as_deref()) {
                 if let Some(trigger) = restart_trigger.as_ref()
                     && trigger.exists()
                 {
                     let _ = fs::remove_file(trigger);
                     std::process::exit(i32::from(EXIT_CODE_RESTART_REQUESTED));
+                }
+                if let Some(trigger) = crash_trigger.as_ref()
+                    && trigger.exists()
+                {
+                    let _ = fs::remove_file(trigger);
+                    std::process::exit(42);
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -1583,5 +1596,311 @@ fn apply_update_rejected_during_probation_and_manual_disk_poll_heals_missed_relo
 
     handle.stop();
     drop(server);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn degraded_http_server_activates_on_crash_loop_and_releases_port_on_recovery() {
+    let dir = temp_dir("degraded-server-handoff");
+    let root = dir.join("supervisor");
+    let scenario_dir = dir.join("scenario");
+    fs::create_dir_all(&scenario_dir).unwrap();
+    let child_bin = copy_test_exe_with_unique_tag(&dir, "degraded-core");
+    let log_path = dir.join("keeppeek-service.log");
+    fs::write(
+        &log_path,
+        "2026-12-27T17:29:50Z INFO starting KeepPeek thin SCM supervisor\n\
+         2026-12-27T17:29:59Z ERROR rtsp://admin:topsecret@192.168.1.50/stream failed\n",
+    )
+    .unwrap();
+
+    // Reserve an unused loopback port, then drop the probe listener so the degraded server binds it.
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind_addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    fs::write(
+        scenario_dir.join("keeppeek-fallback.mode"),
+        "crash_immediately",
+    )
+    .unwrap();
+
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.core.fallback_binary = Some(child_bin);
+    cfg.core.args = child_helper_args();
+    cfg.core.extra_env = vec![
+        (CHILD_MODE_ENV.to_owned(), "healthy".to_owned()),
+        (
+            CHILD_SCENARIO_DIR_ENV.to_owned(),
+            scenario_dir.display().to_string(),
+        ),
+    ];
+    cfg.core.restart_backoff_ms = 50;
+    cfg.core.crash_loop_max_exits = 3;
+    cfg.core.crash_loop_window_ms = 30_000;
+    cfg.degraded_server = Some(keeppeek_supervisor::degraded::DegradedServerConfig {
+        bind_addr: Some(bind_addr),
+        config_path: None,
+        log_file_path: Some(log_path),
+        service_version: "0.1.0 (integration)".to_owned(),
+        redactor: None,
+        access_key: None,
+    });
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start");
+    let fail_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if handle.snapshot().core.phase == ComponentPhase::Failed {
+            break;
+        }
+        assert!(
+            Instant::now() < fail_deadline,
+            "timed out waiting for crash-loop transition into Failed"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // Degraded server must answer 503 with redacted JSON + HTML diagnostics on the target port.
+    let connect_deadline = Instant::now() + Duration::from_secs(5);
+    let mut stream = loop {
+        if let Ok(stream) = TcpStream::connect(bind_addr) {
+            break stream;
+        }
+        assert!(
+            Instant::now() < connect_deadline,
+            "degraded HTTP server never started listening on {bind_addr}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut json_resp = String::new();
+    stream.read_to_string(&mut json_resp).unwrap();
+    assert!(json_resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+    assert!(json_resp.contains("\"reason\": \"child_crash_loop\""));
+    assert!(json_resp.contains("\"last_exit_code\": 9"));
+    assert!(json_resp.contains("\"last_exit_hex\": \"0x00000009\""));
+
+    let mut html_stream = TcpStream::connect(bind_addr).unwrap();
+    html_stream
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: text/html\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut html_resp = String::new();
+    html_stream.read_to_string(&mut html_resp).unwrap();
+    assert!(html_resp.contains("KeepPeek Service Degraded"));
+    assert!(html_resp.contains("rtsp://[REDACTED]@192.168.1.50/stream"));
+    assert!(!html_resp.contains("topsecret"));
+
+    // Recover by switching scenario to healthy and issuing Restart IPC.
+    fs::write(scenario_dir.join("keeppeek-fallback.mode"), "healthy").unwrap();
+    let req = write_control_request(&root, ComponentKind::Core, ControlAction::Restart).unwrap();
+    let recovered = wait_for_control_completion(&root, ComponentKind::Core, &req.request_id, 8_000)
+        .expect("core must recover after Restart control request");
+    assert_eq!(recovered.phase, ComponentPhase::Running);
+
+    // Port must have been released cleanly before child respawn.
+    let rebound = TcpListener::bind(bind_addr)
+        .expect("degraded HTTP server must release its port on recovery");
+    drop(rebound);
+
+    let persisted = SlotStore::new(&root).load_state().unwrap();
+    assert_eq!(
+        persisted.last_known_bind.as_deref(),
+        Some(bind_addr.to_string().as_str())
+    );
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn post_probation_crash_loop_rolls_back_to_previous_slot_before_degraded_mode() {
+    let dir = temp_dir("post-probation-auto-rollback");
+    let root = dir.join("supervisor");
+    let scenario_dir = dir.join("scenario");
+    fs::create_dir_all(&scenario_dir).unwrap();
+
+    let v1_bin = copy_test_exe_with_unique_tag(&dir, "ppr-v1");
+    let v2_bin = copy_test_exe_with_unique_tag(&dir, "ppr-v2");
+    let store = SlotStore::new(&root);
+    let s1 = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v1_bin,
+            ReleaseVersion::new(0, 1, 0),
+            1_750_000_000,
+            1,
+        )
+        .unwrap();
+    store
+        .commit_healthy(ComponentKind::Core, &s1.slot_id)
+        .unwrap();
+
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.launch_policy.allow_local = true;
+    cfg.core.args = child_helper_args();
+    cfg.core.extra_env = vec![
+        (CHILD_MODE_ENV.to_owned(), "healthy".to_owned()),
+        (
+            CHILD_SCENARIO_DIR_ENV.to_owned(),
+            scenario_dir.display().to_string(),
+        ),
+    ];
+    cfg.core.probation_ms = 200;
+    cfg.core.restart_backoff_ms = 50;
+    cfg.core.crash_loop_max_exits = 3;
+    cfg.core.crash_loop_window_ms = 30_000;
+    cfg.core.post_probation_rollback_window_secs = 3_600;
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start on v1");
+    handle
+        .wait_until_running(ComponentKind::Core, 8_000)
+        .expect("v1 must reach Running");
+
+    // Stage and apply v2; v2 passes probation and promotes to active.
+    let s2 = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v2_bin,
+            ReleaseVersion::new(0, 2, 0),
+            1_750_000_100,
+            1,
+        )
+        .unwrap();
+    let req =
+        write_control_request(&root, ComponentKind::Core, ControlAction::ApplyPending).unwrap();
+    let promoted = wait_for_control_completion(&root, ComponentKind::Core, &req.request_id, 8_000)
+        .expect("v2 must pass probation and commit");
+    assert_eq!(promoted.active_slot, Some(s2.slot_id.clone()));
+    assert_eq!(promoted.previous_slot, Some(s1.slot_id.clone()));
+
+    // Now simulate delayed post-probation crashes of v2: future spawns crash immediately, and
+    // trigger the running v2 child to exit with code 42.
+    fs::write(
+        scenario_dir.join(format!("keeppeek-{}.mode", s2.slot_id.as_str())),
+        "crash_immediately",
+    )
+    .unwrap();
+    fs::write(scenario_dir.join("keeppeek-0.2.0.trigger_crash"), "1").unwrap();
+
+    let rollback_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let snap = handle.snapshot().core;
+        if snap.phase == ComponentPhase::Running && snap.running_slot.as_ref() == Some(&s1.slot_id)
+        {
+            assert!(snap.rollback_count >= 1);
+            break;
+        }
+        assert!(
+            Instant::now() < rollback_deadline,
+            "timed out waiting for post-probation automatic rollback to v1; last snapshot={snap:?}"
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+
+    let final_state = store.load_state().unwrap();
+    assert_eq!(final_state.core.active, Some(s1.slot_id));
+    assert!(final_state.core.quarantined.contains(&s2.slot_id));
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn child_panic_hook_reports_redacted_panic_to_supervisor_and_degraded_http_server() {
+    let dir = temp_dir("child-panic-hook");
+    let root = dir.join("supervisor");
+    let child_bin = copy_test_exe_with_unique_tag(&dir, "panic-core");
+
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind_addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.core.fallback_binary = Some(child_bin);
+    cfg.core.args = child_helper_args();
+    cfg.core.extra_env = vec![(CHILD_MODE_ENV.to_owned(), "panic_immediately".to_owned())];
+    cfg.core.restart_backoff_ms = 50;
+    cfg.core.crash_loop_max_exits = 2;
+    cfg.core.crash_loop_window_ms = 30_000;
+    cfg.degraded_server = Some(keeppeek_supervisor::degraded::DegradedServerConfig {
+        bind_addr: Some(bind_addr),
+        config_path: None,
+        log_file_path: None,
+        service_version: "0.1.0 (panic-test)".to_owned(),
+        redactor: None,
+        access_key: None,
+    });
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start");
+    let fail_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if handle.snapshot().core.phase == ComponentPhase::Failed {
+            break;
+        }
+        assert!(
+            Instant::now() < fail_deadline,
+            "timed out waiting for panicking child to enter Failed"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let snap = handle.snapshot().core;
+    let panic = snap
+        .last_panic
+        .expect("supervisor snapshot must capture child panic report");
+    assert!(panic.message.contains("boom on"));
+    assert!(
+        panic
+            .location
+            .as_deref()
+            .is_some_and(|loc| loc.contains("supervisor_integration.rs"))
+    );
+
+    let connect_deadline = Instant::now() + Duration::from_secs(5);
+    let mut json_stream = loop {
+        if let Ok(stream) = TcpStream::connect(bind_addr) {
+            break stream;
+        }
+        assert!(Instant::now() < connect_deadline);
+        thread::sleep(Duration::from_millis(25));
+    };
+    json_stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut json_resp = String::new();
+    json_stream.read_to_string(&mut json_resp).unwrap();
+    assert!(json_resp.contains("\"last_panic\""));
+    assert!(json_resp.contains("rtsp://[REDACTED]@192.168.1.99/stream"));
+    assert!(!json_resp.contains("panicleak"));
+
+    let mut html_stream = TcpStream::connect(bind_addr).unwrap();
+    html_stream
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: text/html\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    let mut html_resp = String::new();
+    html_stream.read_to_string(&mut html_resp).unwrap();
+    assert!(html_resp.contains("Last Child Panic"));
+    assert!(html_resp.contains("rtsp://[REDACTED]@192.168.1.99/stream"));
+    assert!(!html_resp.contains("panicleak"));
+
+    // Unauthenticated proxied/remote requests must not see panic details.
+    let mut remote_stream = TcpStream::connect(bind_addr).unwrap();
+    remote_stream
+        .write_all(
+            b"GET /health HTTP/1.1\r\nHost: example.com\r\nX-Forwarded-For: 203.0.113.10\r\n\r\n",
+        )
+        .unwrap();
+    let mut remote_resp = String::new();
+    remote_stream.read_to_string(&mut remote_resp).unwrap();
+    assert!(!remote_resp.contains("last_panic"));
+    assert!(!remote_resp.contains("boom on"));
+
+    handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }

@@ -2139,6 +2139,9 @@ mod tests {
                 last_control_id: None,
                 last_control_rolled_back: false,
                 last_error: None,
+                last_exit_code: None,
+                recent_crashes: Vec::new(),
+                last_panic: None,
             },
             vision: None,
         };
@@ -2418,6 +2421,9 @@ mod tests {
                 last_control_id: None,
                 last_control_rolled_back: false,
                 last_error: None,
+                last_exit_code: None,
+                recent_crashes: Vec::new(),
+                last_panic: None,
             },
             vision: None,
         };

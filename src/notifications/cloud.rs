@@ -95,6 +95,12 @@ impl HttpsSignalTransport {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(timeout))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
@@ -1407,4 +1413,27 @@ fn unix_time_ms() -> i64 {
         .unwrap_or_default()
         .as_millis();
     i64::try_from(millis).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tls_provider_tests {
+    use super::*;
+
+    #[test]
+    fn http_relay_transport_uses_native_tls_for_https_without_panicking() {
+        // Reserve and drop a loopback listener so the HTTPS connect fails fast instead of hanging.
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let transport = HttpsSignalTransport::with_timeout(Duration::from_secs(2), true);
+        let result = transport
+            .agent
+            .get(&format!("https://127.0.0.1:{port}/"))
+            .call();
+        assert!(
+            result.is_err(),
+            "closed loopback HTTPS port must return a transport error without panicking"
+        );
+    }
 }

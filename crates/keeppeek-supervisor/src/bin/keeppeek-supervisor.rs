@@ -19,6 +19,7 @@ use keeppeek_supervisor::control::{
     ControlAction, LiveSupervisorStatus, is_supervisor_running, read_live_status,
     wait_for_control_completion, write_control_request,
 };
+use keeppeek_supervisor::degraded::DegradedServerConfig;
 use keeppeek_supervisor::fetch::{
     ComponentReleaseSource, RemoteUpdateOptions, check_remote_channel, fetch_and_stage_remote,
 };
@@ -499,6 +500,7 @@ fn run_supervisor(args: RunArgs) -> Result<(), String> {
         supervisor_config.launch_policy.main_keys.push(main_key);
     }
 
+    let config_path_for_degraded = args.config.clone();
     if let Some(path) = args.config {
         supervisor_config.auto_update.config_path = Some(path.clone());
         supervisor_config.core.args.push(OsString::from("--config"));
@@ -506,6 +508,14 @@ fn run_supervisor(args: RunArgs) -> Result<(), String> {
     }
     supervisor_config.core.args.push(OsString::from("--tui"));
     supervisor_config.core.args.push(OsString::from("never"));
+    supervisor_config.degraded_server = Some(DegradedServerConfig {
+        bind_addr: None,
+        config_path: config_path_for_degraded,
+        log_file_path: None,
+        service_version: format!("keeppeek-supervisor {}", current_supervisor_version()),
+        redactor: None,
+        access_key: None,
+    });
 
     if args.enable_vision || args.vision_fallback_bin.is_some() {
         let mut vision = ComponentConfig::new(ComponentKind::Vision);
@@ -523,22 +533,24 @@ fn run_supervisor(args: RunArgs) -> Result<(), String> {
     })
     .map_err(|error| format!("unable to install termination signal handler: {error}"))?;
 
-    let allow_local = args.allow_local;
     let mut handle = SupervisorHandle::start(supervisor_config).map_err(|e| e.to_string())?;
+    let mut in_degraded_mode = false;
     while !stop_flag.load(Ordering::Acquire) {
         let snap = handle.snapshot();
-        if !allow_local
-            && matches!(
-                snap.core.phase,
-                ComponentPhase::Stopped | ComponentPhase::Failed
-            )
-            && snap.core.last_error.is_some()
-        {
-            handle.stop();
-            return Err(snap
-                .core
-                .last_error
-                .unwrap_or_else(|| "core component failed".to_owned()));
+        match snap.core.phase {
+            ComponentPhase::Stopped if snap.core.last_error.is_none() => break,
+            ComponentPhase::Failed if !in_degraded_mode => {
+                tracing::error!(
+                    detail = ?snap.core.last_error,
+                    "core component entered degraded diagnostic mode"
+                );
+                in_degraded_mode = true;
+            }
+            ComponentPhase::Running if in_degraded_mode => {
+                tracing::info!("core component recovered from degraded mode");
+                in_degraded_mode = false;
+            }
+            _ => {}
         }
         std::thread::sleep(Duration::from_millis(100));
     }

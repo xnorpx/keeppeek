@@ -359,6 +359,12 @@ impl LoggingService {
         self.hub.clone()
     }
 
+    /// Scrubs configured secrets, credentials, and sensitive paths from `text`.
+    #[must_use]
+    pub fn redact_text(&self, text: &str) -> String {
+        self.hub.redact_output(text)
+    }
+
     pub(crate) fn redact_secret(&self, value: &str) {
         self.hub.add_sensitive_value(value.to_owned());
     }

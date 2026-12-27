@@ -17,7 +17,15 @@ pub struct KeepPeekClient {
 impl KeepPeekClient {
     pub fn new(base_url: &str) -> Self {
         Self {
-            http: Agent::config_builder().build().into(),
+            http: Agent::config_builder()
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .provider(ureq::tls::TlsProvider::NativeTls)
+                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                        .build(),
+                )
+                .build()
+                .into(),
             base_url: base_url.trim_end_matches('/').to_owned(),
         }
     }

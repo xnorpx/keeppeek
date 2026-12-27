@@ -47,6 +47,9 @@ pub const DEFAULT_MAX_BOOT_ATTEMPTS: u32 = 3;
 /// Maximum unreferenced slots retained per component in addition to active/previous/pending.
 pub const MAX_RETAINED_UNREFERENCED_SLOTS: usize = 2;
 
+/// Default window after promotion during which a crash loop triggers automatic rollback (24 hours).
+pub const DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS: u64 = 24 * 60 * 60;
+
 const STATE_FILE_NAME: &str = "supervisor-state.json";
 const STATE_LOCK_FILE_NAME: &str = "supervisor-state.lock";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -60,10 +63,12 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Persisted crash-recovery and A/B slot state across core and Vision components (schema v2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SupervisorState {
     /// State schema version (must be [`STATE_SCHEMA_VERSION_V2`]).
     pub schema_version: u32,
+    /// Last known healthy HTTP bind address (`host:port`) used as a fallback in degraded mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_known_bind: Option<String>,
     /// Slot state for the main `keeppeek` executable.
     pub core: ComponentSlotState,
     /// Slot state for the optional `keeppeek-vision` executable.
@@ -74,6 +79,7 @@ impl Default for SupervisorState {
     fn default() -> Self {
         Self {
             schema_version: STATE_SCHEMA_VERSION_V2,
+            last_known_bind: None,
             core: ComponentSlotState::default(),
             vision: ComponentSlotState::default(),
         }
@@ -228,11 +234,13 @@ impl ChannelFetchCache {
 
 /// Persisted A/B slot pointers, per-channel floors, and probation counters for one component.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ComponentSlotState {
     /// Currently promoted healthy slot identifier, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<SlotId>,
+    /// Whole-second Unix timestamp when `active` was promoted from `pending`, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_promoted_at_unix_secs: Option<u64>,
     /// Last known-good slot identifier before the current active slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<SlotId>,
@@ -672,6 +680,24 @@ impl SlotStore {
         self.save_state_unlocked(&state)
     }
 
+    /// Persists `bind_addr` as `last_known_bind` when it differs from the stored value.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] if loading or persisting `supervisor-state.json` fails.
+    pub fn record_last_known_bind(&self, bind_addr: &str) -> Result<(), SlotError> {
+        let trimmed = bind_addr.trim();
+        if trimmed.is_empty() || trimmed.len() > 256 {
+            return Ok(());
+        }
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        if state.last_known_bind.as_deref() == Some(trimmed) {
+            return Ok(());
+        }
+        state.last_known_bind = Some(trimmed.to_owned());
+        self.save_state_unlocked(&state)
+    }
+
     /// Reconciles `fallback_binary` against `last_fallback_sha256` so fresh installer runs
     /// supersede stale pre-installer `active`/`pending` slots automatically on next boot.
     ///
@@ -702,6 +728,7 @@ impl SlotStore {
             Some(_) => {
                 let had_slots = slot.active.is_some() || slot.pending.is_some();
                 slot.active = None;
+                slot.active_promoted_at_unix_secs = None;
                 slot.pending = None;
                 slot.previous = None;
                 slot.quarantined.clear();
@@ -736,6 +763,7 @@ impl SlotStore {
         let mut state = self.load_state_unlocked()?;
         let slot = state.component_mut(component);
         slot.active = None;
+        slot.active_promoted_at_unix_secs = None;
         slot.pending = None;
         slot.previous = None;
         slot.last_fallback_sha256 = None;
@@ -1038,6 +1066,22 @@ impl SlotStore {
         component: ComponentKind,
         slot_id: &SlotId,
     ) -> Result<SupervisorState, SlotError> {
+        let now_unix_secs = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        self.commit_healthy_at(component, slot_id, now_unix_secs)
+    }
+
+    /// Promotes a healthy pending slot to `active` with an explicit promotion timestamp.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or saving `supervisor-state.json` fails.
+    pub fn commit_healthy_at(
+        &self,
+        component: ComponentKind,
+        slot_id: &SlotId,
+        promoted_at_unix_secs: u64,
+    ) -> Result<SupervisorState, SlotError> {
         let _lock = StateFileLock::acquire(&self.root)?;
         let mut state = self.load_state_unlocked()?;
         let slot = state.component_mut(component);
@@ -1056,6 +1100,7 @@ impl SlotStore {
                 slot.previous = Some(previous_active);
             }
             slot.active = Some(pending.slot.clone());
+            slot.active_promoted_at_unix_secs = Some(promoted_at_unix_secs);
             slot.pending = None;
             // Only signed slots advance anti-rollback floors so unsigned `main` or `local` slots
             // never pin `main_floor` above CI's signed `build_seq`.
@@ -1070,6 +1115,55 @@ impl SlotStore {
             self.gc_unreferenced_slots(component, state.component(component));
         }
         Ok(state)
+    }
+
+    /// Quarantines a recently promoted `active` slot that crash-loops within `window_secs` and
+    /// restores the verified `previous` slot.
+    ///
+    /// Returns `Ok(None)` when `window_secs` is zero, promotion age exceeds `window_secs`, no
+    /// distinct verified `previous` slot exists, or `active` was not recently promoted.
+    ///
+    /// # Errors
+    /// Returns [`SlotError`] when loading or saving `supervisor-state.json` fails.
+    pub fn rollback_post_probation_active(
+        &self,
+        component: ComponentKind,
+        policy: &LaunchPolicy,
+        now_unix_secs: u64,
+        window_secs: u64,
+    ) -> Result<Option<RollbackOutcome>, SlotError> {
+        if window_secs == 0 {
+            return Ok(None);
+        }
+        let _lock = StateFileLock::acquire(&self.root)?;
+        let mut state = self.load_state_unlocked()?;
+        let comp = state.component(component);
+        let (Some(active), Some(previous), Some(promoted_at)) = (
+            comp.active.clone(),
+            comp.previous.clone(),
+            comp.active_promoted_at_unix_secs,
+        ) else {
+            return Ok(None);
+        };
+        if active == previous || now_unix_secs.saturating_sub(promoted_at) > window_secs {
+            return Ok(None);
+        }
+        if self
+            .verify_published_slot_binary(component, &previous, policy)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let slot = state.component_mut(component);
+        quarantine_slot(slot, active.clone());
+        slot.active = Some(previous.clone());
+        slot.previous = None;
+        slot.active_promoted_at_unix_secs = None;
+        self.save_state_unlocked(&state)?;
+        Ok(Some(RollbackOutcome {
+            quarantined_slot: active,
+            fallback_active: Some(previous),
+        }))
     }
 
     /// Quarantines the current pending slot immediately and retains the active fallback.
@@ -1116,6 +1210,7 @@ impl SlotStore {
         let slot = state.component_mut(component);
         let displaced = slot.active.take();
         slot.active = Some(previous.clone());
+        slot.active_promoted_at_unix_secs = None;
         slot.previous = displaced.filter(|item| item != &previous);
         slot.pending = None;
         self.save_state_unlocked(&state)?;
@@ -2223,6 +2318,90 @@ mod tests {
         assert_eq!(
             store.load_state().unwrap().core.pending.unwrap().slot,
             staged1.slot_id
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_probation_rollback_enforces_window_and_quarantines_broken_active() {
+        let dir = test_root("post-probation-rollback");
+        let store = SlotStore::new(dir.join("supervisor"));
+        let bin1 = dir.join("core-1.exe");
+        let bin2 = dir.join("core-2.exe");
+        fs::write(&bin1, b"local-core-v1").unwrap();
+        fs::write(&bin2, b"local-core-v2").unwrap();
+        let policy = LaunchPolicy {
+            allow_local: true,
+            ..LaunchPolicy::default()
+        };
+
+        let s1 = store
+            .stage_local_binary(
+                ComponentKind::Core,
+                &bin1,
+                ReleaseVersion::new(0, 1, 0),
+                1_750_000_000,
+                1,
+            )
+            .unwrap();
+        store
+            .commit_healthy_at(ComponentKind::Core, &s1.slot_id, 1_750_000_010)
+            .unwrap();
+
+        let s2 = store
+            .stage_local_binary(
+                ComponentKind::Core,
+                &bin2,
+                ReleaseVersion::new(0, 1, 1),
+                1_750_000_100,
+                1,
+            )
+            .unwrap();
+        store
+            .commit_healthy_at(ComponentKind::Core, &s2.slot_id, 1_750_000_200)
+            .unwrap();
+
+        // Outside 24-hour window -> no automatic rollback.
+        let outside = store
+            .rollback_post_probation_active(
+                ComponentKind::Core,
+                &policy,
+                1_750_000_200 + DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS + 1,
+                DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+            )
+            .unwrap();
+        assert_eq!(outside, None);
+
+        // Zero window -> disabled.
+        let disabled = store
+            .rollback_post_probation_active(ComponentKind::Core, &policy, 1_750_000_200, 0)
+            .unwrap();
+        assert_eq!(disabled, None);
+
+        // Exact window boundary -> rolls back to v1 and quarantines v2.
+        let rolled = store
+            .rollback_post_probation_active(
+                ComponentKind::Core,
+                &policy,
+                1_750_000_200 + DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+                DEFAULT_POST_PROBATION_ROLLBACK_WINDOW_SECS,
+            )
+            .unwrap()
+            .expect("must roll back within window");
+        assert_eq!(rolled.quarantined_slot, s2.slot_id);
+        assert_eq!(rolled.fallback_active, Some(s1.slot_id.clone()));
+
+        let after = store.load_state().unwrap();
+        assert_eq!(after.core.active, Some(s1.slot_id));
+        assert_eq!(after.core.previous, None);
+        assert_eq!(after.core.active_promoted_at_unix_secs, None);
+        assert!(after.core.quarantined.contains(&s2.slot_id));
+
+        store.record_last_known_bind("127.0.0.1:9091").unwrap();
+        assert_eq!(
+            store.load_state().unwrap().last_known_bind.as_deref(),
+            Some("127.0.0.1:9091")
         );
 
         let _ = fs::remove_dir_all(&dir);

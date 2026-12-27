@@ -10,6 +10,7 @@
 
 pub mod acl;
 pub mod control;
+pub mod degraded;
 pub mod fetch;
 pub mod manifest;
 pub mod process;
@@ -18,10 +19,13 @@ pub mod supervisor;
 mod updater;
 pub mod version;
 
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use version::{ReleaseVersion, SlotId};
@@ -43,6 +47,18 @@ pub const ENV_READY_FILE: &str = "KEEPPEEK_SUPERVISOR_READY_FILE";
 
 /// Environment variable naming the stop sentinel file created by the supervisor.
 pub const ENV_STOP_FILE: &str = "KEEPPEEK_SUPERVISOR_STOP_FILE";
+
+/// Environment variable naming the panic report file written by a panicking child process.
+pub const ENV_PANIC_FILE: &str = "KEEPPEEK_SUPERVISOR_PANIC_FILE";
+
+/// Maximum serialized byte size read from a child panic report file (16 KiB).
+pub const MAX_PANIC_FILE_BYTES: u64 = 16 * 1024;
+
+/// Maximum UTF-8 byte length stored for a captured panic message.
+pub const MAX_PANIC_MESSAGE_BYTES: usize = 2_048;
+
+/// Maximum UTF-8 byte length stored for a captured panic backtrace.
+pub const MAX_PANIC_BACKTRACE_BYTES: usize = 8_192;
 
 /// Environment variable passing the active slot semantic version string to a child process.
 pub const ENV_ACTIVE_VERSION: &str = "KEEPPEEK_SUPERVISOR_VERSION";
@@ -68,6 +84,26 @@ pub struct ReadyMarker {
     pub version: String,
     /// Confirmation flag that startup completed cleanly.
     pub ready: bool,
+}
+
+/// Bounded panic report written by a supervised child process before aborting or exiting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildPanicReport {
+    /// Operating system process identifier of the panicking child.
+    pub pid: u32,
+    /// Thread name where the panic occurred, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    /// Panic payload message, bounded to [`MAX_PANIC_MESSAGE_BYTES`].
+    pub message: String,
+    /// Source file, line, and column where the panic occurred, if available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Captured backtrace text, bounded to [`MAX_PANIC_BACKTRACE_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backtrace: Option<String>,
+    /// Whole-millisecond Unix timestamp when the panic occurred.
+    pub occurred_at_unix_ms: u64,
 }
 
 /// Returns true when the current process runs under a KeepPeek supervisor.
@@ -177,4 +213,103 @@ pub fn write_ready_marker(path: &Path, pid: u32, version: &str) -> std::io::Resu
         return Err(error);
     }
     Ok(())
+}
+
+/// Installs a process panic hook that writes [`ChildPanicReport`] to `KEEPPEEK_SUPERVISOR_PANIC_FILE`.
+///
+/// Chains into any previously installed panic hook and does nothing when `KEEPPEEK_SUPERVISOR_PANIC_FILE`
+/// is unset or empty.
+pub fn install_panic_hook_from_env() {
+    let Some(raw_path) = std::env::var_os(ENV_PANIC_FILE).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let panic_path = PathBuf::from(raw_path);
+    let writing = AtomicBool::new(false);
+    let prior = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !writing.swap(true, Ordering::AcqRel) {
+            let report = capture_panic_report(info);
+            let _ = write_panic_report(&panic_path, &report);
+            writing.store(false, Ordering::Release);
+        }
+        prior(info);
+    }));
+}
+
+/// Writes a [`ChildPanicReport`] atomically to `path`.
+///
+/// # Errors
+/// Returns an I/O error if serialization, file creation, syncing, or rename fails.
+pub fn write_panic_report(path: &Path, report: &ChildPanicReport) -> std::io::Result<()> {
+    let payload = serde_json::to_vec(report).map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let temp_path = path.with_extension(format!("panic-{}.tmp", report.pid));
+    let mut file = fs::File::create(&temp_path)?;
+    file.write_all(&payload)?;
+    file.sync_all()?;
+    drop(file);
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Reads and validates a PID-matched [`ChildPanicReport`] from `path`.
+#[must_use]
+pub fn read_panic_report(path: &Path, expected_pid: u32) -> Option<ChildPanicReport> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PANIC_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PANIC_FILE_BYTES {
+        return None;
+    }
+    let report: ChildPanicReport = serde_json::from_slice(&bytes).ok()?;
+    (report.pid == expected_pid).then_some(report)
+}
+
+fn capture_panic_report(info: &std::panic::PanicHookInfo<'_>) -> ChildPanicReport {
+    let raw_message = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<non-string panic payload>".to_owned());
+    let message = truncate_utf8(&raw_message, MAX_PANIC_MESSAGE_BYTES);
+    let location = info
+        .location()
+        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()));
+    let thread = std::thread::current().name().map(str::to_owned);
+    let bt = Backtrace::force_capture();
+    let backtrace = (bt.status() == BacktraceStatus::Captured)
+        .then(|| truncate_utf8(&bt.to_string(), MAX_PANIC_BACKTRACE_BYTES))
+        .filter(|text| !text.trim().is_empty());
+    let occurred_at_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        });
+    ChildPanicReport {
+        pid: std::process::id(),
+        thread,
+        message,
+        location,
+        backtrace,
+        occurred_at_unix_ms,
+    }
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &input[..end])
 }

@@ -34,6 +34,7 @@ enum Command {
 }
 
 fn main() -> std::process::ExitCode {
+    keeppeek_supervisor::install_panic_hook_from_env();
     match run() {
         Ok(RunOutcome::Finished) => std::process::ExitCode::SUCCESS,
         Ok(RunOutcome::SupervisedRestart) => {
