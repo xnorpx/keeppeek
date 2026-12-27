@@ -25,7 +25,7 @@ DD_EXTENSION_URI = (
     "https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension"
 )
 DD_EXTENSION_ID = 12
-MOTION_EXTENSION_URI = "https://keeppeek.dev/rtp-ext/motion-v1"
+MOTION_EXTENSION_URI = "https://keeppeek.app/rtp-ext/motion-v1"
 MOTION_EXTENSION_ID = 9
 MOTION_EXTENSION_BYTES = 1
 MOTION_NONE = 0
@@ -136,7 +136,7 @@ _MOTION_SPECIAL_LABELS: dict[int, str] = {
 }
 _MOTION_ATTR = "motion"
 _MOTION_ID_ATTR = "_motion_id"
-STREAM_METADATA_EXTENSION_URI = "https://keeppeek.dev/rtp-ext/stream-metadata-v1"
+STREAM_METADATA_EXTENSION_URI = "https://keeppeek.app/rtp-ext/stream-metadata-v1"
 STREAM_METADATA_EXTENSION_ID = 14
 STREAM_METADATA_VERSION = 1
 STREAM_METADATA_BYTES = 4

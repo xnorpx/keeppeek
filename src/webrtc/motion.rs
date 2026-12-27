@@ -1,6 +1,6 @@
 //! KeepPeek 1-byte `motion` RTP header extension (`u8` object class code).
 //!
-//! Negotiated at RFC 8285 one-byte ID `9` under URI `https://keeppeek.dev/rtp-ext/motion-v1`.
+//! Negotiated at RFC 8285 one-byte ID `9` under URI `https://keeppeek.app/rtp-ext/motion-v1`.
 //! Both sender and receiver share the exact 0..=255 table below:
 //! - `0`: none / idle (also emitted fail-closed under privacy mode or after TTL expiry)
 //! - `1`: `"motion"` (generic motion)
@@ -20,7 +20,7 @@ use super::stream_metadata::{
 /// RFC 8285 one-byte header extension ID reserved for the KeepPeek `motion` extension.
 pub const MOTION_EXTENSION_ID: u8 = 9;
 /// SDP `extmap` URI for the KeepPeek 1-byte `motion` RTP header extension.
-pub const MOTION_EXTENSION_URI: &str = "https://keeppeek.dev/rtp-ext/motion-v1";
+pub const MOTION_EXTENSION_URI: &str = "https://keeppeek.app/rtp-ext/motion-v1";
 /// Fixed encoded payload length (`u8`).
 pub const MOTION_EXTENSION_BYTES: usize = 1;
 

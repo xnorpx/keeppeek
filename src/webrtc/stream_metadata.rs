@@ -14,7 +14,7 @@ use crate::webrtc::audio::{AudioCodec, decode_g711};
 /// `ExtensionMap::standard()` uses IDs 1, 2, 3, 4, 10, 11, and 13; Dependency Descriptor uses 12.
 pub const STREAM_METADATA_EXTENSION_ID: u8 = 14;
 /// SDP `extmap` URI for the KeepPeek live stream metadata RTP header extension.
-pub const STREAM_METADATA_EXTENSION_URI: &str = "https://keeppeek.dev/rtp-ext/stream-metadata-v1";
+pub const STREAM_METADATA_EXTENSION_URI: &str = "https://keeppeek.app/rtp-ext/stream-metadata-v1";
 /// Fixed encoded payload length of the v1 metadata extension.
 pub const STREAM_METADATA_BYTES: usize = 4;
 

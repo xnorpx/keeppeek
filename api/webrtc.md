@@ -2181,7 +2181,7 @@ standard ID `10`) with dBov attenuation (`0..=127`) and a voice-activity flag wh
 present.
 
 Live RTP video packets also carry the KeepPeek Stream Metadata RFC 8285 one-byte header extension
-(ID `14`, URI `https://keeppeek.dev/rtp-ext/stream-metadata-v1`, fixed 4-byte payload):
+(ID `14`, URI `https://keeppeek.app/rtp-ext/stream-metadata-v1`, fixed 4-byte payload):
 
 - Byte 0: `(1 << 4)` version in the upper nibble; `bit 0 = audio_present`,
   `bit 1 = sound_activity`, `bit 2 = hints_present`.
@@ -2202,7 +2202,7 @@ Browser viewers and control-channel clients also receive throttled ephemeral
 ### KeepPeek `motion` RTP Header Extension (1-byte `u8`)
 
 KeepPeek also negotiates a compact video-only `motion` RTP header extension
-(preferred RFC 8285 one-byte ID `9`, URI `https://keeppeek.dev/rtp-ext/motion-v1`,
+(preferred RFC 8285 one-byte ID `9`, URI `https://keeppeek.app/rtp-ext/motion-v1`,
 fixed 1-byte `u8` payload). Both sender and receiver share this exact 0..=255 table:
 
 | Code | Label / Meaning |
