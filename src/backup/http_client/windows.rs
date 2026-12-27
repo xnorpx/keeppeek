@@ -52,11 +52,13 @@ impl Drop for LocalAllocation {
     }
 }
 
+const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+const BUILTIN_ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
 pub(super) fn create_private(path: &Path) -> io::Result<File> {
-    let owner = current_user_sid()?;
-    let descriptor = security_descriptor(&format!(
-        "O:{owner}D:P(A;;FA;;;{owner})(A;;FA;;;SY)(A;;FA;;;BA)"
-    ))?;
+    let user = current_user_sid()?;
+    let owner = current_owner_sid()?;
+    let descriptor = security_descriptor(&private_sddl(&user, &owner))?;
     let attributes = Security::SECURITY_ATTRIBUTES {
         nLength: u32::try_from(mem::size_of::<Security::SECURITY_ATTRIBUTES>()).unwrap(),
         lpSecurityDescriptor: descriptor.0,
@@ -84,6 +86,26 @@ pub(super) fn create_private(path: &Path) -> io::Result<File> {
         return Err(error);
     }
     Ok(file)
+}
+
+fn private_sddl(user_sid: &str, token_owner_sid: &str) -> String {
+    // Keep the token's default owner when it is trusted so LocalSystem/Admin tokens match Windows.
+    let effective_owner = if token_owner_sid == user_sid
+        || token_owner_sid == LOCAL_SYSTEM_SID
+        || token_owner_sid == BUILTIN_ADMINISTRATORS_SID
+    {
+        token_owner_sid
+    } else {
+        user_sid
+    };
+    let mut grants = String::new();
+    if user_sid != LOCAL_SYSTEM_SID && user_sid != BUILTIN_ADMINISTRATORS_SID {
+        grants.push_str("(A;;FA;;;");
+        grants.push_str(user_sid);
+        grants.push(')');
+    }
+    grants.push_str("(A;;FA;;;SY)(A;;FA;;;BA)");
+    format!("O:{effective_owner}D:P{grants}")
 }
 
 fn verify_file_security(file: &File, expected: &LocalAllocation) -> io::Result<()> {
@@ -128,16 +150,20 @@ fn verify_descriptor(actual: &LocalAllocation, expected: &LocalAllocation) -> io
         .map_err(|_| unverified_security())?;
     let actual_acl = descriptor_dacl(actual)?;
     let expected_acl = descriptor_dacl(expected)?;
-    if (acl_ace_count(&actual_acl)?, acl_ace_count(&expected_acl)?) != (3, 3) {
+    let actual_count = acl_ace_count(&actual_acl)?;
+    let expected_count = acl_ace_count(&expected_acl)?;
+    if !(1..=3).contains(&expected_count) || actual_count != expected_count {
         return Err(unverified_security());
     }
     let mut matched = [false; 3];
-    for index in 0..3 {
+    let expected_len = usize::try_from(expected_count).map_err(|_| unverified_security())?;
+    for index in 0..expected_count {
         let actual = allowed_ace(&actual_acl, index)?;
         let mut found = false;
-        for (candidate, matched) in matched.iter_mut().enumerate() {
-            if !*matched && same_ace(&actual, &allowed_ace(&expected_acl, candidate as u32)?) {
-                *matched = true;
+        for (candidate, matched_slot) in matched[..expected_len].iter_mut().enumerate() {
+            let candidate_index = u32::try_from(candidate).map_err(|_| unverified_security())?;
+            if !*matched_slot && same_ace(&actual, &allowed_ace(&expected_acl, candidate_index)?) {
+                *matched_slot = true;
                 found = true;
                 break;
             }
@@ -347,7 +373,7 @@ fn security_descriptor(text: &str) -> io::Result<LocalAllocation> {
     Ok(LocalAllocation(descriptor.0))
 }
 
-fn current_user_sid() -> io::Result<String> {
+fn token_sid(class: Security::TOKEN_INFORMATION_CLASS) -> io::Result<String> {
     let mut token = HANDLE::default();
     // The current process pseudo-handle is valid and token points to initialized storage.
     unsafe { OpenProcessToken(GetCurrentProcess(), Security::TOKEN_QUERY, &mut token) }
@@ -356,30 +382,55 @@ fn current_user_sid() -> io::Result<String> {
     let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
     let mut buffer = [0_usize; 128];
     let mut written = 0;
-    // This aligned fixed buffer exceeds TOKEN_USER plus the maximum Windows SID size.
+    // This aligned fixed buffer exceeds TOKEN_USER/TOKEN_OWNER plus the maximum Windows SID size.
     unsafe {
         Security::GetTokenInformation(
             HANDLE(token.as_raw_handle()),
-            Security::TokenUser,
+            class,
             Some(buffer.as_mut_ptr().cast()),
             u32::try_from(mem::size_of_val(&buffer)).unwrap(),
             &mut written,
         )
     }
     .map_err(io::Error::other)?;
-    if (written as usize) < mem::size_of::<Security::TOKEN_USER>() {
-        return Err(io::Error::other(
-            "Windows returned an incomplete token user",
+    let written_len = usize::try_from(written)
+        .map_err(|_| io::Error::other("Windows returned an invalid token length"))?;
+    let sid = if class == Security::TokenUser {
+        if written_len < mem::size_of::<Security::TOKEN_USER>() {
+            return Err(io::Error::other(
+                "Windows returned an incomplete token user",
+            ));
+        }
+        // A successful TokenUser query initializes TOKEN_USER and a SID within this live buffer.
+        unsafe { (*buffer.as_ptr().cast::<Security::TOKEN_USER>()).User.Sid }
+    } else if class == Security::TokenOwner {
+        if written_len < mem::size_of::<Security::TOKEN_OWNER>() {
+            return Err(io::Error::other(
+                "Windows returned an incomplete token owner",
+            ));
+        }
+        // A successful TokenOwner query initializes TOKEN_OWNER and a SID within this live buffer.
+        unsafe { (*buffer.as_ptr().cast::<Security::TOKEN_OWNER>()).Owner }
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported token SID class",
         ));
-    }
-    // A successful TokenUser query initializes TOKEN_USER and a SID within this live buffer.
-    let sid = unsafe { (*buffer.as_ptr().cast::<Security::TOKEN_USER>()).User.Sid };
+    };
     let mut text = PWSTR::null();
     // The SID remains in buffer; Windows allocates the terminated output string.
     unsafe { ConvertSidToStringSidW(sid, &mut text) }.map_err(io::Error::other)?;
     let _allocation = LocalAllocation(text.0.cast());
     // The successful conversion supplies a valid terminated UTF-16 string until allocation drops.
     unsafe { text.to_string() }.map_err(io::Error::other)
+}
+
+fn current_user_sid() -> io::Result<String> {
+    token_sid(Security::TokenUser)
+}
+
+fn current_owner_sid() -> io::Result<String> {
+    token_sid(Security::TokenOwner)
 }
 
 #[cfg(test)]
