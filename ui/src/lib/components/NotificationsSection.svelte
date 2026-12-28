@@ -62,7 +62,7 @@
 
 		<div class="grid border-b border-hairline lg:grid-cols-4">
 			{#each evidence.channels as channel, index (channel.id)}
-				{@const Icon = icons[channel.id]}
+				{const Icon = $derived(icons[channel.id])}
 				<article
 					class="space-y-3 border-b border-hairline p-4 lg:border-b-0 {index < 3
 						? 'lg:border-r'

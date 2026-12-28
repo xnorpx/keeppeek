@@ -379,7 +379,7 @@
 			{:else if snapshot}
 				<div data-recording-fleet-list>
 					{#each snapshot.cameras as camera (camera.camera_id)}
-						{@const summary = summarizeCamera(camera)}
+						{const summary = $derived(summarizeCamera(camera))}
 						<button
 							type="button"
 							data-recording-camera={camera.camera_id}

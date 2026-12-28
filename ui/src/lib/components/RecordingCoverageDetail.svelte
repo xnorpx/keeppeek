@@ -118,7 +118,7 @@
 			class="grid grid-cols-2 border-b border-hairline xl:grid-cols-2 sm:grid-cols-4 2xl:grid-cols-4"
 		>
 			{#each [['LAST FRAME', selectedStream.last_frame_at_ms], ['LAST WRITE', selectedStream.last_write_at_ms], ['LAST FINALIZE', selectedStream.last_finalize_at_ms], ['CATALOG COMMIT', selectedStream.last_catalog_commit_at_ms]] as const as [label, timestampMs] (label)}
-				{@const fullTimestamp = formatTimestamp(timestampMs)}
+				{const fullTimestamp = $derived(formatTimestamp(timestampMs))}
 				<div
 					class="min-w-0 border-r border-b border-hairline px-3 py-3 even:border-r-0 xl:even:border-r-0 sm:even:border-r 2xl:even:border-r"
 					title={fullTimestamp}

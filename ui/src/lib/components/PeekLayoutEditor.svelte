@@ -391,7 +391,7 @@
 			{/if}
 
 			{#each draft.items as item (item.cameraId)}
-				{@const camera = cameras.find((candidate) => candidate.id === item.cameraId)}
+				{const camera = $derived(cameras.find((candidate) => candidate.id === item.cameraId))}
 				<div
 					data-peek-layout-item={item.cameraId}
 					data-layout-column={item.column}

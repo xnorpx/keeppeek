@@ -305,8 +305,8 @@
 				<p class="font-mono text-2xs tracking-caps text-text-faint">COLOR SCHEME</p>
 				<div class="mt-2 space-y-1.5" role="radiogroup" aria-label="Color scheme">
 					{#each COLOR_SCHEME_OPTIONS as scheme, index (scheme.id)}
-						{@const selected = appearance.colorScheme === scheme.id}
-						{@const swatch = scheme.swatches[appearance.effectiveTheme]}
+						{const selected = $derived(appearance.colorScheme === scheme.id)}
+						{const swatch = $derived(scheme.swatches[appearance.effectiveTheme])}
 						<button
 							type="button"
 							role="radio"

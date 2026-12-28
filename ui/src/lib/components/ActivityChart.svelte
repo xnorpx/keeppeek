@@ -92,8 +92,8 @@
 			aria-label="Activity buckets chart"
 		>
 			{#each summary.buckets as bucket (`${bucket.startMs}-${bucket.label}-${bucket.dstFold}`)}
-				{@const href = bucketHref(bucket)}
-				{@const widthPct = Math.round((bucket.measures.eventCount / maxBucketCount) * 100)}
+				{const href = $derived(bucketHref(bucket))}
+				{const widthPct = $derived(Math.round((bucket.measures.eventCount / maxBucketCount) * 100))}
 				<li class="flex flex-wrap items-center gap-2 text-xs">
 					<span class="w-44 shrink-0 font-mono text-[11px]">{bucket.label}</span>
 					<div class="relative h-6 min-w-32 flex-1 rounded-xs border border-border bg-ground">
@@ -142,7 +142,7 @@
 				</thead>
 				<tbody>
 					{#each summary.buckets as bucket (`table-${bucket.startMs}-${bucket.label}-${bucket.dstFold}`)}
-						{@const href = bucketHref(bucket)}
+						{const href = $derived(bucketHref(bucket))}
 						<tr class="border-b border-border/60">
 							<th scope="row" class="py-2 pr-3 font-mono font-normal">{bucket.label}</th>
 							<td class="py-2 pr-3 font-mono text-[11px] text-text-muted">

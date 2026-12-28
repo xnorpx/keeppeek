@@ -184,7 +184,7 @@
 			/>
 		</div>
 		{#if evidence.camera.pre_recording}
-			{@const pre = evidence.camera.pre_recording}
+			{const pre = $derived(evidence.camera.pre_recording)}
 			<section
 				class="m-4 space-y-3 rounded-md border border-hairline bg-surface p-4"
 				aria-labelledby="pre-recording-health-heading"

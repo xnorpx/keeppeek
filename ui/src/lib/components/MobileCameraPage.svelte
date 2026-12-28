@@ -347,7 +347,7 @@
 			{#if !paperFrame && recentEvents.length > 0}
 				<div class="space-y-1.5" data-mobile-recent-events>
 					{#each recentEvents.slice(0, 3) as event (event.id)}
-						{@const label = event.kind.replaceAll(/[-_]/g, ' ').trim()}
+						{const label = $derived(event.kind.replaceAll(/[-_]/g, ' ').trim())}
 						<!-- eslint-disable svelte/no-navigation-without-resolve -->
 						<a
 							href={`${resolve('/keep')}?camera=${encodeURIComponent(camera.id)}&t=${event.start_time_ms}`}

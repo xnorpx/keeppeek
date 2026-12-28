@@ -486,8 +486,7 @@
 
 <ha-card
 	bind:this={cardElement}
-	class="keeppeek-card"
-	class:kiosk={headerHidden}
+	class={['keeppeek-card', { kiosk: headerHidden }]}
 	aria-label={config?.title ?? 'KeepPeek cameras'}
 >
 	{#if view.incomplete}
@@ -565,8 +564,7 @@
 				{#if features.events && activeSources.length > 0}
 					<button
 						type="button"
-						class="icon-button header-toggle"
-						class:active={eventsOpen}
+						class={['icon-button header-toggle', { active: eventsOpen }]}
 						aria-label="Toggle events"
 						aria-pressed={eventsOpen}
 						title="Recent events"
@@ -580,8 +578,7 @@
 				{#if canAnyTimeline && timelineTarget}
 					<button
 						type="button"
-						class="icon-button header-toggle"
-						class:active={timelineOpen}
+						class={['icon-button header-toggle', { active: timelineOpen }]}
 						aria-label="Toggle timeline playback"
 						aria-pressed={timelineOpen}
 						title="Timeline playback"
@@ -660,8 +657,8 @@
 				<span>All cameras are hidden by privacy rules.</span>
 			</div>
 		{:else if layout === 'hero' && primarySource}
-			{@const primaryDemanded = demandedFor(primarySource)}
-			{@const primaryKey = sourceKey(primaryDemanded)}
+			{const primaryDemanded = $derived(demandedFor(primarySource))}
+			{const primaryKey = $derived(sourceKey(primaryDemanded))}
 			<div class="hero-layout">
 				<VideoTile
 					title={sourceTitle(primarySource)}
@@ -707,8 +704,8 @@
 				{#if stripSources.length > 0}
 					<div class="hero-strip">
 						{#each stripSources as source (source.source_id)}
-							{@const demanded = demandedFor(source)}
-							{@const key = sourceKey(demanded)}
+							{const demanded = $derived(demandedFor(source))}
+							{const key = $derived(sourceKey(demanded))}
 							<button
 								type="button"
 								class="strip-item"
@@ -738,14 +735,16 @@
 				{/if}
 			</div>
 		{:else}
-			{@const gridSources = isSingleView ? (primarySource ? [primarySource] : []) : activeSources}
+			{const gridSources = $derived(
+				isSingleView ? (primarySource ? [primarySource] : []) : activeSources
+			)}
 			<div
 				class="video-grid"
 				style:--columns={Math.min(config?.columns ?? 2, Math.max(1, gridSources.length))}
 			>
 				{#each gridSources as source (source.source_id)}
-					{@const demanded = demandedFor(source)}
-					{@const key = sourceKey(demanded)}
+					{const demanded = $derived(demandedFor(source))}
+					{const key = $derived(sourceKey(demanded))}
 					<VideoTile
 						title={sourceTitle(source)}
 						state={view.visible ? view.snapshot?.streams.get(key) : undefined}

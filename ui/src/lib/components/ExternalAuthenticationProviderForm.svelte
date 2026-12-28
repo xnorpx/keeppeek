@@ -46,7 +46,7 @@
 		>
 	</div>
 	{#if provider.method.case === 'oidc'}
-		{@const oidc = provider.method.value}
+		{const oidc = $derived(provider.method.value)}
 		<div class="grid gap-3 sm:grid-cols-2">
 			<label class="space-y-1 text-xs"
 				>Issuer URL<Input type="url" bind:value={oidc.issuer} required /></label
@@ -110,7 +110,7 @@
 			>
 		</div>
 	{:else if provider.method.case === 'proxy'}
-		{@const proxy = provider.method.value}
+		{const proxy = $derived(provider.method.value)}
 		<div class="grid gap-3 sm:grid-cols-2">
 			<label class="space-y-1 text-xs"
 				>Trusted immediate peers (CIDRs)<Input

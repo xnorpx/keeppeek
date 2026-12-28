@@ -83,7 +83,7 @@
 			{/if}
 		{/if}
 		{#if showBoundingBox && eventOwnsCanonicalBoundingBox(event) && event.object?.person?.face_bbox}
-			{@const fbox = event.object.person.face_bbox}
+			{const fbox = $derived(event.object.person.face_bbox)}
 			<span
 				data-event-face-bounding-box
 				class="pointer-events-none absolute border-2 border-healthy"

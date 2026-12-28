@@ -948,7 +948,7 @@
 						</p>
 						<div class="mt-3 grid gap-2.5 sm:grid-cols-2">
 							{#each STORAGE_PROFILES as profile (profile.id)}
-								{@const selected = activeProfileId === profile.id}
+								{const selected = $derived(activeProfileId === profile.id)}
 								<button
 									type="button"
 									aria-pressed={selected}

@@ -44,8 +44,7 @@
 			{#each eventTypes as type (type)}
 				<button
 					type="button"
-					class="filter-chip"
-					class:active={activeFilter === type}
+					class={['filter-chip', { active: activeFilter === type }]}
 					aria-pressed={activeFilter === type}
 					onclick={() => {
 						activeFilter = type;
@@ -64,7 +63,7 @@
 	{:else}
 		<div class="events-list">
 			{#each filtered as event (event.eventId)}
-				{@const jumpable = canJumpToRecording(event.sourceId)}
+				{const jumpable = $derived(canJumpToRecording(event.sourceId))}
 				<div class="event-row">
 					<span class="event-kind">{event.eventType}</span>
 					<span class="event-source">{sourceTitle(event.sourceId)}</span>

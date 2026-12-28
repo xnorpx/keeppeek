@@ -14,7 +14,7 @@
 
 <main class="grid min-h-[240px] place-items-center bg-background p-8 text-foreground">
 	{#key `${capability}:${supported}`}
-		{@const state = new CapabilityState(supported ? [capability] : [])}
+		{const state = $derived(new CapabilityState(supported ? [capability] : []))}
 		<CapabilityGate {action} {capability} {state}>
 			{#snippet children()}
 				<button

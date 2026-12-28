@@ -555,10 +555,10 @@
 									</thead>
 									<tbody class="divide-y">
 										{#each clientTracks as track (track.trackId)}
-											{@const queue = clientQueues.find(
-												(entry) => entry.track_id === track.trackId
+											{const queue = $derived(
+												clientQueues.find((entry) => entry.track_id === track.trackId)
 											)}
-											{@const receiverStats = clientReceiverHealth[track.trackId]}
+											{const receiverStats = $derived(clientReceiverHealth[track.trackId])}
 											<tr>
 												<td class="px-3 py-2 font-medium">{cameraName(track.cameraId)}</td><td
 													class="px-3 py-2 font-mono">{track.trackId}</td
@@ -831,10 +831,10 @@
 								</thead>
 								<tbody class="divide-y">
 									{#each health.cameras as camera (camera.id)}
-										{@const cameraVideoStreams = camera.streams.filter((stream) =>
-											stream.type.startsWith('video_')
+										{const cameraVideoStreams = $derived(
+											camera.streams.filter((stream) => stream.type.startsWith('video_'))
 										)}
-										{@const sleeping = isBatterySleeping(camera)}
+										{const sleeping = $derived(isBatterySleeping(camera))}
 										{#if cameraVideoStreams.length === 0}
 											<tr>
 												<td class="px-3 py-3">
