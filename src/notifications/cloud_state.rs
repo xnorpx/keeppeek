@@ -87,6 +87,16 @@ pub struct PendingCloudContext {
     pub score_bits: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_path: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppress_snapshot: bool,
+}
+
+/// Event identity peeked before claiming so snapshot I/O runs outside the state lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SnapshotTarget {
+    pub event_id: String,
+    pub source_id: String,
+    pub attachment_path: Option<String>,
 }
 
 /// Newest-only pending production signal waiting for pacing eligibility.
@@ -466,6 +476,63 @@ impl CloudStateStore {
             raw_now_ms,
             None,
         )
+    }
+
+    /// Returns the snapshot target for the next claimable intent without mutating state.
+    pub(super) fn peek_claimable_snapshot_target(
+        &self,
+        staged: Option<&StagedAliasInput<'_>>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<SnapshotTarget>> {
+        let guard = self.lock_inner();
+        let runtime = &guard.runtime;
+        // Retries resend exact persisted bytes and must not capture a new snapshot.
+        if runtime.pacing.credential_rejected || runtime.claimed.is_some() {
+            return Ok(None);
+        }
+        let now_ms = runtime.pacing.effective_now(raw_now_ms);
+        if runtime.pacing.next_eligible_at_ms(raw_now_ms).is_some() {
+            return Ok(None);
+        }
+        if let Some(input) = staged {
+            let existing =
+                pollster::block_on(load_alias_by_logical(&guard.connection, input.logical_id))?;
+            let already_accepted = existing
+                .as_ref()
+                .is_some_and(|alias| runtime.accepted_ids.contains(&alias.cloud_event_id));
+            if !already_accepted {
+                if input.context.is_some_and(|ctx| ctx.suppress_snapshot) {
+                    return Ok(None);
+                }
+                return Ok(Some(SnapshotTarget {
+                    event_id: input.event_id.to_owned(),
+                    source_id: input.source_id.to_owned(),
+                    attachment_path: input.context.and_then(|ctx| ctx.attachment_path.clone()),
+                }));
+            }
+        }
+        let Some(pending) = runtime.pending.as_ref() else {
+            return Ok(None);
+        };
+        if pending.expires_at_ms <= now_ms
+            || pending
+                .context
+                .as_ref()
+                .is_some_and(|ctx| ctx.suppress_snapshot)
+        {
+            return Ok(None);
+        }
+        let (Some(event_id), Some(source_id)) = (&pending.event_id, &pending.source_id) else {
+            return Ok(None);
+        };
+        Ok(Some(SnapshotTarget {
+            event_id: event_id.clone(),
+            source_id: source_id.clone(),
+            attachment_path: pending
+                .context
+                .as_ref()
+                .and_then(|ctx| ctx.attachment_path.clone()),
+        }))
     }
 
     /// Flushes a staged event and encodes the claimed bearer payload in one Turso transaction.

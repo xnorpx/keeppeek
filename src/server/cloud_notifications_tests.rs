@@ -1775,6 +1775,7 @@ fn e2ee_rbac_disable_validation_and_no_cross_camera_mixup() {
             label: Some("person".to_owned()),
             score: Some(0.95),
             attachment_path: None,
+            suppress_snapshot: false,
         },
     ));
     assert!(e2ee_cloud.step_once(2_000_000, 0.5).unwrap());
@@ -1792,6 +1793,7 @@ fn e2ee_rbac_disable_validation_and_no_cross_camera_mixup() {
             label: Some("dog".to_owned()),
             score: Some(f64::NAN),
             attachment_path: Some(thumb_path.to_string_lossy().into_owned()),
+            suppress_snapshot: false,
         },
     ));
     e2ee_cloud.flush_staged().unwrap();
@@ -1809,6 +1811,7 @@ fn e2ee_rbac_disable_validation_and_no_cross_camera_mixup() {
             label: Some("intruder".to_owned()),
             score: Some(0.99),
             attachment_path: None,
+            suppress_snapshot: false,
         },
     ));
 
@@ -1952,4 +1955,265 @@ fn http_pairing_on_fresh_nvr_writes_relay_and_e2ee_secrets_atomically() {
     drop(cloud);
     drop(catalog);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct E2eeResolverFixture {
+    dir: std::path::PathBuf,
+    nvr_id: String,
+    nvr_key: crate::notifications::cloud_e2ee::NvrE2eePrivateKey,
+    app_priv: [u8; 32],
+    settings: Settings,
+    resolver_calls: Arc<std::sync::atomic::AtomicUsize>,
+    sent_calls: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    cloud: CloudSignalRuntime,
+    expected_jpeg: Vec<u8>,
+}
+
+fn setup_e2ee_resolver_fixture(label: &str, fail_first_send: bool) -> E2eeResolverFixture {
+    use crate::config::cloud_notifications::{
+        E2eeRecipientConfig, KEEPPEEK_PUSH_E2EE_SECRET_KEY, KEEPPEEK_PUSH_E2EE_SECRET_REF,
+    };
+    use crate::notifications::cloud_e2ee::{
+        E2eeRecipient, NvrE2eePrivateKey, generate_synthetic_test_jpeg,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CapturingTransport {
+        calls: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        fail_first_send: bool,
+    }
+    impl SignalTransport for CapturingTransport {
+        fn send_signal(&self, _: &str, _: &[u8; CANONICAL_BODY_BYTES]) -> SignalDeliveryOutcome {
+            panic!("expected bearer JSON");
+        }
+        fn send_bearer_json_signal(
+            &self,
+            _: &str,
+            _: &RelayBearerToken,
+            body: &[u8],
+        ) -> SignalDeliveryOutcome {
+            let mut guard = self.calls.lock().unwrap();
+            guard.push(body.to_vec());
+            if self.fail_first_send && guard.len() == 1 {
+                SignalDeliveryOutcome::DependencyFailure
+            } else {
+                SignalDeliveryOutcome::Accepted
+            }
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("cloud-e2ee-{label}-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let secrets_path = dir.join("secrets.toml");
+    let nvr_id = Uuid::new_v4().hyphenated().to_string();
+    let future_exp = now_unix_secs() + 10 * 24 * 3_600;
+    let jwt = make_relay_jwt(
+        &nvr_id,
+        KEEPPEEK_PUSH_RELAY_ORIGIN,
+        KEEPPEEK_PUSH_RELAY_AUDIENCE,
+        KEEPPEEK_PUSH_RELAY_SCOPE,
+        future_exp,
+    );
+    let nvr_key = NvrE2eePrivateKey::generate().unwrap();
+    let app_priv = [0x42_u8; 32];
+    let app_key = NvrE2eePrivateKey::from_raw_bytes(app_priv).unwrap();
+    let recipient = E2eeRecipient::from_public_key_b64url(&app_key.public_key_b64url()).unwrap();
+    crate::config::secrets_store::set_secret_entry(
+        &secrets_path,
+        KEEPPEEK_PUSH_RELAY_SECRET_KEY,
+        &jwt,
+    )
+    .unwrap();
+    crate::config::secrets_store::set_secret_entry(
+        &secrets_path,
+        KEEPPEEK_PUSH_E2EE_SECRET_KEY,
+        nvr_key.to_b64url().as_str(),
+    )
+    .unwrap();
+
+    let expected_jpeg = generate_synthetic_test_jpeg().unwrap();
+    let resolver_jpeg = expected_jpeg.clone();
+    let resolver_calls = Arc::new(AtomicUsize::new(0));
+    let resolver_counter = resolver_calls.clone();
+    let sent_calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let transport = Arc::new(CapturingTransport {
+        calls: sent_calls.clone(),
+        fail_first_send,
+    });
+    let settings = Settings {
+        revision: 1,
+        enabled: true,
+        encrypted_details_enabled: true,
+        encrypted_snapshots_enabled: true,
+        nvr_id: Some(nvr_id.clone()),
+        relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+        relay_token_expires_at: Some(future_exp),
+        e2ee_private_key: Some(KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned()),
+        e2ee_recipients: vec![E2eeRecipientConfig {
+            key_id: recipient.key_id_hex(),
+            public_key: recipient.public_key_b64url(),
+        }],
+        ..Settings::default()
+    };
+    let cloud = CloudSignalRuntime::open_with_transport(
+        config_path,
+        &dir.join("cloud.db"),
+        settings.clone(),
+        transport,
+        2_000_000,
+    )
+    .unwrap()
+    .with_snapshot_resolver(Arc::new(move |event_id, source_id| {
+        assert_eq!(event_id, "evt-1");
+        assert_eq!(source_id, "front-door");
+        resolver_counter.fetch_add(1, Ordering::SeqCst);
+        Some(resolver_jpeg.clone())
+    }));
+    E2eeResolverFixture {
+        dir,
+        nvr_id,
+        nvr_key,
+        app_priv,
+        settings,
+        resolver_calls,
+        sent_calls,
+        cloud,
+        expected_jpeg,
+    }
+}
+
+#[test]
+fn e2ee_cloud_resolves_snapshot_via_resolver_when_attachment_missing() {
+    use crate::notifications::cloud::StagedCloudContext;
+    use crate::notifications::cloud_e2ee::{PushAadContext, open_push_blob, open_push_payload};
+    use std::sync::atomic::Ordering;
+
+    let fixture = setup_e2ee_resolver_fixture("resolver-ok", true);
+
+    assert!(fixture.cloud.stage_logical_event_with_context(
+        "logical-1",
+        "rule-1",
+        "evt-1",
+        "front-door",
+        1,
+        2_000_000,
+        StagedCloudContext {
+            camera_name: Some("Front Door".to_owned()),
+            label: Some("person".to_owned()),
+            score: Some(0.92),
+            attachment_path: None,
+            suppress_snapshot: false,
+        },
+    ));
+    assert!(fixture.cloud.step_once(2_000_000, 0.5).unwrap());
+    assert!(fixture.cloud.step_once(2_060_000, 0.5).unwrap());
+
+    assert_eq!(fixture.resolver_calls.load(Ordering::SeqCst), 1);
+    let calls = fixture.sent_calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0], calls[1],
+        "retry must resend exact persisted v2 bytes without re-invoking resolver"
+    );
+    let wire: Value = serde_json::from_slice(&calls[0]).unwrap();
+    let ctx = PushAadContext {
+        nvr_id: *Uuid::parse_str(&fixture.nvr_id).unwrap().as_bytes(),
+        cloud_event_id: *Uuid::parse_str(wire["cloud_event_id"].as_str().unwrap())
+            .unwrap()
+            .as_bytes(),
+        issued_at: wire["issued_at"].as_i64().unwrap(),
+    };
+    let (meta, dek, eph) = open_push_payload(
+        wire["enc"].as_str().unwrap(),
+        &fixture.app_priv,
+        fixture.nvr_key.public_key_bytes(),
+        ctx,
+    )
+    .unwrap();
+    let desc = meta.blob.expect("resolved JPEG descriptor expected");
+    let raw = URL_SAFE_NO_PAD
+        .decode(wire["encrypted_blob"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let decrypted = open_push_blob(&raw, &desc, &dek, &eph, ctx).unwrap();
+    assert_eq!(decrypted, fixture.expected_jpeg);
+
+    drop(calls);
+    drop(fixture.cloud);
+    std::fs::remove_dir_all(fixture.dir).unwrap();
+}
+
+#[test]
+fn e2ee_cloud_skips_snapshot_resolver_when_suppressed_or_disabled() {
+    use crate::notifications::cloud::StagedCloudContext;
+    use crate::notifications::cloud_e2ee::{PushAadContext, open_push_payload};
+    use std::sync::atomic::Ordering;
+
+    let mut fixture = setup_e2ee_resolver_fixture("resolver-skip", false);
+
+    assert!(fixture.cloud.stage_logical_event_with_context(
+        "logical-suppressed",
+        "rule-1",
+        "evt-1",
+        "front-door",
+        1,
+        2_000_000,
+        StagedCloudContext {
+            camera_name: Some("Front Door".to_owned()),
+            label: Some("person".to_owned()),
+            score: None,
+            attachment_path: None,
+            suppress_snapshot: true,
+        },
+    ));
+    assert!(fixture.cloud.step_once(2_000_000, 0.5).unwrap());
+
+    fixture.settings.encrypted_snapshots_enabled = false;
+    fixture
+        .cloud
+        .apply_settings(fixture.settings, 2_010_000)
+        .unwrap();
+    assert!(fixture.cloud.stage_logical_event_with_context(
+        "logical-disabled",
+        "rule-1",
+        "evt-1",
+        "front-door",
+        1,
+        2_015_000,
+        StagedCloudContext {
+            camera_name: Some("Front Door".to_owned()),
+            label: Some("person".to_owned()),
+            score: None,
+            attachment_path: None,
+            suppress_snapshot: false,
+        },
+    ));
+    assert!(fixture.cloud.step_once(2_060_000, 0.5).unwrap());
+
+    assert_eq!(fixture.resolver_calls.load(Ordering::SeqCst), 0);
+    let calls = fixture.sent_calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for body in calls.iter() {
+        let wire: Value = serde_json::from_slice(body).unwrap();
+        let ctx = PushAadContext {
+            nvr_id: *Uuid::parse_str(&fixture.nvr_id).unwrap().as_bytes(),
+            cloud_event_id: *Uuid::parse_str(wire["cloud_event_id"].as_str().unwrap())
+                .unwrap()
+                .as_bytes(),
+            issued_at: wire["issued_at"].as_i64().unwrap(),
+        };
+        let (meta, _, _) = open_push_payload(
+            wire["enc"].as_str().unwrap(),
+            &fixture.app_priv,
+            fixture.nvr_key.public_key_bytes(),
+            ctx,
+        )
+        .unwrap();
+        assert!(meta.blob.is_none());
+    }
+
+    drop(calls);
+    drop(fixture.cloud);
+    std::fs::remove_dir_all(fixture.dir).unwrap();
 }

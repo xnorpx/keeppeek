@@ -285,6 +285,7 @@ pub fn run_with_dashboard(
         .with_recording_health(recording_health.clone())
         .with_storage_handle(storage_engine.handle())
         .with_battery_wake(battery_wake.as_ref().map(BatteryWakeService::handle));
+    let cloud_snapshot_state = server_state.clone();
     let cloud_notifications = match crate::notifications::cloud::CloudSignalRuntime::open(
         config_path.to_path_buf(),
         &storage_config.long_term_path.join("cloud-notifications.db"),
@@ -297,7 +298,11 @@ pub fn run_with_dashboard(
         )
         .unwrap_or(i64::MAX),
     ) {
-        Ok(runtime) => Some(runtime),
+        Ok(runtime) => Some(runtime.with_snapshot_resolver(Arc::new(
+            move |event_id, camera_id| {
+                cloud_snapshot_state.capture_cloud_push_event_snapshot(event_id, camera_id)
+            },
+        ))),
         Err(error) => {
             tracing::warn!(
                 event = "cloud_notification_runtime_unavailable",
@@ -648,6 +653,7 @@ fn dispatch_pending_supervisor_rollback_notice(
             label: Some(summary),
             score: None,
             attachment_path: None,
+            suppress_snapshot: false,
         },
     );
     if staged {

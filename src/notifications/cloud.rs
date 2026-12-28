@@ -236,6 +236,9 @@ pub struct TestSignalContext {
     pub jpeg_bytes: Option<Vec<u8>>,
 }
 
+/// Optional resolver returning a bounded JPEG snapshot (`<= MAX_SNAPSHOT_JPEG_BYTES`) for an event.
+pub type EventSnapshotResolver = Arc<dyn Fn(&str, &str) -> Option<Vec<u8>> + Send + Sync>;
+
 /// Optional plaintext notification context encrypted end-to-end before leaving the NVR.
 #[derive(Clone, Debug, Default)]
 pub struct StagedCloudContext {
@@ -243,6 +246,13 @@ pub struct StagedCloudContext {
     pub label: Option<String>,
     pub score: Option<f64>,
     pub attachment_path: Option<String>,
+    pub suppress_snapshot: bool,
+}
+
+struct PreloadedSnapshot {
+    event_id: String,
+    source_id: String,
+    jpeg_bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +287,7 @@ pub struct CloudSignalRuntime {
     wakeup: Arc<(Mutex<bool>, Condvar)>,
     state: CloudStateStore,
     transport: Arc<dyn SignalTransport>,
+    snapshot_resolver: Option<EventSnapshotResolver>,
     metrics: Arc<CloudMetrics>,
 }
 
@@ -342,8 +353,15 @@ impl CloudSignalRuntime {
             wakeup: Arc::new((Mutex::new(false), Condvar::new())),
             state,
             transport,
+            snapshot_resolver: None,
             metrics: Arc::new(CloudMetrics::default()),
         })
+    }
+
+    /// Attaches an optional bounded event snapshot resolver for E2EE push previews.
+    pub fn with_snapshot_resolver(mut self, resolver: EventSnapshotResolver) -> Self {
+        self.snapshot_resolver = Some(resolver);
+        self
     }
 
     /// Returns a copy of the current validated settings without resolving secrets.
@@ -665,8 +683,15 @@ impl CloudSignalRuntime {
                 .record_test_outcome(SignalDeliveryOutcome::DependencyFailure, raw_now_ms);
             return Ok((None, None));
         }
+        let preloaded_snapshot =
+            self.resolve_claimable_snapshot(alias_input.as_ref(), raw_now_ms)?;
         let encoder = |pending: &PendingCloudIntent, issued_at_secs: u64| {
-            self.try_encode_e2ee_pending(pairing, pending, issued_at_secs)
+            self.try_encode_e2ee_pending(
+                pairing,
+                pending,
+                issued_at_secs,
+                preloaded_snapshot.as_ref(),
+            )
         };
         let (enqueued, claimed) = self.state.flush_and_claim_bearer_attempt_with_encoder(
             alias_input,
@@ -1117,11 +1142,46 @@ impl CloudSignalRuntime {
         }
     }
 
+    fn resolve_claimable_snapshot(
+        &self,
+        alias_input: Option<&StagedAliasInput<'_>>,
+        raw_now_ms: i64,
+    ) -> anyhow::Result<Option<PreloadedSnapshot>> {
+        let current = self.settings();
+        if !current.encrypted_snapshots_enabled
+            || current.e2ee_recipients.is_empty()
+            || current.e2ee_private_key.is_none()
+        {
+            return Ok(None);
+        }
+        let Some(target) = self
+            .state
+            .peek_claimable_snapshot_target(alias_input, raw_now_ms)?
+        else {
+            return Ok(None);
+        };
+        let from_attachment = target
+            .attachment_path
+            .as_deref()
+            .and_then(|path| encode_bounded_jpeg_thumbnail(Path::new(path)).ok());
+        let jpeg_bytes = from_attachment.or_else(|| {
+            let resolver = self.snapshot_resolver.as_ref()?;
+            resolver(&target.event_id, &target.source_id)
+                .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_SNAPSHOT_JPEG_BYTES)
+        });
+        Ok(jpeg_bytes.map(|jpeg_bytes| PreloadedSnapshot {
+            event_id: target.event_id,
+            source_id: target.source_id,
+            jpeg_bytes,
+        }))
+    }
+
     fn try_encode_e2ee_pending(
         &self,
         pairing: &PairingReference,
         pending: &PendingCloudIntent,
         issued_at_secs: u64,
+        preloaded_snapshot: Option<&PreloadedSnapshot>,
     ) -> Option<Vec<u8>> {
         let (nvr_key, recipients, include_details, include_snapshots) = self.e2ee_materials()?;
         let issued_i64 = i64::try_from(issued_at_secs).ok()?;
@@ -1148,9 +1208,16 @@ impl CloudSignalRuntime {
         } else {
             (None, None, None, None)
         };
-        let jpeg = if include_snapshots {
-            ctx.and_then(|c| c.attachment_path.as_deref())
-                .and_then(|path| encode_bounded_jpeg_thumbnail(Path::new(path)).ok())
+        let suppress_snapshot = ctx.is_some_and(|c| c.suppress_snapshot);
+        let jpeg = if include_snapshots && !suppress_snapshot {
+            let preloaded = preloaded_snapshot.filter(|snap| {
+                pending.event_id.as_deref() == Some(snap.event_id.as_str())
+                    && pending.source_id.as_deref() == Some(snap.source_id.as_str())
+            });
+            preloaded.map(|snap| snap.jpeg_bytes.clone()).or_else(|| {
+                ctx.and_then(|c| c.attachment_path.as_deref())
+                    .and_then(|path| encode_bounded_jpeg_thumbnail(Path::new(path)).ok())
+            })
         } else {
             None
         };
@@ -1277,6 +1344,7 @@ fn to_pending_context(context: &StagedCloudContext) -> PendingCloudContext {
             .filter(|score| score.is_finite())
             .map(f64::to_bits),
         attachment_path: context.attachment_path.clone(),
+        suppress_snapshot: context.suppress_snapshot,
     }
 }
 
