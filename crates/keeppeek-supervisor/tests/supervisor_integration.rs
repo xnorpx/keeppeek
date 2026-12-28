@@ -2072,8 +2072,10 @@ fn unhealthy_http_server_triggers_automatic_downgrade_during_and_after_probation
     let downgrade_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let state = store.load_state().unwrap();
+        let notice_count = notices.lock().unwrap().len();
         if state.core.active == Some(s1.slot_id.clone())
             && state.core.quarantined.contains(&s3.slot_id)
+            && notice_count >= 2
         {
             break;
         }
