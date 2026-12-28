@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-67ea2c5d.js";
+            window.path_to_searchindex_js = "searchindex-191c299e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -1113,7 +1113,7 @@ maximum_attempts = 3
 </table>
 </div>
 <h2 id="mqtt-event-forwarding"><a class="header" href="#mqtt-event-forwarding">MQTT event forwarding</a></h2>
-<p><strong>Type:</strong> <code>EventForwarderConfig</code> (<code>mqtt: MqttForwarderConfig</code>) | <strong>Section:</strong> <code>[event_forwarder.mqtt]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs">src/event_forwarder/config.rs</a></p>
+<p><strong>Type:</strong> <code>EventForwarderConfig</code> (<code>mqtt: MqttForwarderConfig</code>) | <strong>Section:</strong> <code>[event_forwarder.mqtt]</code> | <strong>Ownership:</strong> Operator (server-owned <code>revision</code>) | <strong>Apply:</strong> Live (UI/API) / Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs">crates/keeppeek-event-forwarder/src/config.rs</a></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1141,7 +1141,7 @@ maximum_attempts = 3
 </div>
 <p>Outbox and deduplication state live in memory and reset on restart. Startup deletes the retired <code>mqtt-forwarder.db</code> without replay. See <a href="./notifications-and-integrations.html">Notifications and integrations</a>.</p>
 <h3 id="home-assistant-mqtt-discovery"><a class="header" href="#home-assistant-mqtt-discovery">Home Assistant MQTT Discovery</a></h3>
-<p><strong>Type:</strong> <code>HomeAssistantDiscoveryConfig</code> | <strong>Section:</strong> <code>[event_forwarder.mqtt.home_assistant]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs">src/event_forwarder/config.rs</a></p>
+<p><strong>Type:</strong> <code>HomeAssistantDiscoveryConfig</code> | <strong>Section:</strong> <code>[event_forwarder.mqtt.home_assistant]</code> | <strong>Ownership:</strong> Operator | <strong>Apply:</strong> Restart (file) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs">crates/keeppeek-event-forwarder/src/config.rs</a></p>
 <p>Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to <code>512</code> cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in <strong>Settings → Integrations</strong> preserves this section.</p>
 <div class="table-wrapper">
 <table>
