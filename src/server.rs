@@ -11432,6 +11432,14 @@ impl ServerState {
                 }
             })
     }
+
+    pub(crate) fn capture_cloud_push_event_snapshot(
+        &self,
+        event_id: &str,
+        camera_id: &str,
+    ) -> Option<Vec<u8>> {
+        camera_snapshot::capture_event_jpeg_for_cloud_push(self, event_id, camera_id)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
