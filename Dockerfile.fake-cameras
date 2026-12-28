@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
+FROM rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 
 # No FFmpeg, libx264, libx265, or OpenH264 binaries are installed or bundled.
 # The pinned Intel CC-BY-4.0 clips are H.264 Baseline without B-frames and stream directly in Rust.

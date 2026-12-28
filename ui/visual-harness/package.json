@@ -20,7 +20,7 @@
 		"@tailwindcss/vite": "4.3.5",
 		"loki": "0.35.1",
 		"storybook": "8.6.20",
-		"svelte": "5.61.1",
+		"svelte": "5.63.0",
 		"typescript": "6.0.3",
 		"vite": "6.4.6"
 	},
