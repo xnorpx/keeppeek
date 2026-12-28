@@ -264,9 +264,16 @@ pub fn split(nal: &[u8]) -> Result<(Header, impl BitRead + '_), Error> {
     Ok((header, bits))
 }
 
-#[derive(Debug, derive_more::Display, derive_more::Error)]
-#[display("{_0}")]
-pub struct Error(#[error(not(source))] pub(crate) String);
+#[derive(Debug)]
+pub struct Error(pub(crate) String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
 
 impl From<BitReaderError> for Error {
     fn from(e: BitReaderError) -> Self {

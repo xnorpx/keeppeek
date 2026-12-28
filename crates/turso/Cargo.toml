@@ -1,0 +1,19 @@
+[package]
+name = "turso"
+version = "0.8.4"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Minimal KeepPeek Turso wrapper directly over turso_core"
+
+[lints]
+workspace = true
+
+[dependencies]
+turso_core = { version = "=0.8.4", default-features = false, features = [
+  "fs",
+  "json",
+  "pure-rust-crypto",
+  "time",
+  "uuid",
+] }

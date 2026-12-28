@@ -15,15 +15,22 @@ use std::num::NonZeroUsize;
 use url::Url;
 
 /// Error detail carried by [`FeedError::Invalid`].
-#[derive(Debug, Default, derive_more::Error)]
+#[derive(Debug, Default)]
 pub struct Invalid {
     /// Byte offset from the start of the stream where the error was detected.
     pub pos: u64,
     /// ABNF production names, innermost first.
     pub context: Vec<&'static str>,
     /// Underlying error from a library call, if any.
-    #[error(source)]
     pub source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+}
+
+impl std::error::Error for Invalid {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|err| err as &(dyn std::error::Error + 'static))
+    }
 }
 
 impl std::fmt::Display for Invalid {
@@ -47,19 +54,34 @@ impl std::fmt::Display for Invalid {
 }
 
 /// Error returned by [`Parser::feed`].
-#[derive(Debug, derive_more::Display, derive_more::Error)]
+#[derive(Debug)]
 pub enum FeedError {
     /// Not enough data yet; call `feed` again after receiving more bytes.
     ///
     /// The `Option<NonZeroUsize>` holds the number of additional body bytes
     /// needed, if known. This is `Some` when the message head has been fully
     /// parsed and only the body remains; `None` during head parsing.
-    #[display("incomplete RTSP message")]
-    #[error(ignore)]
     Incomplete(Option<NonZeroUsize>),
     /// Malformed message; the connection should be dropped.
-    #[display("invalid RTSP message: {_0}")]
     Invalid(Invalid),
+}
+
+impl std::fmt::Display for FeedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Incomplete(_) => f.write_str("incomplete RTSP message"),
+            Self::Invalid(inv) => write!(f, "invalid RTSP message: {inv}"),
+        }
+    }
+}
+
+impl std::error::Error for FeedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Incomplete(_) => None,
+            Self::Invalid(inv) => Some(inv),
+        }
+    }
 }
 
 impl FeedError {

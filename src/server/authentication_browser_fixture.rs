@@ -266,14 +266,12 @@ fn administer(
 }
 
 fn browser_certificate(directory: &Path) -> (PathBuf, PathBuf) {
-    let params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
-    let key = rcgen::KeyPair::generate().unwrap();
-    let cert = params.self_signed(&key).unwrap();
+    let (cert, key) = test_tapo::generate_self_signed_p256(vec!["127.0.0.1".into()]).unwrap();
     let certificate_path = directory.join("tls-cert.pem");
     let key_path = directory.join("tls-key.pem");
     for (path, bytes) in [
         (&certificate_path, cert.pem()),
-        (&key_path, key.serialize_pem()),
+        (&key_path, key.pkcs8_pem().to_owned()),
     ] {
         let mut file = crate::backup::create_private_file(path).unwrap();
         file.write_all(bytes.as_bytes()).unwrap();

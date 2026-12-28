@@ -1,5 +1,4 @@
 use super::{UI_ASSETS, api_status};
-use include_dir::Dir;
 use rouille::{
     Request, Response, ResponseBody,
     content_encoding::{self, Encoding},
@@ -11,6 +10,25 @@ const MIN_COMPRESSIBLE_BYTES: usize = 512;
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const STATIC_CACHE_CONTROL: &str = "public, max-age=3600";
 const NO_STORE_CACHE_CONTROL: &str = "no-cache, no-store, must-revalidate";
+
+pub(super) struct EmbeddedUiAssets(pub(super) &'static [(&'static str, &'static [u8])]);
+
+pub(super) struct EmbeddedUiFile(&'static [u8]);
+
+impl EmbeddedUiFile {
+    pub(super) const fn contents(&self) -> &'static [u8] {
+        self.0
+    }
+}
+
+impl EmbeddedUiAssets {
+    pub(super) fn get_file(&self, path: &str) -> Option<EmbeddedUiFile> {
+        self.0
+            .binary_search_by_key(&path, |&(key, _)| key)
+            .ok()
+            .map(|index| EmbeddedUiFile(self.0[index].1))
+    }
+}
 
 struct CachedUiAsset {
     content_type: &'static str,
@@ -73,7 +91,7 @@ impl CachedUiAsset {
     }
 }
 
-static UI_ASSET_INDEX: OnceLock<HashMap<String, CachedUiAsset>> = OnceLock::new();
+static UI_ASSET_INDEX: OnceLock<HashMap<&'static str, CachedUiAsset>> = OnceLock::new();
 
 pub(super) fn serve(request: &Request) -> Response {
     if request.method() != "GET" {
@@ -164,23 +182,14 @@ fn build_response(
     }
 }
 
-fn asset_index() -> &'static HashMap<String, CachedUiAsset> {
+fn asset_index() -> &'static HashMap<&'static str, CachedUiAsset> {
     UI_ASSET_INDEX.get_or_init(|| {
-        let mut assets = HashMap::new();
-        collect_assets(&UI_ASSETS, &mut assets);
+        let mut assets = HashMap::with_capacity(UI_ASSETS.0.len());
+        for &(key, raw) in UI_ASSETS.0 {
+            assets.insert(key, CachedUiAsset::new(key, raw));
+        }
         assets
     })
-}
-
-fn collect_assets(dir: &Dir<'static>, assets: &mut HashMap<String, CachedUiAsset>) {
-    for file in dir.files() {
-        let key = file.path().to_string_lossy().replace('\\', "/");
-        let asset = CachedUiAsset::new(&key, file.contents());
-        assets.insert(key, asset);
-    }
-    for subdir in dir.dirs() {
-        collect_assets(subdir, assets);
-    }
 }
 
 fn is_compressible_mime(content_type: &str) -> bool {
@@ -234,7 +243,7 @@ mod tests {
         let js_key = asset_index()
             .iter()
             .find(|(key, asset)| key.starts_with("_app/immutable/") && asset.compressible)
-            .map(|(key, _)| key.clone())
+            .map(|(key, _)| *key)
             .expect("built UI must include a compressible immutable asset");
         let url = format!("/{js_key}");
 
@@ -293,7 +302,7 @@ mod tests {
         if let Some(font_key) = asset_index()
             .keys()
             .find(|key| key.ends_with(".woff2"))
-            .cloned()
+            .copied()
         {
             let response = serve(&Request::fake_http(
                 "GET",

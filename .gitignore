@@ -59,3 +59,4 @@ htmlcov/
 
 /examples/object_detection_service/generated/
 /data/sample-videos/
+/build-perf/results/

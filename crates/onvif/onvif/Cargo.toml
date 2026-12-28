@@ -5,44 +5,28 @@ authors = ["Chris Bruce <chris@lumeo.com>"]
 edition = "2024"
 license = "MIT"
 
-[package.metadata.cargo-machete]
-ignored = ["xml-rs"]
-
 [lints]
 workspace = true
 
 [dependencies]
 base64 = "0.23"
-chrono = { package = "sad-chrono", version = "0.5.1" }
-digest_auth = "0.3"
+chrono = { workspace = true }
+digest_auth = { workspace = true }
 schema = { path = "../schema", features = [
-  "analytics",
   "devicemgmt",
   "event",
-  "imaging",
   "media",
-  "media2",
   "ptz",
-  "recording",
-  "replay",
-  "schedule",
-  "search",
 ] }
 sha1 = "0.11"
 thiserror = "2.0"
 tracing = "0.1"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
-url = "2"
+url = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
-xml-rs = "1.0.0"
-xmltree = "0.12"
-xsd-types = { path = "../xsd-types" }
-yaserde = { workspace = true }
-yaserde_derive = { workspace = true }
+xml = { workspace = true }
 
 [dev-dependencies]
-test-hikvision = { workspace = true }
-b_2 = { path = "../wsdl_rs/b_2" }
 clap = { version = "4", features = ["derive"] }
-dotenvy = "0.15"
+test-hikvision = { workspace = true }
 tracing-subscriber = "0.3"

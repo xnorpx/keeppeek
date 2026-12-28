@@ -1,7 +1,7 @@
 //! Paired release benchmark for the local dashboard's effect on the ingress counters.
 //! Each observation starts a fresh process so allocator high-water marks from
 //! the enabled condition cannot contaminate the disabled condition.
-use super::{Latest, render, snapshot::Snapshot};
+use super::snapshot;
 use crate::{
     cameras::{CameraConfig, VideoEncoding},
     config::Config,
@@ -15,7 +15,7 @@ use crate::{
     storage::{RecordingDemand, RecordingHealthRegistry, StorageConfig},
     webrtc::WebRtc,
 };
-use ratatui::{Terminal, backend::TestBackend};
+use keeppeek_tui::{Latest, TestRenderer};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -184,7 +184,7 @@ fn collect_samples(
         let health = dashboard_health(sender, state).expect("fixture health");
         let collector_us = micros(collect);
         let projection = Instant::now();
-        let next = Arc::new(Snapshot::from_health(health, &redactor));
+        let next = Arc::new(snapshot::from_health(health, &redactor));
         let projection_us = micros(projection);
         assert_eq!(next.rows.len(), usize::from(CAMERAS) * 4);
         metrics.snapshot_rows = metrics.snapshot_rows.max(next.rows.len());
@@ -202,8 +202,7 @@ fn collect_samples(
 }
 
 fn render_samples(start: Instant, measure_seconds: u64, latest: Latest) -> Vec<u64> {
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
-    let mut nav = render::Navigation::default();
+    let mut renderer = TestRenderer::new(120, 40);
     let mut durations = Vec::new();
     for second in 0..WARMUP_SECONDS + measure_seconds {
         wait_until(start, second);
@@ -212,9 +211,7 @@ fn render_samples(start: Instant, measure_seconds: u64, latest: Latest) -> Vec<u
             .as_ref()
             .map_or(Duration::ZERO, |s| s.collected.elapsed());
         let draw = Instant::now();
-        terminal
-            .draw(|frame| render::draw(frame, current.as_deref(), &mut nav, elapsed, None))
-            .unwrap();
+        renderer.draw(current.as_deref(), elapsed);
         if second >= WARMUP_SECONDS {
             assert!(
                 current.is_some(),
@@ -322,7 +319,7 @@ fn audio_rows_leave_container_recording_evidence_with_video() {
             router.wait_and_drain(None).unwrap();
         }
     });
-    let snapshot = Snapshot::from_health(
+    let snapshot = snapshot::from_health(
         dashboard_health(&sender, &state).unwrap(),
         &LogHub::default(),
     );

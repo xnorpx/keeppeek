@@ -4,11 +4,12 @@ use super::auth::CameraIngestTarget;
 use crate::{
     keeppeek::KeepPeekEvent,
     privacy::{MediaPermit, PrivacyRegistry},
-    storage::metadata::{EventAttachment, EventSource, TimelineEvent, event_icon},
+    storage::{
+        events::jpeg::{self, JpegDecodeLimits},
+        metadata::{EventAttachment, EventSource, TimelineEvent, event_icon},
+    },
 };
-use image::{ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder};
 use std::{
-    io::Cursor,
     sync::{
         Arc,
         mpsc::{SyncSender, TrySendError},
@@ -159,18 +160,20 @@ pub fn normalize_event_jpeg(raw: Vec<u8>) -> Option<Vec<u8>> {
         crate::storage::events::jpeg_dimensions(&raw).ok()?;
         return Some(raw);
     }
-    let mut reader = ImageReader::with_format(Cursor::new(&raw), ImageFormat::Jpeg);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
-    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
+    let decoded = jpeg::decode_bounded_jpeg(
+        &raw,
+        JpegDecodeLimits {
+            max_width: MAX_DECODE_DIMENSION,
+            max_height: MAX_DECODE_DIMENSION,
+            max_alloc_bytes: MAX_DECODE_ALLOC_BYTES,
+        },
+    )
+    .ok()?;
     for (max_w, max_h) in [(1920, 1080), (1280, 720), (640, 360)] {
         let resized = decoded.thumbnail(max_w, max_h);
-        let mut encoded = Vec::new();
-        let mut encoder = JpegEncoder::new_with_quality(&mut encoded, EVENT_JPEG_QUALITY);
-        if encoder.encode_image(&resized).is_ok() && encoded.len() <= MAX_NATIVE_IMAGE_BYTES {
+        if let Ok(encoded) = jpeg::encode_jpeg(&resized, EVENT_JPEG_QUALITY)
+            && encoded.len() <= MAX_NATIVE_IMAGE_BYTES
+        {
             return Some(encoded);
         }
     }

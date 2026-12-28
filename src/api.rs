@@ -2,10 +2,7 @@ use crate::cameras::{CameraCapabilities, CameraPorts};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Deserialize, Serialize)]
-pub struct Health {
-    pub status: String,
-}
+pub use keeppeek_client::Health;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct CameraId(String);
@@ -229,49 +226,7 @@ pub struct LogEntry {
     pub line: Option<u64>,
 }
 
-pub mod proto {
-    #![allow(clippy::all, clippy::pedantic, clippy::nursery, warnings)]
-    include!(concat!(env!("OUT_DIR"), "/keeppeek.webrtc.v1.rs"));
-}
-
-impl fmt::Debug for proto::IssuedShareGrant {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("IssuedShareGrant")
-            .field(
-                "grant_id",
-                &self.grant.as_ref().map(|grant| grant.grant_id.as_str()),
-            )
-            .field("url", &"[redacted]")
-            .finish()
-    }
-}
-impl fmt::Debug for proto::VerifyAdministratorBearer {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("VerifyAdministratorBearer")
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for proto::AdministratorBrowserStart {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AdministratorBrowserStart")
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for proto::AppendConfigurationRestoreVerification {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AppendConfigurationRestoreVerification")
-            .field("preparation_id", &self.preparation_id)
-            .field("offset", &self.offset)
-            .field("data", &"[redacted]")
-            .finish()
-    }
-}
+pub use keeppeek_proto as proto;
 
 #[cfg(test)]
 mod live_quality_tests;

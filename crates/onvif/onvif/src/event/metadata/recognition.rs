@@ -1,4 +1,4 @@
-use xmltree::Element;
+use crate::xml_tree::Element;
 
 use super::{ProtocolError, SCHEMA, tree, xml};
 

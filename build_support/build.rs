@@ -21,6 +21,8 @@ const CAMERA_DATABASE_ARCHIVE_SHA256: &str =
 const CAMERA_DATABASE_ARCHIVE_ENV: &str = "KEEPPEEK_CAMERA_DATABASE_ARCHIVE";
 const CAMERA_DATABASE_ARCHIVE_FILE: &str = "cameras.zip";
 const CAMERA_DATABASE_FILES: &[&str] = &["cameras.json", "cameras.csv", "release-metadata.json"];
+const UI_ASSETS_OUTPUT_FILE: &str = "ui_assets.rs";
+const MAX_UI_ASSET_DEPTH: usize = 32;
 const BUILD_COMMIT_SHA_ENV: &str = "KEEPPEEK_BUILD_COMMIT_SHA";
 const BUILD_SEQ_ENV: &str = "KEEPPEEK_BUILD_SEQ";
 const BUILD_CHANNEL_ENV: &str = "KEEPPEEK_BUILD_CHANNEL";
@@ -55,13 +57,9 @@ fn main() -> io::Result<()> {
     emit_build_provenance(&manifest_dir);
     println!("cargo:rerun-if-env-changed={CAMERA_DATABASE_ARCHIVE_ENV}");
     download_camera_database()?;
-    generate_protobuf()?;
 
     let ui_build_dir = prepare_ui_build(&manifest_dir)?;
-    println!(
-        "cargo:rustc-env={UI_BUILD_DIR_ENV}={}",
-        ui_build_dir.display()
-    );
+    generate_ui_assets_module(&ui_build_dir)?;
 
     Ok(())
 }
@@ -94,6 +92,12 @@ fn prepare_ui_build(manifest_dir: &Path) -> io::Result<PathBuf> {
     let cargo_ui_dir = cargo_ui_root.join(format!("{:016x}", out_dir_hasher.finish()));
     let ui_build_dir = cargo_ui_dir.join("build");
     let ui_build_lock = acquire_ui_build_lock(&cargo_ui_root)?;
+    let fingerprint =
+        ui_build::compute_ui_inputs_fingerprint(manifest_dir, UI_INPUTS, OPTIONAL_UI_INPUTS)?;
+    if ui_build::is_ui_build_cached(&cargo_ui_dir, &ui_build_dir, &fingerprint) {
+        drop(ui_build_lock);
+        return Ok(ui_build_dir);
+    }
     let mut child = Command::new("bun")
         .args(["run", "build"])
         .current_dir(&ui_dir)
@@ -121,23 +125,68 @@ fn prepare_ui_build(manifest_dir: &Path) -> io::Result<PathBuf> {
             ui_build_dir.join("index.html").display()
         )));
     }
+    ui_build::write_ui_build_stamp(&cargo_ui_dir, &fingerprint)?;
     drop(ui_build_lock);
     Ok(ui_build_dir)
 }
 
-fn generate_protobuf() -> io::Result<()> {
-    println!("cargo:rerun-if-changed=api/webrtc.proto");
-    let protoc = protoc_bin_vendored::protoc_bin_path()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let mut prost_config = prost_build::Config::new();
-    prost_config.protoc_executable(protoc);
-    prost_config.skip_debug([
-        ".keeppeek.webrtc.v1.VerifyAdministratorBearer",
-        ".keeppeek.webrtc.v1.IssuedShareGrant",
-        ".keeppeek.webrtc.v1.AdministratorBrowserStart",
-        ".keeppeek.webrtc.v1.AppendConfigurationRestoreVerification",
-    ]);
-    prost_config.compile_protos(&["api/webrtc.proto"], &["api/"])
+fn generate_ui_assets_module(ui_build_dir: &Path) -> io::Result<()> {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo must set OUT_DIR"));
+    let mut files = Vec::new();
+    collect_ui_asset_files(ui_build_dir, ui_build_dir, 0, &mut files)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mut source = String::from("static UI_ASSETS_ENTRIES: &[(&str, &[u8])] = &[\n");
+    for (key, abs_path) in files {
+        let abs_str = abs_path.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("UI asset path must be valid UTF-8: {}", abs_path.display()),
+            )
+        })?;
+        use std::fmt::Write as _;
+        writeln!(source, "    ({key:?}, include_bytes!({abs_str:?})),")
+            .expect("writing to a String cannot fail");
+    }
+    source.push_str("];\n");
+
+    let destination = out_dir.join(UI_ASSETS_OUTPUT_FILE);
+    if fs::read_to_string(&destination).ok().as_deref() == Some(source.as_str()) {
+        return Ok(());
+    }
+    fs::write(destination, source)
+}
+
+fn collect_ui_asset_files(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    output: &mut Vec<(String, PathBuf)>,
+) -> io::Result<()> {
+    if depth > MAX_UI_ASSET_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "UI build directory exceeds max depth {MAX_UI_ASSET_DEPTH}: {}",
+                dir.display()
+            ),
+        ));
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let metadata = fs::metadata(&path)?;
+        if metadata.is_dir() {
+            collect_ui_asset_files(root, &path, depth + 1, output)?;
+        } else {
+            let key = path
+                .strip_prefix(root)
+                .expect("asset file must live under ui_build_dir")
+                .to_string_lossy()
+                .replace('\\', "/");
+            output.push((key, path));
+        }
+    }
+    Ok(())
 }
 
 fn acquire_ui_build_lock(cargo_ui_root: &Path) -> io::Result<fs::File> {
@@ -174,7 +223,14 @@ fn acquire_ui_build_lock(cargo_ui_root: &Path) -> io::Result<fs::File> {
 fn download_camera_database() -> io::Result<()> {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo must set OUT_DIR"));
     let destination = out_dir.join(CAMERA_DATABASE_ARCHIVE_FILE);
-    let bytes = match env::var_os(CAMERA_DATABASE_ARCHIVE_ENV) {
+    let override_path = env::var_os(CAMERA_DATABASE_ARCHIVE_ENV);
+    if override_path.is_none()
+        && let Ok(cached) = fs::read(&destination)
+        && validate_camera_database_archive_digest(&cached).is_ok()
+    {
+        return Ok(());
+    }
+    let bytes = match override_path {
         Some(path) => {
             let path = PathBuf::from(path);
             println!("cargo:rerun-if-changed={}", path.display());

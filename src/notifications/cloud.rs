@@ -13,8 +13,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use aws_lc_rs::digest::{Context, SHA256};
 use rand::RngExt as _;
+use sha2::{Digest as _, Sha256};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -1426,7 +1426,7 @@ impl Drop for CloudSignalWorker {
 const CREDENTIAL_FINGERPRINT_DOMAIN: &[u8] = b"keeppeek.cloud-credential-fingerprint.v1\0";
 
 fn credential_fingerprint(config_path: &Path, auth: &PairingAuth) -> Option<[u8; 32]> {
-    let mut hasher = Context::new(&SHA256);
+    let mut hasher = Sha256::new();
     hasher.update(CREDENTIAL_FINGERPRINT_DOMAIN);
     match auth {
         PairingAuth::Ed25519 {
@@ -1448,7 +1448,7 @@ fn credential_fingerprint(config_path: &Path, auth: &PairingAuth) -> Option<[u8;
             hasher.update(token.as_str().as_bytes());
         }
     }
-    hasher.finish().as_ref().try_into().ok()
+    Some(hasher.finalize().into())
 }
 
 fn pairing_identity(

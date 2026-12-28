@@ -3,19 +3,23 @@
 //! Each event derives a fresh ephemeral X25519 key and combines ephemeral and static NVR
 //! Diffie-Hellman secrets so paired devices verify sender authenticity without relay access.
 
-use std::{fmt, io::Cursor, path::Path};
+use std::{fmt, path::Path};
 
-use aws_lc_rs::{
-    aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
-    agreement::{PrivateKey, UnparsedPublicKey, X25519, agree},
-    digest::{Context, SHA256},
-    hkdf::{HKDF_SHA256, KeyType, Salt},
+use aes_gcm::{
+    Aes256Gcm, KeyInit,
+    aead::{AeadInOut, Nonce},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use image::{ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder, imageops};
+use hkdf::Hkdf;
+use rand::{TryRng as _, rngs::SysRng};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroizing;
+
+use crate::storage::events::jpeg::{JpegDecodeLimits, RgbFrame, decode_bounded_jpeg, encode_jpeg};
 
 /// Raw key byte length for X25519 private and public keys.
 pub const X25519_KEY_BYTES: usize = 32;
@@ -64,14 +68,6 @@ const _: () = {
     assert!(max_raw_envelope.div_ceil(3) * 4 <= MAX_ENVELOPE_B64_BYTES);
 };
 
-struct FixedOkmLen(usize);
-
-impl KeyType for FixedOkmLen {
-    fn len(&self) -> usize {
-        self.0
-    }
-}
-
 /// Static X25519 private key held by the NVR in `secrets.toml`.
 pub struct NvrE2eePrivateKey {
     raw: Zeroizing<[u8; X25519_KEY_BYTES]>,
@@ -91,22 +87,15 @@ impl NvrE2eePrivateKey {
     /// Generates a fresh random NVR X25519 static keypair.
     pub fn generate() -> anyhow::Result<Self> {
         let mut raw = Zeroizing::new([0_u8; X25519_KEY_BYTES]);
-        aws_lc_rs::rand::fill(&mut *raw)
+        SysRng
+            .try_fill_bytes(&mut *raw)
             .map_err(|_| anyhow::anyhow!("failed to generate E2EE random key"))?;
         Self::from_raw_bytes(*raw)
     }
 
     /// Reconstructs the keypair from 32 raw X25519 private key bytes.
     pub fn from_raw_bytes(bytes: [u8; X25519_KEY_BYTES]) -> anyhow::Result<Self> {
-        let priv_key = PrivateKey::from_private_key(&X25519, &bytes)
-            .map_err(|_| anyhow::anyhow!("invalid X25519 private key bytes"))?;
-        let pub_bytes = priv_key
-            .compute_public_key()
-            .map_err(|_| anyhow::anyhow!("failed to derive X25519 public key"))?;
-        let public_key: [u8; X25519_KEY_BYTES] = pub_bytes
-            .as_ref()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("unexpected X25519 public key length"))?;
+        let public_key = x25519_public_key(&bytes);
         Ok(Self {
             raw: Zeroizing::new(bytes),
             public_key,
@@ -134,9 +123,8 @@ impl NvrE2eePrivateKey {
         encode_b64url(&self.public_key)
     }
 
-    fn as_private_key(&self) -> anyhow::Result<PrivateKey> {
-        PrivateKey::from_private_key(&X25519, self.raw.as_slice())
-            .map_err(|_| anyhow::anyhow!("invalid X25519 private key"))
+    fn as_private_key(&self) -> X25519StaticSecret {
+        X25519StaticSecret::from(*self.raw)
     }
 }
 
@@ -248,7 +236,8 @@ impl SealRandomness {
             blob_id.as_mut_slice(),
             fetch_token.as_mut_slice(),
         ] {
-            aws_lc_rs::rand::fill(buf)
+            SysRng
+                .try_fill_bytes(buf)
                 .map_err(|_| anyhow::anyhow!("failed to generate E2EE random bytes"))?;
         }
         if blob_id.iter().all(|byte| *byte == 0) {
@@ -305,14 +294,7 @@ fn seal_push_payload_with_randomness(
         !recipients.is_empty() && recipients.len() <= MAX_E2EE_RECIPIENTS,
         "E2EE recipient count must be between 1 and {MAX_E2EE_RECIPIENTS}"
     );
-    let eph_priv = PrivateKey::from_private_key(&X25519, randomness.eph_priv.as_slice())
-        .map_err(|_| anyhow::anyhow!("invalid ephemeral X25519 key"))?;
-    let eph_pub: [u8; X25519_KEY_BYTES] = eph_priv
-        .compute_public_key()
-        .map_err(|_| anyhow::anyhow!("failed to compute ephemeral public key"))?
-        .as_ref()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("unexpected ephemeral public key length"))?;
+    let eph_pub = x25519_public_key(&randomness.eph_priv);
     let aad_base = build_aad_base(context);
 
     let (blob_desc, sealed_blob) = match jpeg_bytes {
@@ -398,14 +380,7 @@ pub fn open_push_payload(
     );
 
     let eph_pub: [u8; X25519_KEY_BYTES] = raw[2..34].try_into().expect("32-byte eph_pub");
-    let app_priv = PrivateKey::from_private_key(&X25519, app_priv_bytes)
-        .map_err(|_| anyhow::anyhow!("invalid app X25519 private key"))?;
-    let app_pub: [u8; X25519_KEY_BYTES] = app_priv
-        .compute_public_key()
-        .map_err(|_| anyhow::anyhow!("failed to derive app public key"))?
-        .as_ref()
-        .try_into()
-        .expect("32-byte app_pub");
+    let app_pub = x25519_public_key(app_priv_bytes);
     let target_key_id = derive_key_id(&app_pub);
     let mut wrapped_dek = None;
     for idx in 0..count {
@@ -482,25 +457,16 @@ pub fn encode_bounded_jpeg_thumbnail(path: &Path) -> anyhow::Result<Vec<u8>> {
         u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= MAX_SOURCE_IMAGE_BYTES,
         "source image exceeds size limit"
     );
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SOURCE_DIMENSION);
-    limits.max_image_height = Some(MAX_SOURCE_DIMENSION);
-    limits.max_alloc = Some(MAX_SOURCE_DECODE_ALLOC_BYTES);
-    reader.limits(limits);
-    let decoded = reader.decode()?;
-    let (src_w, src_h) = (decoded.width(), decoded.height());
+    let limits = JpegDecodeLimits {
+        max_width: MAX_SOURCE_DIMENSION,
+        max_height: MAX_SOURCE_DIMENSION,
+        max_alloc_bytes: MAX_SOURCE_DECODE_ALLOC_BYTES,
+    };
+    let decoded = decode_bounded_jpeg(&bytes, limits)?;
     for (max_dim, qualities) in [(480_u32, &[75_u8, 60, 45][..]), (320, &[55][..])] {
-        let rgb = if src_w <= max_dim && src_h <= max_dim {
-            decoded.to_rgb8()
-        } else {
-            decoded
-                .resize(max_dim, max_dim, imageops::FilterType::Triangle)
-                .to_rgb8()
-        };
+        let rgb = decoded.thumbnail(max_dim, max_dim);
         for &quality in qualities {
-            let mut out = Vec::new();
-            JpegEncoder::new_with_quality(&mut out, quality).encode_image(&rgb)?;
+            let out = encode_jpeg(&rgb, quality)?;
             if out.len() <= MAX_SNAPSHOT_JPEG_BYTES {
                 return Ok(out);
             }
@@ -511,14 +477,19 @@ pub fn encode_bounded_jpeg_thumbnail(path: &Path) -> anyhow::Result<Vec<u8>> {
 
 /// Generates a tiny valid synthetic JPEG thumbnail for `POST /cloud-notifications/test`.
 pub fn generate_synthetic_test_jpeg() -> anyhow::Result<Vec<u8>> {
-    let mut img = RgbImage::new(160, 90);
-    for (x, y, pixel) in img.enumerate_pixels_mut() {
-        let r = u8::try_from((x * 255) / 160).unwrap_or(0);
-        let g = u8::try_from((y * 255) / 90).unwrap_or(0);
-        *pixel = Rgb([r, g, 140]);
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 90;
+    let mut pixels = Vec::with_capacity((WIDTH * HEIGHT * 3) as usize);
+    for y in 0..HEIGHT {
+        let g = u8::try_from((y * 255) / HEIGHT).unwrap_or(0);
+        for x in 0..WIDTH {
+            let r = u8::try_from((x * 255) / WIDTH).unwrap_or(0);
+            pixels.extend_from_slice(&[r, g, 140]);
+        }
     }
-    let mut out = Vec::new();
-    JpegEncoder::new_with_quality(&mut out, 75).encode_image(&img)?;
+    let img = RgbFrame::from_raw(WIDTH, HEIGHT, pixels)
+        .ok_or_else(|| anyhow::anyhow!("synthetic test image dimensions invalid"))?;
+    let out = encode_jpeg(&img, 75)?;
     anyhow::ensure!(
         out.len() <= MAX_SNAPSHOT_JPEG_BYTES && out.starts_with(&[0xFF, 0xD8, 0xFF]),
         "synthetic test JPEG invalid"
@@ -528,10 +499,8 @@ pub fn generate_synthetic_test_jpeg() -> anyhow::Result<Vec<u8>> {
 
 /// Returns the first 8 bytes of `SHA-256(public_key)`.
 pub fn derive_key_id(public_key: &[u8; X25519_KEY_BYTES]) -> [u8; KEY_ID_BYTES] {
-    let mut hasher = Context::new(&SHA256);
-    hasher.update(public_key);
-    let digest = hasher.finish();
-    digest.as_ref()[..KEY_ID_BYTES]
+    let digest = Sha256::digest(public_key);
+    digest[..KEY_ID_BYTES]
         .try_into()
         .expect("SHA-256 digest must contain at least 8 bytes")
 }
@@ -563,9 +532,8 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Context::new(&SHA256);
-    hasher.update(bytes);
-    encode_hex(hasher.finish().as_ref())
+    let digest = Sha256::digest(bytes);
+    encode_hex(&digest)
 }
 
 fn build_aad_base(context: PushAadContext) -> Vec<u8> {
@@ -655,7 +623,7 @@ fn wrap_dek_for_recipient(
     dek: &[u8; DEK_BYTES],
 ) -> anyhow::Result<Vec<u8>> {
     let dh_eph = x25519_dh(eph_priv_bytes, &recipient.public_key)?;
-    let nvr_priv = nvr_key.as_private_key()?;
+    let nvr_priv = nvr_key.as_private_key();
     let dh_static = x25519_dh_key(&nvr_priv, &recipient.public_key)?;
     let mut ikm = Zeroizing::new([0_u8; 64]);
     ikm[..32].copy_from_slice(dh_eph.as_ref());
@@ -709,30 +677,29 @@ fn unwrap_dek(
         .map_err(|_| anyhow::anyhow!("decrypted DEK has invalid length"))
 }
 
+fn x25519_public_key(priv_bytes: &[u8; X25519_KEY_BYTES]) -> [u8; X25519_KEY_BYTES] {
+    let priv_key = X25519StaticSecret::from(*priv_bytes);
+    X25519PublicKey::from(&priv_key).to_bytes()
+}
+
 fn x25519_dh(
     priv_bytes: &[u8; X25519_KEY_BYTES],
     peer_pub: &[u8; X25519_KEY_BYTES],
 ) -> anyhow::Result<Zeroizing<[u8; 32]>> {
-    let priv_key = PrivateKey::from_private_key(&X25519, priv_bytes)
-        .map_err(|_| anyhow::anyhow!("invalid X25519 private key"))?;
+    let priv_key = X25519StaticSecret::from(*priv_bytes);
     x25519_dh_key(&priv_key, peer_pub)
 }
 
 fn x25519_dh_key(
-    priv_key: &PrivateKey,
+    priv_key: &X25519StaticSecret,
     peer_pub: &[u8; X25519_KEY_BYTES],
 ) -> anyhow::Result<Zeroizing<[u8; 32]>> {
-    let peer = UnparsedPublicKey::new(&X25519, peer_pub);
-    agree(
-        priv_key,
-        peer,
-        anyhow::anyhow!("X25519 agreement failed"),
-        |shared| {
-            let mut out = Zeroizing::new([0_u8; 32]);
-            out.copy_from_slice(shared);
-            Ok(out)
-        },
-    )
+    let shared = priv_key.diffie_hellman(&X25519PublicKey::from(*peer_pub));
+    let out = Zeroizing::new(shared.to_bytes());
+    if !shared.was_contributory() || bool::from(out.ct_eq(&[0_u8; 32])) {
+        anyhow::bail!("X25519 agreement failed");
+    }
+    Ok(out)
 }
 
 fn hkdf_derive<const N: usize>(
@@ -740,14 +707,10 @@ fn hkdf_derive<const N: usize>(
     ikm: &[u8],
     info: &[u8],
 ) -> anyhow::Result<Zeroizing<[u8; N]>> {
-    let prk = Salt::new(HKDF_SHA256, salt).extract(ikm);
-    let info_slices = [info];
-    let okm = prk
-        .expand(&info_slices, FixedOkmLen(N))
-        .map_err(|_| anyhow::anyhow!("HKDF expand failed"))?;
+    let hkdf = Hkdf::<Sha256>::new(Some(salt), ikm);
     let mut out = Zeroizing::new([0_u8; N]);
-    okm.fill(out.as_mut_slice())
-        .map_err(|_| anyhow::anyhow!("HKDF fill failed"))?;
+    hkdf.expand(info, out.as_mut_slice())
+        .map_err(|_| anyhow::anyhow!("HKDF expand failed"))?;
     Ok(out)
 }
 
@@ -757,16 +720,12 @@ fn aes_gcm_seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-        .map_err(|_| anyhow::anyhow!("invalid AES-256-GCM key"))?;
-    let key = LessSafeKey::new(unbound);
+    let cipher = Aes256Gcm::new(key_bytes.into());
+    let nonce: Nonce<Aes256Gcm> = nonce_bytes.into();
     let mut in_out = plaintext.to_vec();
-    key.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce_bytes),
-        Aad::from(aad),
-        &mut in_out,
-    )
-    .map_err(|_| anyhow::anyhow!("AES-256-GCM seal failed"))?;
+    cipher
+        .encrypt_in_place(&nonce, aad, &mut in_out)
+        .map_err(|_| anyhow::anyhow!("AES-256-GCM seal failed"))?;
     Ok(in_out)
 }
 
@@ -776,18 +735,17 @@ fn aes_gcm_open(
     aad: &[u8],
     ciphertext_and_tag: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)
-        .map_err(|_| anyhow::anyhow!("invalid AES-256-GCM key"))?;
-    let key = LessSafeKey::new(unbound);
+    anyhow::ensure!(
+        ciphertext_and_tag.len() >= TAG_BYTES,
+        "AES-256-GCM authentication failed"
+    );
+    let cipher = Aes256Gcm::new(key_bytes.into());
+    let nonce: Nonce<Aes256Gcm> = nonce_bytes.into();
     let mut in_out = Zeroizing::new(ciphertext_and_tag.to_vec());
-    let plaintext = key
-        .open_in_place(
-            Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(aad),
-            &mut in_out,
-        )
+    cipher
+        .decrypt_in_place(&nonce, aad, &mut *in_out)
         .map_err(|_| anyhow::anyhow!("AES-256-GCM authentication failed"))?;
-    Ok(plaintext.to_vec())
+    Ok(in_out.to_vec())
 }
 
 #[cfg(test)]
@@ -1033,11 +991,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("keeppeek-e2ee-thumb-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let path = dir.join("tiny.jpg");
-        let img = RgbImage::new(120, 80);
-        let mut out = Vec::new();
-        JpegEncoder::new_with_quality(&mut out, 80)
-            .encode_image(&img)
-            .expect("encode");
+        let img = RgbFrame::solid(120, 80, [0, 0, 0]);
+        let out = encode_jpeg(&img, 80).expect("encode");
         std::fs::write(&path, out).expect("write");
         let thumb = encode_bounded_jpeg_thumbnail(&path).expect("thumb");
         assert!(thumb.starts_with(&[0xFF, 0xD8, 0xFF]));

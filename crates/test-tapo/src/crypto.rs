@@ -1,13 +1,15 @@
-use anyhow::Context;
-use aws_lc_rs::cipher::{
-    AES_128, DecryptionContext, EncryptionContext, PaddedBlockDecryptingKey,
-    PaddedBlockEncryptingKey, UnboundCipherKey,
+use aes::{
+    Aes128Dec, Aes128Enc,
+    cipher::{BlockDecrypt as _, BlockEncrypt as _, KeyInit as _},
 };
+use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use md5::{Digest as _, Md5};
 use sha1::Sha1;
 use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use subtle::{ConstantTimeEq, ConstantTimeGreater};
+
+const AES_BLOCK_SIZE: usize = 16;
 
 /// Digest algorithm used by legacy `encrypt_type=3` login verification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -77,42 +79,80 @@ pub fn decode_base64(input: &str) -> anyhow::Result<Vec<u8>> {
         .context("invalid base64 ciphertext")
 }
 
+/// Encrypts `plaintext` with AES-128-CBC and PKCS#7 padding.
+///
+/// # Errors
+/// Returns an error if the padded payload length overflows `usize`.
 pub fn aes128_cbc_encrypt(
     key: &[u8; 16],
     iv: &[u8; 16],
     plaintext: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    let unbound =
-        UnboundCipherKey::new(&AES_128, key).map_err(|_| anyhow::anyhow!("bad aes key"))?;
-    let encrypting = PaddedBlockEncryptingKey::cbc_pkcs7(unbound)
-        .map_err(|_| anyhow::anyhow!("bad aes cbc encrypting key"))?;
-    let mut buf = plaintext.to_vec();
-    let ctx = EncryptionContext::Iv128((*iv).into());
-    encrypting
-        .less_safe_encrypt(&mut buf, ctx)
-        .map_err(|_| anyhow::anyhow!("aes cbc encrypt failed"))?;
-    Ok(buf)
+    let pad_len = AES_BLOCK_SIZE - (plaintext.len() % AES_BLOCK_SIZE);
+    let pad_byte = u8::try_from(pad_len).expect("PKCS#7 padding length fits in 1..=16");
+    let total_len = plaintext
+        .len()
+        .checked_add(pad_len)
+        .context("aes cbc padded length overflow")?;
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(plaintext);
+    out.resize(total_len, pad_byte);
+
+    let cipher = Aes128Enc::new(key.into());
+    let mut prev = *iv;
+    let (blocks, remainder) = out.as_chunks_mut::<AES_BLOCK_SIZE>();
+    assert!(remainder.is_empty(), "PKCS#7 buffer must align to 16 bytes");
+    for block in blocks {
+        for (byte, &mask) in block.iter_mut().zip(&prev) {
+            *byte ^= mask;
+        }
+        cipher.encrypt_block(block.into());
+        prev = *block;
+    }
+    Ok(out)
 }
 
+/// Decrypts `ciphertext` with AES-128-CBC and constant-time PKCS#7 padding validation.
+///
+/// # Errors
+/// Returns an error if `ciphertext` is empty, misaligned, or has invalid PKCS#7 padding.
 pub fn aes128_cbc_decrypt(
     key: &[u8; 16],
     iv: &[u8; 16],
     ciphertext: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
-        !ciphertext.is_empty() && ciphertext.len().is_multiple_of(16),
+        !ciphertext.is_empty() && ciphertext.len().is_multiple_of(AES_BLOCK_SIZE),
         "ciphertext length must be a non-zero multiple of 16"
     );
-    let unbound =
-        UnboundCipherKey::new(&AES_128, key).map_err(|_| anyhow::anyhow!("bad aes key"))?;
-    let decrypting = PaddedBlockDecryptingKey::cbc_pkcs7(unbound)
-        .map_err(|_| anyhow::anyhow!("bad aes cbc decrypting key"))?;
+    let cipher = Aes128Dec::new(key.into());
     let mut buf = ciphertext.to_vec();
-    let ctx = DecryptionContext::Iv128((*iv).into());
-    let out = decrypting
-        .decrypt(&mut buf, ctx)
-        .map_err(|_| anyhow::anyhow!("aes cbc decrypt or pkcs7 padding invalid"))?;
-    Ok(out.to_vec())
+    let mut prev = *iv;
+    let (blocks, remainder) = buf.as_chunks_mut::<AES_BLOCK_SIZE>();
+    assert!(remainder.is_empty(), "validated 16-byte block alignment");
+    for block in blocks {
+        let next_prev = *block;
+        cipher.decrypt_block(block.into());
+        for (byte, &mask) in block.iter_mut().zip(&prev) {
+            *byte ^= mask;
+        }
+        prev = next_prev;
+    }
+    let last_block = &buf[buf.len() - AES_BLOCK_SIZE..];
+    let pad_byte = last_block[AES_BLOCK_SIZE - 1];
+    let block_size_u8 = u8::try_from(AES_BLOCK_SIZE).expect("block size fits in u8");
+    let mut pad_ok = !pad_byte.ct_eq(&0) & !pad_byte.ct_gt(&block_size_u8);
+    for (idx, &byte) in last_block.iter().enumerate() {
+        let dist = u8::try_from(AES_BLOCK_SIZE - idx).expect("block offset fits in u8");
+        let is_pad = !dist.ct_gt(&pad_byte);
+        pad_ok &= (!is_pad) | byte.ct_eq(&pad_byte);
+    }
+    anyhow::ensure!(
+        bool::from(pad_ok),
+        "aes cbc decrypt or pkcs7 padding invalid"
+    );
+    buf.truncate(buf.len() - usize::from(pad_byte));
+    Ok(buf)
 }
 
 pub fn legacy_password_hash(alg: LegacyHashAlg, password: &str) -> String {

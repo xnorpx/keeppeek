@@ -143,32 +143,29 @@ fn certificates() -> (Arc<ServerConfig>, ureq::tls::Certificate<'static>) {
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let ca_key = test_tapo::P256CertKey::generate().unwrap();
+    ca_key.prepare_params(&mut ca);
     let ca_cert = ca.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(ca, ca_key);
     let mut leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
     leaf.distinguished_name
         .push(rcgen::DnType::CommonName, "KeepPeek OIDC Fixture Server");
     leaf.use_authority_key_identifier_extension = true;
-    leaf.key_usages = vec![
-        rcgen::KeyUsagePurpose::DigitalSignature,
-        rcgen::KeyUsagePurpose::KeyEncipherment,
-    ];
+    leaf.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
     leaf.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let key = test_tapo::P256CertKey::generate().unwrap();
+    key.prepare_params(&mut leaf);
     let cert = leaf.signed_by(&key, &issuer).unwrap();
     // Keep fixture keys in memory: native-tls 0.2.18 reuses Windows key containers across processes.
-    let config = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![cert.der().clone()],
-        PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivatePkcs8KeyDer::from(key.pkcs8_der().to_vec()).into(),
+        )
+        .unwrap();
     (
         Arc::new(config),
         ureq::tls::Certificate::from_der(ca_cert.der()).to_owned(),

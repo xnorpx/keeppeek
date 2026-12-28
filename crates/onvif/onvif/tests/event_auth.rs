@@ -392,25 +392,53 @@ fn snapshot_digest_does_not_disable_the_next_soap_username_token() {
 }
 
 fn assert_username_token(body: &[u8], username: &str) {
-    let root = xmltree::Element::parse(body).expect("invalid SOAP XML");
-    let header = root
-        .get_child(("Header", SOAP))
-        .expect("missing SOAP Header");
-    let security = header
-        .get_child(("Security", SECURITY))
-        .expect("missing WS-Security");
-    let tokens: Vec<_> = security
-        .children
-        .iter()
-        .filter_map(xmltree::XMLNode::as_element)
-        .filter(|node| node.name == "UsernameToken" && node.namespace.as_deref() == Some(SECURITY))
-        .collect();
-    assert_eq!(tokens.len(), 1);
-    let actual = tokens[0].get_child(("Username", SECURITY)).unwrap();
-    assert_eq!(actual.get_text().as_deref(), Some(username));
-    let password = tokens[0].get_child(("Password", SECURITY)).unwrap();
+    use xml::reader::{ParserConfig, XmlEvent};
+
+    let mut path: Vec<(Option<String>, String)> = Vec::new();
+    let mut token_count = 0usize;
+    let mut actual_user = String::new();
+    let mut password_type = None;
+
+    for event in ParserConfig::new().create_reader(body) {
+        match event.expect("invalid SOAP XML") {
+            XmlEvent::StartElement {
+                name, attributes, ..
+            } => {
+                path.push((name.namespace.clone(), name.local_name.clone()));
+                if path.len() == 4
+                    && path[1] == (Some(SOAP.to_owned()), "Header".to_owned())
+                    && path[2] == (Some(SECURITY.to_owned()), "Security".to_owned())
+                    && path[3] == (Some(SECURITY.to_owned()), "UsernameToken".to_owned())
+                {
+                    token_count += 1;
+                }
+                if path.len() == 5
+                    && path[3] == (Some(SECURITY.to_owned()), "UsernameToken".to_owned())
+                    && path[4] == (Some(SECURITY.to_owned()), "Password".to_owned())
+                {
+                    password_type = attributes
+                        .into_iter()
+                        .find(|a| a.name.local_name == "Type")
+                        .map(|a| a.value);
+                }
+            }
+            XmlEvent::Characters(s)
+                if path.len() == 5
+                    && path[3] == (Some(SECURITY.to_owned()), "UsernameToken".to_owned())
+                    && path[4] == (Some(SECURITY.to_owned()), "Username".to_owned()) =>
+            {
+                actual_user.push_str(&s);
+            }
+            XmlEvent::EndElement { .. } => {
+                let _ = path.pop();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(token_count, 1);
+    assert_eq!(actual_user, username);
     assert_eq!(
-        password.attributes.get("Type").map(String::as_str),
+        password_type.as_deref(),
         Some(
             "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest"
         )

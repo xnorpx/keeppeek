@@ -5,7 +5,6 @@ pub mod fake_camera;
 
 #[cfg(test)]
 use bytes::Bytes;
-use derive_more::Debug;
 use pretty_hex::{HexConfig, PrettyHex as _};
 use std::sync::OnceLock;
 #[cfg(test)]
@@ -28,13 +27,18 @@ pub const NONASCII_HEX_CONFIG: HexConfig = HexConfig {
     display_offset: 0,
 };
 
-#[expect(dead_code)]
-#[derive(Debug)]
 pub struct InvalidAvccFrame<'i> {
     reason: &'static str,
-
-    #[debug("{:?}", data.hex_conf(NONASCII_HEX_CONFIG))]
     data: &'i [u8],
+}
+
+impl std::fmt::Debug for InvalidAvccFrame<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvalidAvccFrame")
+            .field("reason", &self.reason)
+            .field("data", &self.data.hex_conf(NONASCII_HEX_CONFIG))
+            .finish()
+    }
 }
 
 pub fn validate_avcc_frame(data: &[u8]) -> Result<(), InvalidAvccFrame<'_>> {
@@ -132,19 +136,36 @@ pub(crate) use {assert_eq_hex, assert_eq_hexes};
 
 #[cfg(test)]
 pub(crate) fn init_logging() {
-    use std::str::FromStr as _;
+    struct TestLogger;
+
+    impl log::Log for TestLogger {
+        fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            metadata.level() <= log::max_level()
+        }
+
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata()) {
+                let _ = std::io::Write::write_fmt(
+                    &mut std::io::sink(),
+                    format_args!(
+                        "[{}] {}: {}\n",
+                        record.level(),
+                        record.target(),
+                        record.args()
+                    ),
+                );
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    static LOGGER: TestLogger = TestLogger;
+
     INIT_LOGGING.call_once(|| {
-        let h = mylog::Builder::new()
-            .is_test(true)
-            .format(
-                ::std::env::var("RUST_FORMAT")
-                    .map_err(|_| ())
-                    .and_then(|s| mylog::Format::from_str(&s))
-                    .unwrap_or(mylog::Format::Google),
-            )
-            .spec(::std::env::var("RUST_LOG").as_deref().unwrap_or("info"))
-            .build();
-        h.install().unwrap();
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
     });
 }
 

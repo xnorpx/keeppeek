@@ -3,13 +3,13 @@ use std::{
     io::{self, Write},
 };
 
+use crate::xml_tree::{Element, EmitterConfig, Namespace, XMLNode};
 use ::xml::{
     attribute::{Attribute, OwnedAttribute},
     name::{Name, OwnedName},
     reader::{ParserConfig, XmlEvent},
     writer::{EventWriter, XmlEvent as WriteEvent},
 };
-use xmltree::{Element, Namespace, XMLNode};
 
 use super::protocol::ProtocolError;
 
@@ -287,13 +287,13 @@ pub(super) fn element(namespace: &str, prefix: &str, name: &str, text: Option<&s
 }
 
 pub(super) fn encode(element: &Element) -> Result<String, ProtocolError> {
-    let config = xmltree::EmitterConfig {
+    let config = EmitterConfig {
         write_document_declaration: false,
         perform_indent: false,
         perform_escaping: true,
         autopad_comments: false,
         cdata_to_characters: false,
-        ..xmltree::EmitterConfig::new()
+        ..EmitterConfig::new()
     };
     let mut writer = EventWriter::new_with_config(Output::default(), config);
     let mut scopes = Vec::with_capacity(super::XML_DEPTH_MAX);

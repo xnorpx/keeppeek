@@ -56,12 +56,12 @@ pub fn leaf_cert_sha256(der: &[u8]) -> [u8; 32] {
     Sha256::digest(der).into()
 }
 
-/// Builds a [`rustls::ClientConfig`] enforcing `policy` with `aws-lc-rs`.
+/// Builds a [`rustls::ClientConfig`] enforcing `policy` with the pure-Rust RustCrypto provider.
 ///
 /// # Errors
 /// Returns [`ErrorKind::Transport`] if rustls rejects the verifier or protocol configuration.
 pub fn build_rustls_client_config(policy: TlsPolicy) -> Result<Arc<ClientConfig>, Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(rustls_rustcrypto::provider());
     let supported = provider.signature_verification_algorithms;
     let verifier: Arc<dyn ServerCertVerifier> = match policy {
         TlsPolicy::Strict => {
@@ -239,28 +239,35 @@ fn is_rsa_spki_alg_id(alg_id: &[u8]) -> bool {
 }
 
 // ponytail: Tapo C225 firmware pairs its X.509 v1 cert with a 1024-bit RSA key over TLS 1.2.
-// PinnedSha256 and InsecureLocal accept legacy 1024-bit RSA TLS 1.2 signatures; Strict stays >= 2048.
+// PinnedSha256 and InsecureLocal accept legacy 1024-bit RSA TLS 1.2 signatures via pure-Rust rsa.
 fn verify_legacy_rsa1024_tls12_signature(
     scheme: SignatureScheme,
     spki_key: &[u8],
     message: &[u8],
     signature: &[u8],
 ) -> bool {
-    let alg = match scheme {
-        SignatureScheme::RSA_PKCS1_SHA512 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY
-        }
-        SignatureScheme::RSA_PKCS1_SHA256 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY
-        }
-        SignatureScheme::RSA_PKCS1_SHA1 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
-        }
-        _ => return false,
+    use rsa::pkcs1::DecodeRsaPublicKey as _;
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::signature::Verifier as _;
+
+    let Ok(public_key) = rsa::PublicKey::from_pkcs1_der(spki_key) else {
+        return false;
     };
-    aws_lc_rs::signature::UnparsedPublicKey::new(alg, spki_key)
-        .verify(message, signature)
-        .is_ok()
+    let Ok(sig) = Signature::try_from(signature) else {
+        return false;
+    };
+    match scheme {
+        SignatureScheme::RSA_PKCS1_SHA512 => VerifyingKey::<sha2::Sha512>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        SignatureScheme::RSA_PKCS1_SHA256 => VerifyingKey::<Sha256>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        SignatureScheme::RSA_PKCS1_SHA1 => VerifyingKey::<sha1::Sha1>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        _ => false,
+    }
 }
 
 fn extract_cert_spki(cert_der: &[u8]) -> Result<(&[u8], &[u8]), rustls::Error> {
@@ -448,5 +455,65 @@ pub(crate) mod connector {
             return ureq::Error::Other(boxed);
         }
         ureq::Error::Io(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsa::pkcs1::EncodeRsaPublicKey as _;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding as _, Signer as _};
+    use rsa::{BoxedUint, PrivateKey};
+
+    #[test]
+    fn legacy_rsa1024_tls12_verifier_checks_sha1_sha256_and_sha512() {
+        let mut p_bytes = [0_u8; 64];
+        p_bytes[0] = 0xc0;
+        p_bytes[61..64].copy_from_slice(&[1, 40, 153]);
+        let mut q_bytes = [0_u8; 64];
+        q_bytes[0] = 0xc0;
+        q_bytes[61..64].copy_from_slice(&[9, 136, 19]);
+
+        let p = BoxedUint::from_be_slice(&p_bytes, 512).unwrap();
+        let q = BoxedUint::from_be_slice(&q_bytes, 512).unwrap();
+        let private_key = PrivateKey::from_p_q(p, q, BoxedUint::from(65_537_u32)).unwrap();
+        let spki_key = private_key.to_public_key().to_pkcs1_der().unwrap();
+        let msg = b"tapo-c225-tls12-server-key-exchange";
+
+        let sig_sha1 = SigningKey::<sha1::Sha1>::new(private_key.clone())
+            .sign(msg)
+            .to_vec();
+        let sig_sha256 = SigningKey::<Sha256>::new(private_key.clone())
+            .sign(msg)
+            .to_vec();
+        let sig_sha512 = SigningKey::<sha2::Sha512>::new(private_key)
+            .sign(msg)
+            .to_vec();
+
+        for (scheme, sig) in [
+            (SignatureScheme::RSA_PKCS1_SHA1, &sig_sha1),
+            (SignatureScheme::RSA_PKCS1_SHA256, &sig_sha256),
+            (SignatureScheme::RSA_PKCS1_SHA512, &sig_sha512),
+        ] {
+            assert!(verify_legacy_rsa1024_tls12_signature(
+                scheme,
+                spki_key.as_bytes(),
+                msg,
+                sig,
+            ));
+            assert!(!verify_legacy_rsa1024_tls12_signature(
+                scheme,
+                spki_key.as_bytes(),
+                b"tampered-handshake",
+                sig,
+            ));
+        }
+        assert!(!verify_legacy_rsa1024_tls12_signature(
+            SignatureScheme::RSA_PSS_SHA256,
+            spki_key.as_bytes(),
+            msg,
+            &sig_sha256,
+        ));
     }
 }

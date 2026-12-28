@@ -5376,13 +5376,7 @@ fn shared_dtls_identity() -> (
         return (Arc::clone(&cached.provider), cached.cert.clone());
     }
 
-    #[cfg(all(target_os = "macos", feature = "macos-test-aws-crypto"))]
-    let raw_provider = {
-        // Reference str0m_apple_crypto so aws-lc-rs test builds avoid an unused-dependency warning.
-        use str0m_apple_crypto as _;
-        str0m_aws_lc_rs::default_provider()
-    };
-    #[cfg(all(target_os = "macos", not(feature = "macos-test-aws-crypto")))]
+    #[cfg(target_os = "macos")]
     let raw_provider = str0m_apple_crypto::default_provider();
     #[cfg(target_os = "linux")]
     let raw_provider = str0m::crypto::from_feature_flags();

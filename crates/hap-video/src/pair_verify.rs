@@ -1,7 +1,7 @@
 //! Accessory-side HAP Pair Verify M1-M4 state machine.
 //!
-//! Establishes encrypted HAP session keys with X25519 key agreement and Ed25519 signatures via
-//! `aws-lc-rs`.
+//! Establishes encrypted HAP session keys with pure-Rust X25519 key agreement and Ed25519
+//! signatures.
 //! Emits a HAP M4 TLV8 `ERROR_AUTHENTICATION` response on M3 authentication failure instead of
 //! forcing a TCP disconnect.
 
@@ -65,7 +65,7 @@ impl AccessoryIdentity {
     ///
     /// # Errors
     /// Returns [`PairVerifyError::InvalidIdentifierLength`] if `identifier` is empty or over 256
-    /// bytes, or [`PairVerifyError::InvalidPublicKey`] if `aws-lc-rs` rejects the seed.
+    /// bytes, or [`PairVerifyError::InvalidPublicKey`] if key derivation fails.
     pub fn new(identifier: Vec<u8>, signing_seed: [u8; 32]) -> Result<Self, PairVerifyError> {
         validate_identifier(&identifier)?;
         let public_key = crypto::ed25519_public_key(&signing_seed)

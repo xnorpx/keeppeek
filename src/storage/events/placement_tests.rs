@@ -1,4 +1,4 @@
-use super::{EventStore, PublishedImageCommit, encode_jpeg, tests::image_event};
+use super::{EventStore, PublishedImageCommit, encode_jpeg, jpeg::RgbFrame, tests::image_event};
 use crate::storage::{
     catalog::RecordingCatalog,
     engine::StorageConfig,
@@ -7,7 +7,6 @@ use crate::storage::{
         VolumeState, runtime::Manager,
     },
 };
-use image::DynamicImage;
 use std::{fs, path::Path, path::PathBuf, sync::Arc};
 
 mod pressure;
@@ -31,7 +30,7 @@ fn committed_image_retry_survives_event_close_and_rejects_changed_evidence() -> 
     use crate::storage::catalog::locations::{Kind, Object, Reply, Request, images};
     use std::io::Write;
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let object_id = uuid::Uuid::new_v4().to_string();
     let mut writer = config
         .volume_runtime
@@ -166,7 +165,7 @@ fn store(catalog: &RecordingCatalog, config: &StorageConfig) -> anyhow::Result<E
 #[test]
 fn named_image_pressure_waits_for_reader_and_reclaims_only_owned_image() -> anyhow::Result<()> {
     use crate::storage::volumes::runtime::worker::Worker;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let (_root, catalog, config) = fixture(2 * jpeg.len() as u64 + 10, true)?;
     let events = store(&catalog, &config)?;
     events.commit_published_image("pressure-first", image_event("old-image", &jpeg), &jpeg)?;
@@ -224,7 +223,7 @@ fn named_image_pressure_waits_for_reader_and_reclaims_only_owned_image() -> anyh
 fn snapshot_thumbnail_uses_the_matched_named_volume() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(640, 480))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(640, 480, [0, 0, 0]))?;
     events.insert(image_event("snapshot-event", &jpeg))?;
     events.save_thumbnail("front-door", "snapshot-event", &jpeg)?;
     let path = events
@@ -257,7 +256,7 @@ fn thumbnail_placement_uses_the_camera_group_policy() -> anyhow::Result<()> {
         .unwrap()
         .insert("front-door".into(), vec!["entrances".into()]);
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.insert(image_event("group-event", &jpeg))?;
     events.save_thumbnail("front-door", "group-event", &jpeg)?;
     let path = events.thumbnail_path("front-door", "group-event")?.unwrap();
@@ -274,7 +273,7 @@ fn thumbnail_placement_uses_the_camera_group_policy() -> anyhow::Result<()> {
 fn published_image_remains_on_its_volume_after_restart_and_default_change() -> anyhow::Result<()> {
     let (root, catalog, mut config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let event = image_event("published-event", &jpeg);
     assert_eq!(
         events.commit_published_image("publication-1", event.clone(), &jpeg)?,
@@ -310,7 +309,7 @@ fn published_image_remains_on_its_volume_after_restart_and_default_change() -> a
 fn rejected_destination_preserves_legacy(limit: u64, online: bool) -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(limit, online)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.insert(image_event("snapshot-event", &jpeg))?;
     assert!(
         events
@@ -355,13 +354,13 @@ fn offline_matched_volume_never_falls_back_to_the_legacy_directory() -> anyhow::
 
 #[test]
 fn failed_revision_keeps_the_current_published_image() -> anyhow::Result<()> {
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let (root, catalog, config) = fixture(u64::try_from(jpeg.len())?, true)?;
     let events = store(&catalog, &config)?;
     let event = image_event("published-event", &jpeg);
     events.commit_published_image("publication-1", event.clone(), &jpeg)?;
     let original = events.thumbnail_path("front-door", &event.id)?.unwrap();
-    let replacement = encode_jpeg(&DynamicImage::new_rgb8(48, 32))?;
+    let replacement = encode_jpeg(&RgbFrame::solid(48, 32, [0, 0, 0]))?;
     let mut next = image_event(&event.id, &replacement);
     next.revision = 2;
     assert!(
@@ -387,7 +386,7 @@ fn failed_revision_keeps_the_current_published_image() -> anyhow::Result<()> {
 fn unmatched_revision_preserves_named_image_and_unrelated_file() -> anyhow::Result<()> {
     let (root, catalog, mut config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let first = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let first = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication-1", image_event("event", &first), &first)?;
     let original = events.thumbnail_path("front-door", "event")?.unwrap();
     assert!(original.starts_with(fs::canonicalize(root.join("named"))?));
@@ -402,7 +401,7 @@ fn unmatched_revision_preserves_named_image_and_unrelated_file() -> anyhow::Resu
         catalog.handle(),
     )?));
     let events = events.with_volume_storage(&config);
-    let second = encode_jpeg(&DynamicImage::new_rgb8(48, 32))?;
+    let second = encode_jpeg(&RgbFrame::solid(48, 32, [0, 0, 0]))?;
     let mut revision = image_event("event", &second);
     revision.revision = 2;
     assert!(
@@ -429,7 +428,7 @@ fn unmatched_revision_preserves_named_image_and_unrelated_file() -> anyhow::Resu
 fn detached_named_thumbnail_is_no_longer_resolved() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication-1", image_event("event", &jpeg), &jpeg)?;
     assert!(events.thumbnail_path("front-door", "event")?.is_some());
     catalog.handle().detach_event_thumbnail("event")?;
@@ -457,7 +456,7 @@ fn detached_named_thumbnail_is_no_longer_resolved() -> anyhow::Result<()> {
 fn unmatched_native_replacement_preserves_owned_and_unrelated_images() -> anyhow::Result<()> {
     let (root, catalog, mut config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let mut event = image_event("native-event", &jpeg);
     event.source = crate::storage::metadata::EventSource::Camera;
     event.attachments[0].id = "isapi-old".into();
@@ -506,8 +505,8 @@ fn unmatched_native_replacement_preserves_owned_and_unrelated_images() -> anyhow
 fn native_canonical_and_secondary_images_use_the_named_volume() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let first = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
-    let second = encode_jpeg(&DynamicImage::new_rgb8(48, 32))?;
+    let first = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
+    let second = encode_jpeg(&RgbFrame::solid(48, 32, [0, 0, 0]))?;
     let mut event = image_event("native-event", &first);
     event.source = crate::storage::metadata::EventSource::Camera;
     event.attachments[0].id = "isapi-scene".into();
@@ -561,7 +560,7 @@ fn thumbnail_move_preserves_the_source_until_its_reader_releases() -> anyhow::Re
 
     let (root, catalog, mut config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication-1", image_event("event", &jpeg), &jpeg)?;
     let event = events.event_by_id("event")?.unwrap();
     let (source_path, lease) = events.leased_attachment_path(&event, "snapshot")?.unwrap();
@@ -664,7 +663,7 @@ fn image_allocated_bytes(catalog: &RecordingCatalog) -> anyhow::Result<u64> {
 fn rejected_named_image_commit_releases_its_reservation() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication-1", image_event("event", &jpeg), &jpeg)?;
     let current = events.event_by_id("event")?.unwrap();
     let path = events.thumbnail_path("front-door", "event")?.unwrap();
@@ -688,7 +687,7 @@ fn abandoned_image_receipt_is_immutable_and_fences_publication() -> anyhow::Resu
     use std::io::Write;
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let manager = config.volume_runtime.as_ref().unwrap();
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     let mut writer = manager
         .reserve(
             VolumeRole::Thumbnail,
@@ -740,7 +739,7 @@ fn replacement_cleanup_waits_for_readers_and_releases_only_owned_bytes() -> anyh
     let handle = worker.handle();
     config.volume_mover = Some(handle.clone());
     let events = store(&catalog, &config)?;
-    let first = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let first = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication-1", image_event("event", &first), &first)?;
     let event = events.event_by_id("event")?.unwrap();
     let (old_path, lease) = events.leased_attachment_path(&event, "snapshot")?.unwrap();
@@ -749,7 +748,7 @@ fn replacement_cleanup_waits_for_readers_and_releases_only_owned_bytes() -> anyh
         .join("named")
         .join(format!("{}.jpg", uuid::Uuid::new_v4()));
     fs::write(&unrelated, &first)?;
-    let second = encode_jpeg(&DynamicImage::new_rgb8(48, 32))?;
+    let second = encode_jpeg(&RgbFrame::solid(48, 32, [0, 0, 0]))?;
     let mut next = image_event("event", &second);
     next.revision = 2;
     events.commit_published_image("publication-2", next, &second)?;

@@ -39,7 +39,6 @@ mod service {
         ComponentPhase, RollbackCallback, SupervisorConfig, SupervisorHandle,
     };
     use tracing::{error, info};
-    use tracing_subscriber::prelude::*;
     use windows_service::{
         Result, define_windows_service,
         service::{
@@ -569,12 +568,7 @@ mod service {
         let scrubbed = scrub_diagnostic_text(message, None, &extra_secrets);
         eprintln!("{scrubbed}");
 
-        if let Ok(event_log) = tracing_layer_win_eventlog::EventLogLayer::new(SERVICE_NAME) {
-            let subscriber = tracing_subscriber::Registry::default().with(event_log);
-            tracing::subscriber::with_default(subscriber, || {
-                tracing::error!("{scrubbed}");
-            });
-        }
+        keeppeek::logging::write_event_log_error(SERVICE_NAME, &scrubbed);
 
         let dir = config_path
             .parent()

@@ -24,6 +24,8 @@ use crate::config;
 use crate::config::ServiceLogDestination;
 
 mod console;
+#[cfg(any(windows, test))]
+mod eventlog;
 mod hub;
 mod layer;
 mod stream;
@@ -125,6 +127,11 @@ pub fn initialize_global_logging(config_path: &Path) -> anyhow::Result<LoggingSe
 }
 
 #[cfg(windows)]
+pub fn write_event_log_error(source_name: &str, message: &str) {
+    eventlog::write_error(source_name, message);
+}
+
+#[cfg(windows)]
 pub fn initialize_service_logging(
     config_path: &Path,
     destination: ServiceLogDestination,
@@ -138,7 +145,7 @@ pub fn initialize_service_logging(
 
     match destination {
         ServiceLogDestination::EventLog => {
-            let event_log = tracing_layer_win_eventlog::EventLogLayer::new("KeepPeekService")?;
+            let event_log = eventlog::EventLogLayer::new("KeepPeekService", hub.clone())?;
             Registry::default()
                 .with(filter_layer)
                 .with(event_log)

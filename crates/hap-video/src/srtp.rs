@@ -1,17 +1,20 @@
 //! RFC 3711 `AES_CM_128_HMAC_SHA1_80` SRTP and SRTCP protection.
 //!
-//! Derives RFC 3711 session keys from a 16-byte master key and 14-byte salt via `aws-lc-rs`
+//! Derives RFC 3711 session keys from a 16-byte master key and 14-byte salt via pure-Rust
 //! AES-128-CTR and HMAC-SHA1.
 //! Supports `protect` and `unprotect` for outbound media/RTCP SR and inbound RTCP Receiver Reports.
 
-use aws_lc_rs::{
-    cipher::{AES_128, EncryptingKey, EncryptionContext, UnboundCipherKey},
-    hmac::{Context as HmacContext, HMAC_SHA1_FOR_LEGACY_USE_ONLY, Key as HmacKey},
-    iv::FixedLength,
+use aes::{
+    Aes128, Block as AesBlock,
+    cipher::{BlockEncrypt as _, KeyInit as AesKeyInit},
 };
+use hmac::{Hmac, KeyInit as HmacKeyInit, Mac as _};
+use sha1::Sha1;
 use std::{error::Error as StdError, fmt};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+type HmacSha1 = Hmac<Sha1>;
 
 /// Length in bytes of the truncated HMAC-SHA1 authentication tag.
 pub const AUTH_TAG_LEN: usize = 10;
@@ -382,32 +385,39 @@ fn aes_128_ctr_xor(key: &[u8; 16], iv: [u8; 16], data: &mut [u8]) -> Result<(), 
     if data.is_empty() {
         return Ok(());
     }
-    let unbound = UnboundCipherKey::new(&AES_128, key).map_err(|_| SrtpError::Cipher)?;
-    let cipher = EncryptingKey::ctr(unbound).map_err(|_| SrtpError::Cipher)?;
-    cipher
-        .less_safe_encrypt(data, EncryptionContext::Iv128(FixedLength::from(iv)))
-        .map_err(|_| SrtpError::Cipher)?;
+    let cipher = <Aes128 as AesKeyInit>::new(key.into());
+    let mut counter = u128::from_be_bytes(iv);
+    let mut keystream = AesBlock::default();
+    for chunk in data.chunks_mut(16) {
+        keystream.copy_from_slice(&counter.to_be_bytes());
+        cipher.encrypt_block(&mut keystream);
+        for (dst, &ks) in chunk.iter_mut().zip(keystream.iter()) {
+            *dst ^= ks;
+        }
+        counter = counter.wrapping_add(1);
+    }
+    keystream.as_mut_slice().zeroize();
     Ok(())
 }
 
 fn compute_srtp_tag(auth_key: &[u8; 20], authenticated: &[u8], roc: u32) -> [u8; AUTH_TAG_LEN] {
-    let key = HmacKey::new(HMAC_SHA1_FOR_LEGACY_USE_ONLY, auth_key);
-    let mut ctx = HmacContext::with_key(&key);
-    ctx.update(authenticated);
-    ctx.update(&roc.to_be_bytes());
-    let digest = ctx.sign();
+    let mut mac = <HmacSha1 as HmacKeyInit>::new_from_slice(auth_key)
+        .expect("HMAC-SHA1 accepts any key length");
+    mac.update(authenticated);
+    mac.update(&roc.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
     let mut tag = [0_u8; AUTH_TAG_LEN];
-    tag.copy_from_slice(&digest.as_ref()[..AUTH_TAG_LEN]);
+    tag.copy_from_slice(&digest[..AUTH_TAG_LEN]);
     tag
 }
 
 fn compute_srtcp_tag(auth_key: &[u8; 20], authenticated: &[u8]) -> [u8; AUTH_TAG_LEN] {
-    let key = HmacKey::new(HMAC_SHA1_FOR_LEGACY_USE_ONLY, auth_key);
-    let mut ctx = HmacContext::with_key(&key);
-    ctx.update(authenticated);
-    let digest = ctx.sign();
+    let mut mac = <HmacSha1 as HmacKeyInit>::new_from_slice(auth_key)
+        .expect("HMAC-SHA1 accepts any key length");
+    mac.update(authenticated);
+    let digest = mac.finalize().into_bytes();
     let mut tag = [0_u8; AUTH_TAG_LEN];
-    tag.copy_from_slice(&digest.as_ref()[..AUTH_TAG_LEN]);
+    tag.copy_from_slice(&digest[..AUTH_TAG_LEN]);
     tag
 }
 

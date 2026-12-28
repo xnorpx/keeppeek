@@ -239,18 +239,19 @@ jobs:
         if: matrix.platform == 'macos-aarch64'
         run: test "$(uname -m)" = arm64
       - name: Build release binary
+        if: runner.os != 'Windows'
         env:
           KEEPPEEK_BUILD_COMMIT_SHA: ${{ env.RELEASE_SHA }}
           KEEPPEEK_BUILD_SEQ: ${{ needs.create-release.outputs.build_seq }}
           KEEPPEEK_BUILD_CHANNEL: ${{ needs.create-release.outputs.channel }}
         run: cargo build --locked --release --bin keeppeek
-      - name: Build release service binary
+      - name: Build Windows release binaries
         if: runner.os == 'Windows'
         env:
           KEEPPEEK_BUILD_COMMIT_SHA: ${{ env.RELEASE_SHA }}
           KEEPPEEK_BUILD_SEQ: ${{ needs.create-release.outputs.build_seq }}
           KEEPPEEK_BUILD_CHANNEL: ${{ needs.create-release.outputs.channel }}
-        run: cargo build --locked --release --bin keeppeek-service
+        run: cargo build --locked --release --bin keeppeek --bin keeppeek-service
       - name: Build release supervisor binary
         if: runner.os == 'Windows'
         env:

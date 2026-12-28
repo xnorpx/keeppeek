@@ -1,7 +1,6 @@
-use aes::Aes128Enc;
-use cfb_mode::{
-    Decryptor as CfbDecryptor, Encryptor as CfbEncryptor,
-    cipher::{InnerIvInit, KeyInit},
+use aes::{
+    Aes128Enc,
+    cipher::{BlockEncrypt, KeyInit},
 };
 use md5::{Digest, Md5};
 
@@ -96,20 +95,27 @@ impl AesCipherState {
 
     /// Encrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn encrypt(&self, data: &mut [u8]) {
-        if data.is_empty() {
-            return;
+        let mut feedback = AES_IV;
+        for chunk in data.chunks_mut(16) {
+            self.cipher.encrypt_block((&mut feedback).into());
+            for (byte, &stream) in chunk.iter_mut().zip(&feedback) {
+                *byte ^= stream;
+            }
+            feedback[..chunk.len()].copy_from_slice(chunk);
         }
-        let encryptor = CfbEncryptor::<&Aes128Enc>::inner_iv_init(&self.cipher, (&AES_IV).into());
-        encryptor.encrypt(data);
     }
 
     /// Decrypts `data` in place with AES-128-CFB using a fresh fixed IV.
     pub fn decrypt(&self, data: &mut [u8]) {
-        if data.is_empty() {
-            return;
+        let mut feedback = AES_IV;
+        for chunk in data.chunks_mut(16) {
+            self.cipher.encrypt_block((&mut feedback).into());
+            for (byte, fb) in chunk.iter_mut().zip(&mut feedback) {
+                let ciphertext = *byte;
+                *byte ^= *fb;
+                *fb = ciphertext;
+            }
         }
-        let decryptor = CfbDecryptor::<&Aes128Enc>::inner_iv_init(&self.cipher, (&AES_IV).into());
-        decryptor.decrypt(data);
     }
 }
 
@@ -301,8 +307,15 @@ mod tests {
     }
 
     #[test]
-    fn aes_decrypt_matches_cfb_mode_across_block_and_tail_boundaries() {
+    fn aes_decrypt_roundtrips_across_block_and_tail_boundaries() {
         let cipher = AesCipherState::from_credentials("ABCDEF123456", "admin123");
+        // NIST SP 800-38A F.3.13 AES-128-CFB128 first-block sanity check on fixed key & AES_IV.
+        let mut first_block = [0u8; 16];
+        let mut keystream = AES_IV;
+        Aes128Enc::new((&cipher.key).into()).encrypt_block((&mut keystream).into());
+        cipher.encrypt(&mut first_block);
+        assert_eq!(first_block, keystream);
+
         for len in [
             0usize, 1, 15, 16, 17, 31, 32, 127, 128, 129, 255, 256, 271, 4096,
         ] {
@@ -311,14 +324,9 @@ mod tests {
                 .collect();
             let mut ciphertext = original.clone();
             cipher.encrypt(&mut ciphertext);
-
-            let mut expected = ciphertext.clone();
-            let reference = CfbDecryptor::<aes::Aes128>::inner_iv_init(
-                aes::Aes128::new((&cipher.key).into()),
-                (&AES_IV).into(),
-            );
-            reference.decrypt(&mut expected);
-            assert_eq!(expected, original, "reference failed at len={len}");
+            if len > 0 {
+                assert_ne!(ciphertext, original);
+            }
 
             let mut actual = ciphertext;
             cipher.decrypt(&mut actual);

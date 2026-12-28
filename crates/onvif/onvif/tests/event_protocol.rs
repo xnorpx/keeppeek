@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use onvif::event::{Endpoint, Lease, Operation, Pull, Subscription};
+use xml::reader::{ParserConfig, XmlEvent};
 
 const SUBSCRIPTION: &str = r#"<e:CreatePullPointSubscriptionResponse xmlns:e="http://www.onvif.org/ver10/events/wsdl" xmlns:a="http://www.w3.org/2005/08/addressing" xmlns:b="http://docs.oasis-open.org/wsn/b-2" xmlns:v="urn:camera"><e:SubscriptionReference><a:Address>http://0.0.0.0/subscription?id=7</a:Address><a:ReferenceParameters><v:Identifier v:mode="exact">opaque&amp;secret</v:Identifier></a:ReferenceParameters></e:SubscriptionReference><b:CurrentTime>2020-01-01T00:00:00Z</b:CurrentTime><b:TerminationTime>2020-01-01T00:01:30Z</b:TerminationTime></e:CreatePullPointSubscriptionResponse>"#;
 
@@ -27,15 +28,35 @@ fn subscription_preserves_reference_parameters_and_uses_camera_relative_lease() 
     ] {
         let request = subscription.request(operation).unwrap();
         let envelope = request.envelope(None, "urn:uuid:test-request").unwrap();
-        let root = xmltree::Element::parse(envelope.as_bytes()).unwrap();
-        let header = root.get_child("Header").unwrap();
-        let identifier = header.get_child("Identifier").unwrap();
-        assert_eq!(identifier.namespace.as_deref(), Some("urn:camera"));
-        assert_eq!(identifier.get_text().as_deref(), Some("opaque&secret"));
+        assert_header_identifier(&envelope, "urn:camera", "opaque&secret");
         assert!(envelope.contains("IsReferenceParameter=\"true\""));
         assert!(!format!("{request:?}").contains("secret"));
         assert!(!format!("{subscription:?}").contains("secret"));
     }
+}
+
+fn assert_header_identifier(envelope: &str, expected_ns: &str, expected_text: &str) {
+    let mut in_header = false;
+    let mut in_identifier = false;
+    let mut found_ns = None;
+    let mut text = String::new();
+    for event in ParserConfig::new().create_reader(envelope.as_bytes()) {
+        match event.unwrap() {
+            XmlEvent::StartElement { name, .. } if name.local_name == "Header" => in_header = true,
+            XmlEvent::EndElement { name } if name.local_name == "Header" => in_header = false,
+            XmlEvent::StartElement { name, .. } if in_header && name.local_name == "Identifier" => {
+                in_identifier = true;
+                found_ns = name.namespace;
+            }
+            XmlEvent::EndElement { name } if in_identifier && name.local_name == "Identifier" => {
+                in_identifier = false;
+            }
+            XmlEvent::Characters(s) if in_identifier => text.push_str(&s),
+            _ => {}
+        }
+    }
+    assert_eq!(found_ns.as_deref(), Some(expected_ns));
+    assert_eq!(text, expected_text);
 }
 
 #[test]

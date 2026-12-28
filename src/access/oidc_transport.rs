@@ -3,7 +3,6 @@
 use super::external::Oidc;
 use anyhow::{Result, ensure};
 use ipnet::IpNet;
-use oauth2::{HttpRequest, HttpResponse};
 use std::{
     collections::HashSet,
     fmt,
@@ -18,6 +17,9 @@ use ureq::unversioned::{
 use url::Url;
 
 const RESPONSE_LIMIT: u64 = 65_536;
+
+pub type HttpRequest = ureq::http::Request<Vec<u8>>;
+pub type HttpResponse = ureq::http::Response<Vec<u8>>;
 
 #[derive(Clone, Debug)]
 pub struct Policy {
@@ -220,7 +222,7 @@ mod tests {
         let config: super::Oidc = toml::from_str(&format!("issuer = '{}'\nclient_id = 'keeppeek'\nredirect_uri = 'https://keeppeek.example/auth/callback'\nprivate_networks = ['127.0.0.1/32']", fixture.origin)).unwrap();
         let transport = super::Transport::for_test(&config, fixture.certificate.clone()).unwrap();
         let request = |path| {
-            oauth2::http::Request::builder()
+            ureq::http::Request::builder()
                 .uri(format!("{}{path}", fixture.origin))
                 .body(vec![])
                 .unwrap()

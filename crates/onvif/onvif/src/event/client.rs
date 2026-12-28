@@ -392,7 +392,7 @@ pub(super) fn validate_body_headers(
     Ok(())
 }
 
-fn fault(root: &xmltree::Element) -> ClientError {
+fn fault(root: &crate::xml_tree::Element) -> ClientError {
     let mut pending = vec![root];
     let mut expired = false;
     let mut authentication = false;
@@ -415,7 +415,7 @@ fn fault(root: &xmltree::Element) -> ClientError {
         pending.extend(
             node.children
                 .iter()
-                .filter_map(xmltree::XMLNode::as_element),
+                .filter_map(crate::xml_tree::XMLNode::as_element),
         );
     }
     ClientError(if authentication {
@@ -427,7 +427,7 @@ fn fault(root: &xmltree::Element) -> ClientError {
     })
 }
 
-fn parse_limits(node: &xmltree::Element) -> Result<PullLimits, ProtocolError> {
+fn parse_limits(node: &crate::xml_tree::Element) -> Result<PullLimits, ProtocolError> {
     let text = xml::field(node, xml::EVENTS, "MaxTimeout")?;
     if text.len() > DURATION_TEXT_BYTES_MAX
         || text.bytes().filter(u8::is_ascii_digit).count() > DURATION_DIGITS_MAX
@@ -435,7 +435,7 @@ fn parse_limits(node: &xmltree::Element) -> Result<PullLimits, ProtocolError> {
         return Err(ProtocolError("invalid pull duration"));
     }
     let duration = text
-        .parse::<xsd_types::types::duration::Duration>()
+        .parse::<schema::xsd::Duration>()
         .map_err(|_| ProtocolError("invalid pull duration"))?;
     if duration.is_negative
         || duration.years > 0

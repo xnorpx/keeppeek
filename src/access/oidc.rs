@@ -1,9 +1,11 @@
 //! Validates OIDC tokens with the provider's pinned policy and bounded protocol inputs.
 
-use super::external::Oidc;
+use super::{
+    external::Oidc,
+    oauth2_pkce::{AccessToken, CsrfToken as Nonce, PkceCodeVerifier},
+};
 use anyhow::{Result, anyhow, ensure};
 use jsonwebtoken::jwk::JwkSet;
-use oauth2::{AccessToken, CsrfToken as Nonce, TokenResponse};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -231,7 +233,7 @@ struct KeyCache {
 pub struct Exchange<'a> {
     pub code: &'a str,
     pub nonce: &'a Nonce,
-    pub verifier: oauth2::PkceCodeVerifier,
+    pub verifier: PkceCodeVerifier,
 }
 
 impl Provider {
@@ -290,7 +292,7 @@ impl Provider {
             &self.transport,
             input,
         )?;
-        let encoded = &response.extra_fields().id_token;
+        let encoded = &response.id_token;
         let header = tokens::header(encoded)?;
         let algorithm =
             serde_json::to_value(header.alg).map_err(|_| anyhow!("invalid OIDC algorithm"))?;
@@ -308,7 +310,7 @@ impl Provider {
             TokenInput {
                 encoded,
                 nonce,
-                access_token: response.access_token(),
+                access_token: &response.access_token,
                 now_ms: now_ms(),
             },
         )

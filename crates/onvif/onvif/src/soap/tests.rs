@@ -24,25 +24,11 @@ fn test_soap() {
         "#;
 
     let actual = soap(app_data, &None).unwrap();
-
-    println!("{actual}");
-    println!("{expected}");
-
     assert_xml_eq(actual.as_str(), expected);
 }
 
 #[test]
 fn test_unsoap() {
-    #[derive(Default, Eq, PartialEq, Debug, YaDeserialize)]
-    #[yaserde(prefix = "my", namespaces = { "my" = "http://www.example.my/schema" })]
-    pub struct Book {
-        #[yaserde(prefix = "my", rename = "Title")]
-        pub title: String,
-
-        #[yaserde(prefix = "my", rename = "Pages")]
-        pub pages: i32,
-    }
-
     let input = r#"<?xml version="1.0" encoding="utf-8"?>
         <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
                     xmlns:my="http://www.example.my/schema">
@@ -56,13 +42,22 @@ fn test_unsoap() {
         "#;
 
     let actual = unsoap(input).unwrap();
-
-    println!("{actual:?}");
-
-    let parsed: Book = yaserde::de::from_str(&actual).unwrap();
-
-    assert_eq!(parsed.title, "Such book");
-    assert_eq!(parsed.pages, 42);
+    let parsed = parse(&actual).unwrap();
+    assert_eq!(parsed.name, "Book");
+    assert_eq!(
+        parsed
+            .get_child("Title")
+            .and_then(Element::get_text)
+            .as_deref(),
+        Some("Such book")
+    );
+    assert_eq!(
+        parsed
+            .get_child("Pages")
+            .and_then(Element::get_text)
+            .as_deref(),
+        Some("42")
+    );
 }
 
 #[test]
@@ -93,8 +88,7 @@ fn test_get_fault() {
         </soapenv:Fault>
         "#;
 
-    let envelope = xmltree::Element::parse(response.as_bytes()).unwrap();
-
+    let envelope = parse(response).unwrap();
     let fault = deserialize_fault(&envelope).unwrap();
 
     assert_eq!(
@@ -105,7 +99,6 @@ fn test_get_fault() {
         fault.code.subcode,
         Some(Subcode {
             value: "ter:fault subcode".to_string(),
-            // subcode: Vec::new()
         })
     );
     assert_eq!(

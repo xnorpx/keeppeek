@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+mod cert;
 mod crypto;
 mod doorbell;
 mod endpoints;
@@ -26,7 +27,9 @@ mod state;
 mod ts;
 
 #[doc(inline)]
-pub use crypto::{LegacyHashAlg, MediaDigestAlg};
+pub use cert::{P256CertKey, generate_self_signed_p256};
+#[doc(inline)]
+pub use crypto::{LegacyHashAlg, MediaDigestAlg, aes128_cbc_decrypt, aes128_cbc_encrypt};
 #[doc(inline)]
 pub use doorbell::emit_doorbell_ring;
 #[doc(inline)]

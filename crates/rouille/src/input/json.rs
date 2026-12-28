@@ -15,8 +15,7 @@
 //! # Example
 //!
 //! ```
-//! # extern crate serde;
-//! # #[macro_use] extern crate serde_derive;
+//! # use serde::Deserialize;
 //! # #[macro_use] extern crate rouille;
 //! # use rouille::{Request, Response};
 //! # fn main() {}
@@ -101,8 +100,7 @@ impl fmt::Display for JsonError {
 /// # Example
 ///
 /// ```
-/// # extern crate serde;
-/// # #[macro_use] extern crate serde_derive;
+/// # use serde::Deserialize;
 /// # #[macro_use] extern crate rouille;
 /// # use rouille::{Request, Response};
 /// fn main() {}

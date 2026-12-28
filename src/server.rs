@@ -67,7 +67,6 @@ use base64::{
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use hmac::{Hmac, KeyInit, Mac};
-use include_dir::{Dir, include_dir};
 use prost::Message as _;
 use rouille::{Request, Response, ResponseBody, Server, router};
 use serde::{Deserialize, Serialize};
@@ -273,7 +272,8 @@ const CONFIGURATION_CAPABILITY_ID: &str = "keeppeek.configuration.v1";
 const MAX_CAMERA_CATALOG_QUERY_CHARS: usize = 128;
 const MAX_NOTIFICATION_RULE_JSON_BYTES: usize = 64 * 1_024;
 
-static UI_ASSETS: Dir<'static> = include_dir!("$KEEPPEEK_UI_BUILD_DIR");
+include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
+static UI_ASSETS: ui_assets::EmbeddedUiAssets = ui_assets::EmbeddedUiAssets(UI_ASSETS_ENTRIES);
 
 #[derive(Serialize, Deserialize)]
 struct EventPageToken {

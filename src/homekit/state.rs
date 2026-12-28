@@ -6,6 +6,7 @@
 //! corrupt files.
 
 use crate::homekit::config::{MAX_HOMEKIT_PORT_SPAN, MIN_HOMEKIT_PORT};
+use rand::{TryRng as _, rngs::SysRng};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -1428,7 +1429,7 @@ fn validate_fingerprint(fingerprint: &str) -> Result<(), HomeKitStateError> {
 }
 
 fn fill_random(dest: &mut [u8]) -> Result<(), HomeKitStateError> {
-    aws_lc_rs::rand::fill(dest).map_err(|_| {
+    SysRng.try_fill_bytes(dest).map_err(|_| {
         HomeKitStateError::Storage("CSPRNG failed to generate random bytes".to_owned())
     })
 }

@@ -60,17 +60,15 @@ extern crate base64;
 #[cfg(feature = "brotli")]
 extern crate brotli;
 extern crate chrono;
-#[cfg(feature = "gzip")]
-extern crate deflate;
 extern crate filetime;
+#[cfg(feature = "gzip")]
+extern crate flate2;
+pub extern crate percent_encoding;
 extern crate rand;
 extern crate rouille_multipart;
 extern crate serde;
-#[macro_use]
-extern crate serde_derive;
-pub extern crate percent_encoding;
 extern crate serde_json;
-extern crate sha1_smol;
+extern crate sha1;
 extern crate threadpool;
 extern crate time;
 extern crate tiny_http;

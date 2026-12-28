@@ -133,6 +133,7 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "benches/recording_retention_query.rs",
         "benches/recording_retention_runtime.rs",
         "benches/recording_retention_sql/counter.rs",
+        "crates/turso/src/async_api.rs",
         "docs/verification/recording-retention/baseline.rs",
         "docs/verification/recording-retention/runtime-archive-baseline-harness.rs",
         "docs/verification/recording-retention/runtime-archive-baseline-support.rs",
@@ -235,11 +236,11 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "src/storage/engine/tests/finalization.rs",
         "src/storage/volumes/runtime/recording_recovery_tests.rs",
         "src/storage/volumes/runtime/recording_retention_tests.rs",
-        "tests/recording_deletion_ledger.rs",
-        "tests/recording_retention_catalog.rs",
-        "tests/recording_retention_catalog/cold.rs",
-        "tests/recording_retention_media.rs",
-        "tests/timelapse.rs",
+        "tests/integration/recording_deletion_ledger.rs",
+        "tests/integration/recording_retention_catalog.rs",
+        "tests/integration/recording_retention_catalog/cold.rs",
+        "tests/integration/recording_retention_media.rs",
+        "tests/integration/timelapse.rs",
     }
 )
 

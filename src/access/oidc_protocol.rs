@@ -1,18 +1,16 @@
-//! Parses bounded discovery responses and exchanges authorization codes through OAuth2.
+//! Parses bounded discovery responses and exchanges authorization codes through OAuth 2.0 PKCE.
 
 use super::{Exchange, Oidc, ProviderUnavailable};
-use crate::access::oidc_transport::{Policy, Transport};
+use crate::access::{
+    oauth2_pkce::{AccessToken, encode_client_secret_basic, is_valid_pkce_verifier},
+    oidc_transport::{Policy, Transport},
+};
 use anyhow::{Result, anyhow, ensure};
 use jsonwebtoken::jwk::JwkSet;
-use oauth2::{
-    AuthorizationCode, ClientId, ClientSecret, RedirectUrl, StandardTokenResponse, TokenUrl,
-    basic::{
-        BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse,
-        BasicTokenType,
-    },
-};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
 use std::fmt;
+use url::Url;
+use zeroize::Zeroize;
 
 #[derive(Deserialize)]
 pub(super) struct Metadata {
@@ -88,8 +86,19 @@ impl Metadata {
     }
 }
 
+fn has_json_content_type(headers: &ureq::http::HeaderMap) -> bool {
+    let content_type = headers
+        .get("Content-Type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    content_type
+        .split(';')
+        .next()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+}
+
 fn fetch<T: DeserializeOwned>(transport: &Transport, url: &str) -> Result<T> {
-    let request = oauth2::http::Request::builder()
+    let request = ureq::http::Request::builder()
         .uri(url)
         .header("Accept", "application/json")
         .body(vec![])
@@ -98,19 +107,11 @@ fn fetch<T: DeserializeOwned>(transport: &Transport, url: &str) -> Result<T> {
         .request(request)
         .map_err(|_| anyhow!(ProviderUnavailable))?;
     ensure!(
-        response.status() == oauth2::http::StatusCode::OK,
+        response.status() == ureq::http::StatusCode::OK,
         "OIDC discovery failed"
     );
-    let content_type = response
-        .headers()
-        .get("Content-Type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
     ensure!(
-        content_type
-            .split(';')
-            .next()
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json")),
+        has_json_content_type(response.headers()),
         "invalid OIDC discovery content type"
     );
     serde_json::from_slice(response.body()).map_err(|_| anyhow!("invalid OIDC discovery response"))
@@ -125,57 +126,101 @@ pub(super) fn fetch_keys(transport: &Transport, url: &str) -> Result<JwkSet> {
     Ok(keys)
 }
 
-#[derive(Deserialize, Serialize)]
-pub(super) struct TokenFields {
+pub(super) struct TokenExchangeResponse {
+    pub access_token: AccessToken,
     pub id_token: String,
 }
 
-impl fmt::Debug for TokenFields {
+impl fmt::Debug for TokenExchangeResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("OidcTokenFields")
+            .debug_struct("TokenExchangeResponse")
             .finish_non_exhaustive()
     }
 }
 
-impl oauth2::ExtraTokenFields for TokenFields {}
+#[derive(Deserialize)]
+struct RawTokenResponse {
+    access_token: String,
+    token_type: String,
+    id_token: String,
+}
 
-type TokenResponse = StandardTokenResponse<TokenFields, BasicTokenType>;
-type Client = oauth2::Client<
-    BasicErrorResponse,
-    TokenResponse,
-    BasicTokenIntrospectionResponse,
-    oauth2::StandardRevocableToken,
-    BasicRevocationErrorResponse,
->;
+impl Drop for RawTokenResponse {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        self.id_token.zeroize();
+    }
+}
 
 pub(super) fn exchange(
     config: &Oidc,
     endpoint: &str,
     transport: &Transport,
     input: Exchange<'_>,
-) -> Result<TokenResponse> {
-    let mut client = Client::new(ClientId::new(config.client_id.clone()));
-    if let Some(secret) = &config.client_secret {
-        client = client.set_client_secret(ClientSecret::new(secret.clone()));
+) -> Result<TokenExchangeResponse> {
+    let parsed_endpoint =
+        Url::parse(endpoint).map_err(|_| anyhow!("invalid OIDC token endpoint"))?;
+    ensure!(
+        parsed_endpoint.fragment().is_none(),
+        "invalid OIDC token endpoint"
+    );
+    let parsed_redirect =
+        Url::parse(&config.redirect_uri).map_err(|_| anyhow!("invalid OIDC redirect URI"))?;
+    ensure!(
+        parsed_redirect.fragment().is_none(),
+        "invalid OIDC redirect URI"
+    );
+    ensure!(
+        is_valid_pkce_verifier(input.verifier.secret()),
+        "OIDC code exchange failed"
+    );
+
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    form.append_pair("grant_type", "authorization_code")
+        .append_pair("code", input.code)
+        .append_pair("redirect_uri", &config.redirect_uri)
+        .append_pair("code_verifier", input.verifier.secret());
+    if config.client_secret.is_none() {
+        form.append_pair("client_id", &config.client_id);
     }
-    let client = client
-        .set_token_uri(
-            TokenUrl::new(endpoint.to_owned())
-                .map_err(|_| anyhow!("invalid OIDC token endpoint"))?,
-        )
-        .set_redirect_uri(
-            RedirectUrl::new(config.redirect_uri.clone())
-                .map_err(|_| anyhow!("invalid OIDC redirect URI"))?,
+    let body = form.finish().into_bytes();
+
+    let mut builder = ureq::http::Request::builder()
+        .method("POST")
+        .uri(endpoint)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    if let Some(secret) = &config.client_secret {
+        builder = builder.header(
+            "Authorization",
+            encode_client_secret_basic(&config.client_id, secret),
         );
-    client
-        .exchange_code(AuthorizationCode::new(input.code.to_owned()))
-        .set_pkce_verifier(input.verifier)
-        .request(&|request| transport.request(request))
-        .map_err(|error| match error {
-            oauth2::RequestTokenError::Request(_) => anyhow!(ProviderUnavailable),
-            _ => anyhow!("OIDC code exchange failed"),
-        })
+    }
+    let request = builder
+        .body(body)
+        .map_err(|_| anyhow!("OIDC code exchange failed"))?;
+
+    let response = transport
+        .request(request)
+        .map_err(|_| anyhow!(ProviderUnavailable))?;
+    ensure!(
+        response.status() == ureq::http::StatusCode::OK
+            && has_json_content_type(response.headers()),
+        "OIDC code exchange failed"
+    );
+    let mut parsed: RawTokenResponse = serde_json::from_slice(response.body())
+        .map_err(|_| anyhow!("OIDC code exchange failed"))?;
+    ensure!(
+        parsed.token_type.eq_ignore_ascii_case("bearer")
+            && !parsed.access_token.is_empty()
+            && !parsed.id_token.is_empty(),
+        "OIDC code exchange failed"
+    );
+    Ok(TokenExchangeResponse {
+        access_token: AccessToken::new(std::mem::take(&mut parsed.access_token)),
+        id_token: std::mem::take(&mut parsed.id_token),
+    })
 }
 
 #[cfg(test)]

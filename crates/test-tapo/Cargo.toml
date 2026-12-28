@@ -10,20 +10,28 @@ description = "Loopback-only fake TP-Link Tapo HTTPS, KLAP, and port 8800 device
 ignored = ["md-5"]
 
 [dependencies]
+aes = "0.8.4"
 anyhow = "1.0.104"
-aws-lc-rs = { workspace = true }
 base64 = "0.23"
 digest_auth = { workspace = true }
 httparse = { workspace = true }
 md-5 = "0.11"
-rcgen = { version = "0.14", default-features = false, features = [
-  "aws_lc_rs",
+p256 = { version = "0.14.0", default-features = false, features = [
+  "ecdsa",
   "pem",
+  "pkcs8",
+  "std",
 ] }
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 rustls = { version = "=0.23.48", default-features = false, features = [
   "std",
   "tls12",
-  "aws_lc_rs",
+  "custom-provider",
+] }
+rustls_rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", default-features = false, features = [
+  "std",
+  "tls12",
+  "zeroize",
 ] }
 serde_json = { workspace = true }
 sha1 = "0.11"
