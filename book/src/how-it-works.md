@@ -76,14 +76,14 @@ Start troubleshooting in [Camera and stream health](./camera-health.md), [Record
 
 External analysis services subscribe to WebRTC media and publish normalized events. They never receive camera credentials or direct access to SQLite or recording directories. The Home Assistant card connects the browser directly to KeepPeek instead of proxying video through Home Assistant. Declared protocol types without server handlers (such as live [participant groups](./groups.md)) remain unavailable until their runtime contract ships.
 
-| Entry point                                                                                     | Responsibility                                                                                                    |
-| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [`src/app.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/app.rs)                         | Application startup, subsystem wiring, and lifecycle orchestration.                                               |
-| [`src/server.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/server.rs)                   | HTTP routing, auth, config export/apply, backups, diagnostics, and `/metrics`.                                    |
-| [`src/webrtc.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/webrtc.rs)                   | WebRTC peer management, media forwarding, and protobuf control dispatch.                                          |
-| [`src/storage`](https://github.com/xnorpx/keeppeek/tree/main/src/storage)                       | Fragmented MP4 recording, SQLite catalog, volumes, archive, timelapse, and exports.                               |
-| [`src/tui`](https://github.com/xnorpx/keeppeek/tree/main/src/tui)                               | Foreground terminal health dashboard.                                                                             |
-| [`src/homekit`](https://github.com/xnorpx/keeppeek/tree/main/src/homekit)                       | Opt-in Apple HomeKit HAP IP camera export, mDNS advertisement, and `homekit.db` pairing store.                    |
-| [`crates/audio-transcode`](https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode) | Pure-Rust, zero-FFmpeg audio transcoding pipeline (`aac-lc`, `g711`, `opus-rs`, and `rubato` for non-Opus rates). |
+| Entry point                                                                                                           | Responsibility                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [`src/app.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/app.rs)                                               | Application startup, subsystem wiring, and lifecycle orchestration.                                               |
+| [`src/server.rs`](https://github.com/xnorpx/keeppeek/blob/main/src/server.rs)                                         | HTTP routing, auth, config export/apply, backups, diagnostics, and `/metrics`.                                    |
+| [`crates/keeppeek-webrtc/src/lib.rs`](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-webrtc/src/lib.rs) | WebRTC peer management, media forwarding, and protobuf control dispatch.                                          |
+| [`src/storage`](https://github.com/xnorpx/keeppeek/tree/main/src/storage)                                             | Fragmented MP4 recording, SQLite catalog, volumes, archive, timelapse, and exports.                               |
+| [`src/tui`](https://github.com/xnorpx/keeppeek/tree/main/src/tui)                                                     | Foreground terminal health dashboard.                                                                             |
+| [`src/homekit`](https://github.com/xnorpx/keeppeek/tree/main/src/homekit)                                             | Opt-in Apple HomeKit HAP IP camera export, mDNS advertisement, and `homekit.db` pairing store.                    |
+| [`crates/audio-transcode`](https://github.com/xnorpx/keeppeek/tree/main/crates/audio-transcode)                       | Pure-Rust, zero-FFmpeg audio transcoding pipeline (`aac-lc`, `g711`, `opus-rs`, and `rubato` for non-Opus rates). |
 
 See [Contributing](./contributing.md) for build, test, and contribution rules.

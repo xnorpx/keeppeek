@@ -812,7 +812,7 @@ Controls site defaults and derived rollup bounds for bounded event activity summ
 
 ## MQTT event forwarding
 
-**Type:** `EventForwarderConfig` (`mqtt: MqttForwarderConfig`) | **Section:** `[event_forwarder.mqtt]` | **Ownership:** Operator (server-owned `revision`) | **Apply:** Live (UI/API) / Restart (file) | **Source:** [src/event_forwarder/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs)
+**Type:** `EventForwarderConfig` (`mqtt: MqttForwarderConfig`) | **Section:** `[event_forwarder.mqtt]` | **Ownership:** Operator (server-owned `revision`) | **Apply:** Live (UI/API) / Restart (file) | **Source:** [crates/keeppeek-event-forwarder/src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs)
 
 | Field           | Type               | Default                   | Limits and notes                                                                                             |
 | --------------- | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -837,7 +837,7 @@ Outbox and deduplication state live in memory and reset on restart. Startup dele
 
 ### Home Assistant MQTT Discovery
 
-**Type:** `HomeAssistantDiscoveryConfig` | **Section:** `[event_forwarder.mqtt.home_assistant]` | **Ownership:** Operator | **Apply:** Restart (file) | **Source:** [src/event_forwarder/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs)
+**Type:** `HomeAssistantDiscoveryConfig` | **Section:** `[event_forwarder.mqtt.home_assistant]` | **Ownership:** Operator | **Apply:** Restart (file) | **Source:** [crates/keeppeek-event-forwarder/src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs)
 
 Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to `512` cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in **Settings → Integrations** preserves this section.
 

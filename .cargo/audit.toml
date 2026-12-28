@@ -1,0 +1,4 @@
+[advisories]
+# ponytail: paste 1.0.15 is a build-time proc-macro pulled solely by rustls-rustcrypto-azul 0.1.5
+# (unmaintained advisory only, no vulnerability). Drop this ignore when upstream replaces paste.
+ignore = ["RUSTSEC-2024-0436"]

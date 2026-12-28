@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use tracing::{Event, Subscriber, field::Visit};
-#[cfg(windows)]
 use tracing_subscriber::Layer;
 use tracing_subscriber::{layer::Context, registry::LookupSpan};
 
@@ -362,5 +361,12 @@ mod tests {
             String::from_utf16(&with_nul[..with_nul.len() - 1]).unwrap(),
             "a\u{FFFD}b"
         );
+
+        let capped = encode_event_log_utf16(
+            &"a".repeat(EVENT_LOG_MESSAGE_UTF16_MAX + 5),
+            EVENT_LOG_MESSAGE_UTF16_MAX,
+        );
+        assert_eq!(capped.len(), EVENT_LOG_MESSAGE_UTF16_MAX + 1);
+        assert_eq!(capped.last(), Some(&0));
     }
 }
