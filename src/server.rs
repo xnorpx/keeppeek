@@ -13134,7 +13134,7 @@ fn create_api_session(
     }
 }
 
-fn decode_api_offer(request: &Request) -> Result<(str0m::change::SdpOffer, bool), Response> {
+fn decode_api_offer(request: &Request) -> Result<(crate::webrtc::SdpOffer, bool), Response> {
     if request.header("Content-Encoding") != Some("gzip") {
         return Err(api_status(
             415,
@@ -13176,7 +13176,7 @@ fn decode_api_offer(request: &Request) -> Result<(str0m::change::SdpOffer, bool)
             "ignored unusable IPv4 ICE candidates in SDP offer"
         );
     }
-    let offer = str0m::change::SdpOffer::from_sdp_string(&sdp)
+    let offer = crate::webrtc::SdpOffer::from_sdp_string(&sdp)
         .map_err(|error| api_status(400, &format!("invalid SDP offer: {error}")))?;
     Ok((offer, create.include_previews))
 }

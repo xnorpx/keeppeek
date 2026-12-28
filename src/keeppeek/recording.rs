@@ -94,15 +94,14 @@ impl KeepPeekLoop {
         let writer_failed = application.state == RuntimeApplicationState::Applied
             && self.recording_writer_failed(source_id);
         if let (Some(privacy), Some(camera)) = (&self.privacy, camera) {
-            changed |= application.observe_policy(
-                privacy.observed_profile_policy(
-                    source_id,
-                    observed_at,
-                    camera.config.recording_mode,
-                    self.runtime_profiles
-                        .active_camera_override(&application.camera_id),
-                ),
-            );
+            changed |= application.observe_policy(crate::privacy::observed_profile_policy(
+                privacy,
+                source_id,
+                observed_at,
+                camera.config.recording_mode,
+                self.runtime_profiles
+                    .active_camera_override(&application.camera_id),
+            ));
         }
         if application.state != RuntimeApplicationState::Applied || !writer_failed {
             return changed;

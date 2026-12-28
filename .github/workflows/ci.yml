@@ -898,7 +898,9 @@ jobs:
             cargo test --locked -p keeppeek --lib "${features[@]}" "$DURABLE_STATE_TESTS" \
               -- --test-threads=2 "${post_merge_tests[@]}" 2>&1 | tee rust-test-results.log
             cargo test --locked -p keeppeek --lib "${features[@]}" \
-              -- --test-threads=1 runtime_profile_ webrtc:: config::tests:: 2>&1 | tee -a rust-test-results.log
+              -- --test-threads=1 runtime_profile_ config::tests:: 2>&1 | tee -a rust-test-results.log
+            cargo test --locked -p keeppeek-webrtc --lib \
+              -- --test-threads=1 2>&1 | tee -a rust-test-results.log
             cargo test --locked -p keeppeek --test tui_terminal "${features[@]}" \
               -- --test-threads=1 2>&1 | tee -a rust-test-results.log
             cargo test --locked -p test-camera --test tui_recording_continuity \

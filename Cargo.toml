@@ -10,9 +10,11 @@ members = [
   "crates/isapi",
   "crates/keeppeek-client",
   "crates/keeppeek-event-forwarder",
+  "crates/keeppeek-media-core",
   "crates/keeppeek-proto",
   "crates/keeppeek-supervisor",
   "crates/keeppeek-tui",
+  "crates/keeppeek-webrtc",
   "crates/mp4",
   "crates/onvif/onvif",
   "crates/onvif/schema",
@@ -67,9 +69,11 @@ isapi = { path = "crates/isapi", version = "0.1.0" }
 tapo = { path = "crates/tapo", version = "0.1.0" }
 keeppeek-client = { path = "crates/keeppeek-client", version = "0.1.0" }
 keeppeek-event-forwarder = { path = "crates/keeppeek-event-forwarder", version = "0.1.0" }
+keeppeek-media-core = { path = "crates/keeppeek-media-core", version = "0.1.0" }
 keeppeek-proto = { path = "crates/keeppeek-proto", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
 keeppeek-tui = { path = "crates/keeppeek-tui", version = "0.1.0" }
+keeppeek-webrtc = { path = "crates/keeppeek-webrtc", version = "0.1.0" }
 rallocator = "0.6.0"
 plurality = "0.2.6"
 digest_auth = { version = "0.3.1", default-features = false }
@@ -263,9 +267,11 @@ hap-video = { workspace = true }
 isapi = { workspace = true }
 keeppeek-client = { workspace = true }
 keeppeek-event-forwarder = { workspace = true }
+keeppeek-media-core = { workspace = true }
 keeppeek-proto = { workspace = true }
 keeppeek-supervisor = { workspace = true }
 keeppeek-tui = { workspace = true }
+keeppeek-webrtc = { workspace = true }
 rallocator = { workspace = true }
 seismograph = { version = "0.7.0", features = ["monitor"] }
 mp4 = { path = "crates/mp4" }
@@ -291,8 +297,6 @@ serde_json = { version = "1.0.157" }
 socket2 = { version = "0.6", features = ["all"] }
 time = { version = "0.3", features = ["macros"] }
 sha1 = { version = "0.11.0" }
-# TODO: Switch str0m and str0m-apple-crypto back to crates.io once a release > 0.26.0 ships Rtc::recycle (algesten/str0m#1173).
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 turso = { workspace = true }
@@ -319,10 +323,6 @@ rustix = { version = "=1.1.6", features = ["process", "fs"] }
 rustix = { version = "=1.1.6", features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
-  "wincrypto-dimpl",
-] }
 windows = { version = "0.62.2", features = [
   "Win32_System_WindowsProgramming",
   "Win32_Foundation",
@@ -338,17 +338,9 @@ windows = { version = "0.62.2", features = [
 ] }
 windows-service = { version = "0.8.0", default-features = false }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m-apple-crypto = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
-  "openssl-dimpl",
-] }
-
 [dev-dependencies]
+keeppeek-webrtc = { workspace = true, features = ["test-support"] }
+str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = [
   "alloc",
   "fast",

@@ -43,10 +43,11 @@ pub(in crate::server) mod commit_fault {
     static ARMED: Mutex<Vec<(Path, String, String)>> = Mutex::new(Vec::new());
 
     pub(in crate::server) fn arm(path: Path, namespace: &str, key: &str) {
-        ARMED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((path, namespace.to_owned(), key.to_owned()));
+        ARMED.lock().unwrap_or_else(PoisonError::into_inner).push((
+            path,
+            namespace.to_owned(),
+            key.to_owned(),
+        ));
     }
 
     pub(in crate::server) fn take(path: Path, namespace: &str, key: &str) -> bool {

@@ -4,7 +4,7 @@ pub mod app;
 pub mod backup;
 pub mod battery_wake;
 #[doc(hidden)]
-pub mod buffer_pool;
+pub use keeppeek_media_core::buffer_pool;
 pub mod camera_catalog;
 pub(crate) mod camera_database;
 pub mod camera_debug;
@@ -21,7 +21,7 @@ mod isapi;
 pub mod keeppeek;
 pub mod logging;
 pub mod mcp;
-mod media_time;
+pub use keeppeek_media_core::media_time;
 pub(crate) mod metrics;
 #[doc(hidden)]
 pub mod notifications;
@@ -41,4 +41,4 @@ pub mod tapo;
 pub mod test_support;
 pub mod tui;
 pub mod usage_reporting;
-pub mod webrtc;
+pub use keeppeek_webrtc as webrtc;

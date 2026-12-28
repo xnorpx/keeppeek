@@ -2382,9 +2382,11 @@ dependencies = [
  "jsonwebtoken",
  "keeppeek-client",
  "keeppeek-event-forwarder",
+ "keeppeek-media-core",
  "keeppeek-proto",
  "keeppeek-supervisor",
  "keeppeek-tui",
+ "keeppeek-webrtc",
  "mime",
  "mp4",
  "native-tls",
@@ -2419,7 +2421,6 @@ dependencies = [
  "sha2",
  "socket2",
  "str0m",
- "str0m-apple-crypto",
  "subtle",
  "sysinfo",
  "tapo",
@@ -2474,6 +2475,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "keeppeek-media-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "keeppeek-proto",
+ "prost",
+ "retina",
+ "rouille",
+ "sad-chrono",
+ "sad-chrono-tz",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "keeppeek-proto"
 version = "0.1.0"
 dependencies = [
@@ -2511,6 +2531,35 @@ dependencies = [
  "clap",
  "crossterm",
  "ratatui",
+]
+
+[[package]]
+name = "keeppeek-webrtc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "audio-transcode",
+ "bytes",
+ "crossbeam-channel",
+ "hdrhistogram",
+ "keeppeek-media-core",
+ "keeppeek-proto",
+ "mp4",
+ "network-interface",
+ "plurality",
+ "polling",
+ "prost",
+ "prost-types",
+ "rand 0.10.4",
+ "retina",
+ "sad-chrono",
+ "serde",
+ "serde_json",
+ "socket2",
+ "str0m",
+ "str0m-apple-crypto",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
