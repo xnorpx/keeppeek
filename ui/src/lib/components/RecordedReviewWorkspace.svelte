@@ -752,7 +752,7 @@
 		>{/if}
 	<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
 		{#each ids as cameraId (cameraId)}
-			{@const entry = selections.get(cameraId)}
+			{const entry = $derived(selections.get(cameraId))}
 			<RecordedReviewTile
 				bind:this={tileHandles[cameraId]}
 				onremove={() => removeCamera(cameraId)}

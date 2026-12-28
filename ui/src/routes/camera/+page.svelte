@@ -1210,7 +1210,7 @@
 					{/if}
 				</div>
 			{:else}
-				{@const resolvedDetails = details}
+				{const resolvedDetails = $derived(details)}
 				{#if isBatteryCamera && privacyStatus?.active !== true && mobileMode === 'live'}
 					<div
 						data-mobile-camera-battery
@@ -1576,20 +1576,22 @@
 				{/if}
 				<div class="mt-4 grid gap-2 border-t border-hairline pt-4 lg:grid-cols-4 sm:grid-cols-2">
 					{#each alignCameraDetections(cameraDetails.motion_detection, cameraDetails.camera.event_types) as item (item.detection_type)}
-						{@const label = detectionLabel(item.detection_type)}
-						{@const busy = Boolean(updatingDetections[item.detection_type])}
-						{@const itemError = detectionErrors[item.detection_type] ?? item.error}
-						{@const statusText = !item.supported
-							? 'Not available'
-							: !item.controllable
-								? 'Events only'
-								: busy
-									? 'Updating'
-									: item.enabled === true
-										? 'Enabled'
-										: item.enabled === false
-											? 'Disabled'
-											: 'Available'}
+						{const label = $derived(detectionLabel(item.detection_type))}
+						{const busy = $derived(Boolean(updatingDetections[item.detection_type]))}
+						{const itemError = $derived(detectionErrors[item.detection_type] ?? item.error)}
+						{const statusText = $derived(
+							!item.supported
+								? 'Not available'
+								: !item.controllable
+									? 'Events only'
+									: busy
+										? 'Updating'
+										: item.enabled === true
+											? 'Enabled'
+											: item.enabled === false
+												? 'Disabled'
+												: 'Available'
+						)}
 						<div
 							data-detection-type={item.detection_type}
 							data-detection-supported={item.supported}

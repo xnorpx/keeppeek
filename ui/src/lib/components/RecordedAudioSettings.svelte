@@ -205,15 +205,13 @@
 				{#if live}<div id={`${helpId}-saved-latency`} role="status">
 						{#if parsed.settings}
 							{#each ['main', 'sub'] as stream}
-								{@const offset = effectiveRecordedAudioOffset(
-									parsed.settings,
-									stream === 'main' ? 'main' : 'sub'
+								{const offset = $derived(
+									effectiveRecordedAudioOffset(parsed.settings, stream === 'main' ? 'main' : 'sub')
 								)}
 								{#if offset < 0}
-									{@const name = stream === 'main' ? 'Main' : 'Sub'}
-									{@const savedOffset = effectiveRecordedAudioOffset(
-										saved.settings,
-										stream === 'main' ? 'main' : 'sub'
+									{const name = $derived(stream === 'main' ? 'Main' : 'Sub')}
+									{const savedOffset = $derived(
+										effectiveRecordedAudioOffset(saved.settings, stream === 'main' ? 'main' : 'sub')
 									)}
 									<p class="text-warning text-xs leading-5">
 										{#if offset === savedOffset}

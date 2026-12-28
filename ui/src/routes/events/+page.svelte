@@ -1832,7 +1832,9 @@
 					aria-label="Time window presets"
 				>
 					{#each [{ id: 'day', label: 'Today' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }] as preset (preset.id)}
-						{@const active = preset.id === 'day' ? isToday : activeWindowPreset === preset.id}
+						{const active = $derived(
+							preset.id === 'day' ? isToday : activeWindowPreset === preset.id
+						)}
 						<button
 							type="button"
 							aria-pressed={active}
@@ -1931,14 +1933,15 @@
 					onchange={(event) => updateFilters({ type: event.currentTarget.value || null })}
 				>
 					{#each eventKinds as kind (kind)}
-						{@const canonical = normalizeDetectionType(kind)}
-						{@const supported =
+						{const canonical = $derived(normalizeDetectionType(kind))}
+						{const supported = $derived(
 							!canonical ||
-							!supportedKinds ||
-							supportedKinds.has(canonical) ||
-							availableTypes.includes(kind) ||
-							filters.type === kind}
-						{@const label = detectionLabel(kind)}
+								!supportedKinds ||
+								supportedKinds.has(canonical) ||
+								availableTypes.includes(kind) ||
+								filters.type === kind
+						)}
+						{const label = $derived(detectionLabel(kind))}
 						<option value={kind === 'all' ? '' : kind} disabled={!supported}>
 							{supported ? label : `${label} (unavailable)`}
 						</option>

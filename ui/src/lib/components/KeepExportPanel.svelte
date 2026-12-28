@@ -1094,8 +1094,9 @@
 						class="flex flex-wrap items-center gap-3 rounded-sm border border-activity/45 bg-activity/5 px-3 py-2 text-xs text-text-muted"
 					>
 						{#if activeStartFoldCandidates.length > 1}
-							{@const selectedStartOffset =
-								startFoldOffsetMs ?? timeZoneOffsetMs(range.startMs, effectiveTimeZone)}
+							{const selectedStartOffset = $derived(
+								startFoldOffsetMs ?? timeZoneOffsetMs(range.startMs, effectiveTimeZone)
+							)}
 							<div class="flex items-center gap-1.5" role="group" aria-label="FROM DST occurrence">
 								<span class="font-mono text-2xs text-text-faint">FROM offset</span>
 								{#each activeStartFoldCandidates as candidate (candidate.offsetMs)}
@@ -1114,8 +1115,9 @@
 							</div>
 						{/if}
 						{#if activeEndFoldCandidates.length > 1}
-							{@const selectedEndOffset =
-								endFoldOffsetMs ?? timeZoneOffsetMs(range.endMs, effectiveTimeZone)}
+							{const selectedEndOffset = $derived(
+								endFoldOffsetMs ?? timeZoneOffsetMs(range.endMs, effectiveTimeZone)
+							)}
 							<div class="flex items-center gap-1.5" role="group" aria-label="TO DST occurrence">
 								<span class="font-mono text-2xs text-text-faint">TO offset</span>
 								{#each activeEndFoldCandidates as candidate (candidate.offsetMs)}

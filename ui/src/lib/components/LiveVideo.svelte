@@ -881,8 +881,12 @@
 	bind:this={container}
 	role="group"
 	onpointerdown={handleContainerPointerDown}
-	class="relative {digitalZoom ? 'bg-ground' : 'bg-video'} {className}"
-	class:media-framed={mediaAspectRatio !== undefined}
+	class={[
+		'relative',
+		digitalZoom ? 'bg-ground' : 'bg-video',
+		className,
+		{ 'media-framed': mediaAspectRatio !== undefined }
+	]}
 	style={matchVideoAspectRatio && videoAspectRatio !== null
 		? `aspect-ratio: ${videoAspectRatio}`
 		: undefined}

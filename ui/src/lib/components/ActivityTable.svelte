@@ -44,7 +44,9 @@
 				</thead>
 				<tbody>
 					{#each rows as row (`${title}-${row.key}-${row.isUnknown}`)}
-						{@const link = buildEventsDrilldownHref(summary, filter, rowOverride(row), eventsPath)}
+						{const link = $derived(
+							buildEventsDrilldownHref(summary, filter, rowOverride(row), eventsPath)
+						)}
 						<tr class="border-b border-border/60">
 							<th scope="row" class="py-1.5 pr-3 font-normal">
 								{row.label}

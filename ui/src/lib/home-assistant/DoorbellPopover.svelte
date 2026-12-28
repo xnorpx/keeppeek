@@ -52,8 +52,7 @@
 			{#each quickReplies as reply (reply.id)}
 				<button
 					type="button"
-					class="popover-item"
-					class:sent={sentId === `reply:${reply.id}`}
+					class={['popover-item', { sent: sentId === `reply:${reply.id}` }]}
 					onclick={() => trigger('reply', reply.id)}
 				>
 					{sentId === `reply:${reply.id}` ? 'Sent' : reply.label}
@@ -67,8 +66,7 @@
 			{#each chimes as chime (chime.id)}
 				<button
 					type="button"
-					class="popover-item"
-					class:sent={sentId === `chime:${chime.id}`}
+					class={['popover-item', { sent: sentId === `chime:${chime.id}` }]}
 					onclick={() => trigger('chime', chime.id)}
 				>
 					{sentId === `chime:${chime.id}` ? 'Playing' : chime.label}

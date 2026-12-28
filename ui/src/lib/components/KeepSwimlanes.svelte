@@ -329,7 +329,9 @@
 				</div>
 			{:else}
 				{#each laneData as lane (lane.camera.id)}
-					{@const laneWindow = window.lanes.find((item) => item.cameraId === lane.camera.id)}
+					{const laneWindow = $derived(
+						window.lanes.find((item) => item.cameraId === lane.camera.id)
+					)}
 					<div
 						data-swimlane={lane.camera.id}
 						class="grid h-11 grid-cols-[150px_minmax(0,1fr)] border-b border-hairline last:border-b-0"

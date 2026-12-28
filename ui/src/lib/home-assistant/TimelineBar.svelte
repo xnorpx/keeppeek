@@ -203,8 +203,8 @@
 		onkeydown={handleTrackKeydown}
 	>
 		{#each ranges as range (`${range.startMs}-${range.endMs}`)}
-			{@const left = clampPct(((range.startMs - startMs) / spanMs) * 100)}
-			{@const right = clampPct(((range.endMs - startMs) / spanMs) * 100)}
+			{const left = $derived(clampPct(((range.startMs - startMs) / spanMs) * 100))}
+			{const right = $derived(clampPct(((range.endMs - startMs) / spanMs) * 100))}
 			<div
 				class="coverage-segment"
 				style:left={`${left}%`}
@@ -212,7 +212,7 @@
 			></div>
 		{/each}
 		{#each events as marker (marker.eventId)}
-			{@const left = clampPct(((marker.startMs - startMs) / spanMs) * 100)}
+			{const left = $derived(clampPct(((marker.startMs - startMs) / spanMs) * 100))}
 			<div
 				class={`event-marker ${eventClass(marker.eventType)}`}
 				style:left={`${left}%`}

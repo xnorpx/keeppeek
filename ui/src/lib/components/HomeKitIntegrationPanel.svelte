@@ -546,10 +546,14 @@
 			>
 				<div class="flex items-center gap-2.5">
 					<span
-						class:!bg-healthy={summaryStatusTone === 'healthy'}
-						class:!bg-activity={summaryStatusTone === 'activity'}
-						class:!bg-destructive={summaryStatusTone === 'destructive'}
-						class="size-2 shrink-0 rounded-full bg-text-faint"
+						class={[
+							'size-2 shrink-0 rounded-full bg-text-faint',
+							{
+								'!bg-healthy': summaryStatusTone === 'healthy',
+								'!bg-activity': summaryStatusTone === 'activity',
+								'!bg-destructive': summaryStatusTone === 'destructive'
+							}
+						]}
 					></span>
 					<h3 id="homekit-integration-heading" class="text-lg leading-[22px] font-semibold">
 						Apple HomeKit
@@ -659,10 +663,15 @@
 					{:else}
 						<div class="space-y-2.5">
 							{#each integration.status.cameras as camera (camera.profile_identity)}
-								{@const camConfig = integration.configuration.cameras[camera.profile_identity]}
-								{@const isRevealed =
-									revealedSetup?.reveal.profile_identity === camera.profile_identity}
-								{@const isConfirmingReset = confirmingResetIdentity === camera.profile_identity}
+								{const camConfig = $derived(
+									integration.configuration.cameras[camera.profile_identity]
+								)}
+								{const isRevealed = $derived(
+									revealedSetup?.reveal.profile_identity === camera.profile_identity
+								)}
+								{const isConfirmingReset = $derived(
+									confirmingResetIdentity === camera.profile_identity
+								)}
 								<div
 									class="rounded-sm border border-hairline bg-raised/35 p-3.5"
 									data-homekit-camera={camera.profile_identity}
@@ -1031,8 +1040,8 @@
 					{:else}
 						<div class="space-y-3">
 							{#each cameraIdentitiesInOrder as identity (identity)}
-								{@const camStatus = cameraStatusFor(identity)}
-								{@const camDraft = draft.cameras[identity]}
+								{const camStatus = $derived(cameraStatusFor(identity))}
+								{const camDraft = $derived(draft.cameras[identity])}
 								{#if camDraft}
 									<div class="rounded-sm border border-hairline bg-surface p-3.5">
 										<div class="mb-3 flex flex-wrap items-center justify-between gap-2">

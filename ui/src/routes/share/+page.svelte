@@ -341,8 +341,9 @@
 				>
 			</div>
 		{:else if access}
-			{@const isServiceUnavailable =
-				view.kind === 'session' && view.value.status === 'service_unavailable'}
+			{const isServiceUnavailable = $derived(
+				view.kind === 'session' && view.value.status === 'service_unavailable'
+			)}
 			<section
 				class="flex min-h-[24rem] flex-col justify-center gap-5 rounded-md border border-input bg-card p-6 md:p-8"
 				aria-labelledby="guest-access-heading"

@@ -165,7 +165,7 @@
 				<legend class="font-medium">Feature tags (Working / Not working / N/A)</legend>
 				<div class="grid gap-2 sm:grid-cols-2">
 					{#each DISCUSSION_FEATURE_ITEMS as item (item.key)}
-						{@const state = draft.features[item.key]}
+						{const state = $derived(draft.features[item.key])}
 						<div
 							class="flex items-center justify-between gap-2 rounded-sm border border-hairline bg-raised px-2.5 py-2"
 						>

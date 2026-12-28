@@ -383,17 +383,21 @@
 
 <figure
 	bind:this={tileElement}
-	class="video-tile"
-	class:compact
-	class:controls-always={controlsMode === 'always'}
-	class:controls-never={controlsMode === 'never'}
+	class={[
+		'video-tile',
+		{
+			compact,
+			'controls-always': controlsMode === 'always',
+			'controls-never': controlsMode === 'never'
+		}
+	]}
 >
 	<div bind:this={viewportElement} class="video-surface" style:aspect-ratio={computedRatio}>
 		<div bind:this={layerElement} class="video-layer">
 			<video
 				bind:this={video}
 				aria-label={`Live video: ${title}`}
-				class:cover={fit === 'cover'}
+				class={{ cover: fit === 'cover' }}
 				autoplay
 				muted
 				playsinline
@@ -417,7 +421,7 @@
 			></video>
 		</div>
 		{#if rtpAudioStream}
-			<audio bind:this={audioElement} autoplay></audio>
+			<audio bind:this={audioElement}></audio>
 		{/if}
 		{#if capabilities?.privacyActive}
 			<div class="privacy-overlay" role="status">
@@ -456,7 +460,7 @@
 		{#if badges.length > 0 && !compact}
 			<div class="badge-row">
 				{#each badges as badge, index (`${index}:${badge.label}`)}
-					<span class="entity-badge" class:active={badge.active}>
+					<span class={['entity-badge', { active: badge.active }]}>
 						{badge.label}: {badge.value}
 					</span>
 				{/each}
@@ -511,8 +515,7 @@
 				{#if canAudio}
 					<button
 						type="button"
-						class="hud-button"
-						class:active={unmuted}
+						class={['hud-button', { active: unmuted }]}
 						aria-label={unmuted ? `Mute ${title}` : `Unmute ${title}`}
 						title={unmuted ? 'Mute audio' : 'Unmute audio'}
 						onclick={(event) => {
@@ -540,8 +543,7 @@
 				{#if canTalkback}
 					<button
 						type="button"
-						class="hud-button"
-						class:active={talkbackActive}
+						class={['hud-button', { active: talkbackActive }]}
 						aria-label={isHalfDuplex ? `Hold to talk to ${title}` : `Toggle talkback on ${title}`}
 						aria-pressed={talkbackActive}
 						title={isHalfDuplex ? 'Hold to talk' : 'Toggle talkback'}
@@ -557,8 +559,7 @@
 				{#if hasDoorbell}
 					<button
 						type="button"
-						class="hud-button"
-						class:active={doorbellOpen}
+						class={['hud-button', { active: doorbellOpen }]}
 						aria-label={`Doorbell actions for ${title}`}
 						title="Quick replies & chimes"
 						onclick={(event) => {
@@ -573,8 +574,7 @@
 				{#if canPtz}
 					<button
 						type="button"
-						class="hud-button"
-						class:active={ptzOpen}
+						class={['hud-button', { active: ptzOpen }]}
 						aria-label={`PTZ controls for ${title}`}
 						title="PTZ controls"
 						onclick={(event) => {
@@ -664,7 +664,7 @@
 			{#if actions.length > 0 && !compact}
 				<div class="tile-actions">
 					{#each actions as action, index (`${index}:${action.label}:${action.action}`)}
-						{@const Icon = actionIcon(action.icon)}
+						{const Icon = $derived(actionIcon(action.icon))}
 						<button
 							type="button"
 							class="action-chip"
@@ -681,7 +681,7 @@
 				</div>
 			{/if}
 			{#if showStatus}
-				<span class:live={playing && !playbackUrl} class="tile-status">
+				<span class={['tile-status', { live: playing && !playbackUrl }]}>
 					{playbackUrl
 						? 'Recorded'
 						: playing

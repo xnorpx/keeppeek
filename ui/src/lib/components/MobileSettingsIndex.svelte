@@ -91,7 +91,7 @@
 						class="divide-y divide-hairline overflow-hidden rounded-md border border-hairline bg-surface"
 					>
 						{#each administration as section (section.id)}
-							{@const rowStatus = status(section)}
+							{const rowStatus = $derived(status(section))}
 							<a
 								href={section.href}
 								class="flex h-[44px] items-center gap-[11px] px-[14px] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
@@ -119,7 +119,7 @@
 						class="divide-y divide-hairline overflow-hidden rounded-md border border-hairline bg-surface"
 					>
 						{#each system as section (section.id)}
-							{@const rowStatus = status(section)}
+							{const rowStatus = $derived(status(section))}
 							<a
 								href={section.href}
 								class="flex h-[44px] items-center gap-2 px-[14px] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"

@@ -291,7 +291,7 @@
 			<span>PATH</span><span>HOLDS</span><span>DEVICE</span><span>STATUS</span>
 		</div>
 		{#each [[evidence.activeWriter.path, 'Active MP4 files'], [evidence.archive.path, 'Finalized archive'], [config.storage.recording_catalog_path, 'Catalog and events'], [config.storage.event_thumbnail_path, 'Event thumbnails']] as row (`${row[0]}-${row[1]}`)}
-			{@const disk = diskForPath(row[0])}
+			{const disk = $derived(diskForPath(row[0]))}
 			<div
 				class="grid gap-1 border-b border-hairline py-3 text-xs last:border-b-0 sm:grid-cols-[minmax(0,2fr)_minmax(8rem,0.8fr)_minmax(7rem,0.6fr)_minmax(6rem,0.5fr)] sm:items-center sm:gap-4"
 			>

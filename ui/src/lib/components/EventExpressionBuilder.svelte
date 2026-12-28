@@ -397,8 +397,8 @@
 			</select>
 
 			{#if node.predicate.kind === 'camera_ids' || node.predicate.kind === 'group_ids' || node.predicate.kind === 'event_types' || node.predicate.kind === 'zones' || node.predicate.kind === 'producer_ids' || node.predicate.kind === 'model_ids'}
-				{@const listPred = node.predicate}
-				{@const fieldKey = csvKey(path, listPred.kind)}
+				{const listPred = $derived(node.predicate)}
+				{const fieldKey = $derived(csvKey(path, listPred.kind))}
 				<input
 					type="text"
 					aria-label={`${listPred.kind} values`}
@@ -409,7 +409,7 @@
 					onblur={() => clearCsvDraft(path, listPred.kind)}
 				/>
 			{:else if node.predicate.kind === 'time_range'}
-				{@const rangePred = node.predicate}
+				{const rangePred = $derived(node.predicate)}
 				<input
 					type="datetime-local"
 					aria-label="UTC start time"
@@ -435,7 +435,7 @@
 				/>
 				<span class="font-mono text-[11px] text-muted-foreground">UTC</span>
 			{:else if node.predicate.kind === 'origins'}
-				{@const originPred = node.predicate}
+				{const originPred = $derived(node.predicate)}
 				<select
 					aria-label="Event origin value"
 					value={originPred.values[0] ?? 'keeppeek'}
@@ -450,7 +450,7 @@
 					<option value="camera">Camera native</option>
 				</select>
 			{:else if node.predicate.kind === 'confidence'}
-				{@const confPred = node.predicate}
+				{const confPred = $derived(node.predicate)}
 				<select
 					aria-label="Confidence operator"
 					value={confPred.operator}
@@ -479,7 +479,7 @@
 						})}
 				/>
 			{:else if node.predicate.kind === 'text'}
-				{@const textPred = node.predicate}
+				{const textPred = $derived(node.predicate)}
 				<select
 					aria-label="Indexed text field"
 					value={textPred.field ?? ''}
@@ -506,7 +506,7 @@
 						updatePredicate(path, { ...textPred, prefix: event.currentTarget.value })}
 				/>
 			{:else if node.predicate.kind === 'workflow'}
-				{@const wfPred = node.predicate}
+				{const wfPred = $derived(node.predicate)}
 				<select
 					aria-label="Workflow state"
 					value={wfPred.state}

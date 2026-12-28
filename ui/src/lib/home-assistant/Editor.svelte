@@ -327,9 +327,9 @@
 			{/each}
 		</datalist>
 		{#each sources as source, index (index)}
-			{@const caps = capabilityLabels(stringValue(source.source_id))}
-			{@const badges = sourceList(source, 'badges')}
-			{@const actions = sourceList(source, 'actions')}
+			{const caps = $derived(capabilityLabels(stringValue(source.source_id)))}
+			{const badges = $derived(sourceList(source, 'badges'))}
+			{const actions = $derived(sourceList(source, 'actions'))}
 			<fieldset class="source-editor">
 				<legend>Camera {index + 1}</legend>
 				<div class="input-action">
