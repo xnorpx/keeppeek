@@ -434,10 +434,6 @@ debug = "line-tables-only"
 # Skip dsymutil bundling on macOS. Windows MSVC writes separate PDB files by default.
 split-debuginfo = "unpacked"
 
-[profile.dev.package.turso_core]
-# Keep embedded SQLite fast enough for durable-state and rate-limit tests while workspace crates stay at O0.
-opt-level = 1
-
 [profile.bench]
 debug = true
 
