@@ -986,6 +986,7 @@ fn reconcile_component_fallback(
 
 fn seed_initial_snapshot(shared: &Arc<SharedWorkerState>, slot: &crate::slots::ComponentSlotState) {
     shared.update(|snapshot| {
+        snapshot.phase = ComponentPhase::Starting;
         snapshot.active_slot = slot.active.clone();
         snapshot.active_version = slot.active.as_ref().map(SlotId::version);
         snapshot.previous_slot = slot.previous.clone();
@@ -2365,6 +2366,16 @@ fn start_degraded_server_for_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed_initial_snapshot_marks_component_starting() {
+        let shared = Arc::new(SharedWorkerState::new(ComponentKind::Core));
+        assert_eq!(shared.snapshot().phase, ComponentPhase::Stopped);
+
+        seed_initial_snapshot(&shared, &crate::slots::ComponentSlotState::default());
+
+        assert_eq!(shared.snapshot().phase, ComponentPhase::Starting);
+    }
 
     #[test]
     fn signal_restart_clears_failed_phase_before_waiters_observe_it() {

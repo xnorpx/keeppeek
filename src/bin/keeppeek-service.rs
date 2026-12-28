@@ -228,6 +228,7 @@ mod service {
     ) -> StartupOutcome {
         let deadline = Instant::now() + Duration::from_millis(STARTUP_WAIT_TIMEOUT_MS);
         let mut checkpoint: u32 = 2;
+        let mut observed_non_stopped = false;
         while !stopping.load(Ordering::Acquire) {
             let core = supervisor.snapshot().core;
             match core.phase {
@@ -239,8 +240,9 @@ mod service {
                     );
                     return StartupOutcome::Degraded;
                 }
-                ComponentPhase::Stopped => return StartupOutcome::Stopped,
-                _ => {}
+                ComponentPhase::Stopped if observed_non_stopped => return StartupOutcome::Stopped,
+                ComponentPhase::Stopped => {}
+                _ => observed_non_stopped = true,
             }
             if Instant::now() >= deadline {
                 error!(
