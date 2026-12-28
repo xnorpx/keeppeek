@@ -2099,3 +2099,96 @@ fn unhealthy_http_server_triggers_automatic_downgrade_during_and_after_probation
     drop(mock_http);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn supervisor_start_never_reports_stopped_before_shutdown() {
+    let dir = temp_dir("startup-phase-starting");
+    let root = dir.join("supervisor");
+    let v1_bin = copy_test_exe_with_unique_tag(&dir, "startup-v1");
+
+    let store = SlotStore::new(&root);
+    let slot = store
+        .stage_local_binary(
+            ComponentKind::Core,
+            &v1_bin,
+            ReleaseVersion::new(0, 1, 0),
+            1_750_000_000,
+            1,
+        )
+        .unwrap();
+    store
+        .commit_healthy(ComponentKind::Core, &slot.slot_id)
+        .unwrap();
+
+    // 1. Healthy startup: immediate snapshot after start() must not be Stopped.
+    let mut cfg = SupervisorConfig::new(&root);
+    cfg.launch_policy.allow_local = true;
+    cfg.core.args = child_helper_args();
+    cfg.core.extra_env = vec![(CHILD_MODE_ENV.to_owned(), "healthy".to_owned())];
+
+    let mut handle = SupervisorHandle::start(cfg).expect("supervisor must start");
+    let immediate = handle.snapshot().core.phase;
+    assert_ne!(
+        immediate,
+        ComponentPhase::Stopped,
+        "freshly started supervisor must report Starting (or later), never Stopped"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let phase = handle.snapshot().core.phase;
+        assert_ne!(
+            phase,
+            ComponentPhase::Stopped,
+            "active supervisor must never observe Stopped before stop() is called"
+        );
+        if phase == ComponentPhase::Running {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for Running");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    handle.stop();
+    assert_eq!(handle.snapshot().core.phase, ComponentPhase::Stopped);
+
+    // 2. Failing startup into degraded mode: immediate snapshot is Starting and transitions to Failed, never Stopped.
+    let mut degraded_cfg = SupervisorConfig::new(&root);
+    degraded_cfg.launch_policy.allow_local = true;
+    degraded_cfg.core.args = child_helper_args();
+    degraded_cfg.core.extra_env = vec![(CHILD_MODE_ENV.to_owned(), "panic_immediately".to_owned())];
+    degraded_cfg.core.restart_backoff_ms = 20;
+
+    let mut degraded_handle =
+        SupervisorHandle::start(degraded_cfg).expect("degraded supervisor must start");
+    assert_ne!(
+        degraded_handle.snapshot().core.phase,
+        ComponentPhase::Stopped,
+        "freshly started failing supervisor must not report Stopped"
+    );
+
+    let fail_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let phase = degraded_handle.snapshot().core.phase;
+        assert_ne!(
+            phase,
+            ComponentPhase::Stopped,
+            "failing supervisor must transition to Failed, never Stopped"
+        );
+        if phase == ComponentPhase::Failed {
+            break;
+        }
+        assert!(
+            Instant::now() < fail_deadline,
+            "timed out waiting for Failed"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    degraded_handle.stop();
+    assert_eq!(
+        degraded_handle.snapshot().core.phase,
+        ComponentPhase::Stopped
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
