@@ -6,7 +6,8 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17 0-5,7-23 * * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -489,7 +490,9 @@ jobs:
     name: Main UI E2E (macos-latest)
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
-      ((github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      ((github.event_name == 'schedule' &&
+        github.ref == 'refs/heads/main' &&
+        github.event.schedule == '17 6 * * *') ||
        (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx' &&
         (github.event_name == 'workflow_dispatch' ||
          (github.event_name == 'workflow_run' &&
@@ -596,6 +599,8 @@ jobs:
     steps:
       - name: Require every extended main suite
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
           SLOW_RUST_RESULT: ${{ needs.slow-rust.result }}
           RUST_COVERAGE_RESULT: ${{ needs.rust-coverage.result }}
           PLATFORM_RUST_RESULT: ${{ needs.platform-rust.result }}
@@ -608,4 +613,8 @@ jobs:
           test "$PLATFORM_RUST_RESULT" = success
           test "$PLATFORM_UI_BUILD_RESULT" = success
           test "$PLATFORM_UI_RESULT" = success
-          test "$MACOS_UI_RESULT" = success
+          if [[ "$EVENT_NAME" == "schedule" && "$SCHEDULE" != "17 6 * * *" ]]; then
+            test "$MACOS_UI_RESULT" = success -o "$MACOS_UI_RESULT" = skipped
+          else
+            test "$MACOS_UI_RESULT" = success
+          fi

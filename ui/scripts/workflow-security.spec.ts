@@ -48,7 +48,6 @@ const dependabotPullRequestJobs = new Set([
 	'ci.yml:fmt',
 	'ci.yml:godzilla',
 	'ci.yml:rust-compatibility-gate',
-	'ci.yml:ui-unit-bun',
 	'ci.yml:ui-e2e',
 	'ci.yml:ui-playback-performance',
 	'ci.yml:home-assistant-container',
@@ -313,5 +312,28 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 				`${fileName} must schedule at most 1 macOS runner job`
 			).toBeLessThanOrEqual(1);
 		}
+	});
+
+	it('keeps PR required Linux and Windows gates independent of post-merge macOS runners', () => {
+		const ci = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
+		) as WorkflowDocument;
+		expect(ci.jobs?.macos?.if).toBe("github.event_name == 'push'");
+		expect(ci.jobs?.['rust-test-windows-main']?.if).toBe("github.event_name == 'push'");
+		const gate = ci.jobs?.['rust-compatibility-gate'];
+		const gateNeeds = Array.isArray(gate?.needs) ? gate.needs : gate?.needs ? [gate.needs] : [];
+		expect(gateNeeds).not.toContain('macos');
+		expect(gate?.strategy?.matrix?.os).toEqual(['ubuntu-latest', 'windows-latest']);
+		expect(ci.jobs?.['ui-unit-bun']).toBeUndefined();
+		const mainGateNeeds = ci.jobs?.['main-release-gate']?.needs;
+		expect(Array.isArray(mainGateNeeds) ? mainGateNeeds : []).toContain('macos');
+		expect(Array.isArray(mainGateNeeds) ? mainGateNeeds : []).toContain('rust-test-windows-main');
+
+		const mainWorkflow = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'main.yml'), 'utf8')
+		) as WorkflowDocument;
+		expect(String(mainWorkflow.jobs?.['macos-ui-e2e']?.if ?? '')).toContain(
+			"github.event.schedule == '17 6 * * *'"
+		);
 	});
 });

@@ -204,6 +204,8 @@ jobs:
           components: clippy
       - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -270,6 +272,8 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
@@ -344,6 +348,8 @@ jobs:
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/setup-ffmpeg
       - name: Install latest Python dependencies
         working-directory: examples/object_detection_service
@@ -384,7 +390,7 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: true
       matrix:
@@ -395,12 +401,16 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
+      - if: github.event_name != 'push'
+        uses: ./.github/actions/setup-ffmpeg
       - name: Verify Windows storage ACL setup without module autoloading
         if: runner.os == 'Windows'
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -File .github/scripts/test-protect-test-directory.ps1
@@ -581,18 +591,112 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
+      - name: Run Windows PR Rust tests
+        if: runner.os == 'Windows' && github.event_name != 'push'
+        shell: bash
+        env:
+          DURABLE_STATE_TESTS: "server::state_store_durable::"
+        run: |
+          set -o pipefail
+          # ponytail: Run OS-targeted Windows PR tests on the same warm workspace as rust-build to avoid two extra cold-cache Windows compiles.
+          post_merge_tests=()
+          for test_filter in \
+            'storage::volumes::runtime::' \
+            'storage::catalog::maintenance::' \
+            'storage::catalog::locations::' \
+            'config::metadata::pending::' \
+            'server::state_store_durable::qualification::' \
+            'server::state_store_durable::tests::continuous_churn_reuses_disk_without_restart' \
+            'server::state_store_durable::tests::churn_holds_a_steady_disk_ceiling_and_reclaims_quota'; do
+            echo "Post-merge qualification: $test_filter"
+            post_merge_tests+=(--skip "$test_filter")
+          done
+          cargo test --locked -p keeppeek --lib "$DURABLE_STATE_TESTS" \
+            -- --test-threads=2 "${post_merge_tests[@]}" 2>&1 | tee rust-test-results.log
+          cargo test --locked -p keeppeek --lib \
+            -- --test-threads=1 runtime_profile_ \
+            volume_roots_reject_windows_devices_and_ambiguous_paths \
+            acknowledged_retirement_cleans_receipts_and_retries_without_media_deletion 2>&1 | tee -a rust-test-results.log
+          cargo test --locked -p keeppeek --test tui_terminal -- --test-threads=1 2>&1 | tee -a rust-test-results.log
+          cargo test --locked -p keeppeek-supervisor --lib -- --test-threads=1 2>&1 | tee -a rust-test-results.log
+          cargo test --locked -p test-camera --test tui_recording_continuity -- --test-threads=1 2>&1 | tee -a rust-test-results.log
+      - name: Upload Windows PR Rust test log
+        if: always() && runner.os == 'Windows' && github.event_name != 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rust-test-log-windows-latest-pr
+          path: rust-test-results.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   rust-test:
-    name: Rust Test (${{ matrix.os }}, ${{ matrix.suite }})
+    name: Rust Test (ubuntu-latest, ${{ matrix.suite }})
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-    runs-on: ${{ matrix.os }}
-    # ponytail: Allow 90m for Windows core (cold-cache full workspace nextest on main), 45m for Linux core and Windows durable-state, and 30m for Linux durable-state.
-    timeout-minutes: ${{ matrix.suite == 'core' && (matrix.os == 'windows-latest' && 90 || 45) || (matrix.os == 'windows-latest' && 45 || 30) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - suite: core-1/3
+            partition: count:1/3
+          - suite: core-2/3
+            partition: count:2/3
+          - suite: core-3/3
+            partition: count:3/3
+          - suite: durable-state
+            partition: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'core-1/3' }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: nextest
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: ui/.bun-version
+      - name: Install UI dependencies
+        working-directory: ui
+        run: bun install --no-save --registry=https://registry.npmjs.org/
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: Run Rust tests
+        id: rust-tests
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          PARTITION: ${{ matrix.partition }}
+        run: |
+          set -o pipefail
+          if [[ "$SUITE" == "durable-state" ]]; then
+            cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+          else
+            cargo nextest run --locked --workspace --lib --bins --tests --partition "$PARTITION" -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+          fi
+      - name: Upload Rust test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rust-test-log-ubuntu-latest-${{ matrix.suite }}
+          path: rust-test-results.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  rust-test-windows-main:
+    name: Rust Test (windows-latest, ${{ matrix.suite }})
+    needs: [changes]
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    # ponytail: Allow 90m for Windows core (cold-cache full workspace nextest on main) and 45m for durable-state.
+    timeout-minutes: ${{ matrix.suite == 'core' && 90 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
         suite: [core, durable-state]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -601,9 +705,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: windows-main-${{ matrix.suite }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
-        if: matrix.os == 'ubuntu-latest' || (matrix.os == 'windows-latest' && github.event_name == 'push' && matrix.suite == 'core')
+        if: matrix.suite == 'core'
         with:
           tool: nextest
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -618,46 +723,11 @@ jobs:
         shell: bash
         env:
           DURABLE_STATE_TESTS: "server::state_store_durable::"
-          CI_EVENT_NAME: ${{ github.event_name }}
+          SUITE: ${{ matrix.suite }}
         run: |
           set -o pipefail
-          threads=()
-          post_merge_tests=()
-          # Full Windows suites run on every push to main.
-          # Pull requests and merge groups run full Linux tests via nextest plus OS-targeted Windows tests.
-          if [[ "$RUNNER_OS" != "Linux" \
-            && "$CI_EVENT_NAME" != "push" \
-            && "${{ matrix.suite }}" == "durable-state" ]]; then
-            for test_filter in \
-              'storage::volumes::runtime::' \
-              'storage::catalog::maintenance::' \
-              'storage::catalog::locations::' \
-              'config::metadata::pending::' \
-              'server::state_store_durable::qualification::' \
-              'server::state_store_durable::tests::continuous_churn_reuses_disk_without_restart' \
-              'server::state_store_durable::tests::churn_holds_a_steady_disk_ceiling_and_reclaims_quota'; do
-              echo "Post-merge qualification: $test_filter"
-              post_merge_tests+=(--skip "$test_filter")
-            done
-          fi
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            if [[ "${{ matrix.suite }}" == "durable-state" ]]; then
-              cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
-            else
-              cargo nextest run --locked --workspace --lib --bins --tests -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
-            fi
-          elif [[ "${{ matrix.suite }}" == "durable-state" ]]; then
-            threads=(--test-threads=2)
-            cargo test --locked -p keeppeek --lib "$DURABLE_STATE_TESTS" -- "${threads[@]}" "${post_merge_tests[@]}" 2>&1 | tee rust-test-results.log
-          elif [[ "$CI_EVENT_NAME" != "push" ]]; then
-            threads=(--test-threads=1)
-            cargo test --locked -p keeppeek --lib \
-              -- "${threads[@]}" runtime_profile_ \
-              volume_roots_reject_windows_devices_and_ambiguous_paths \
-              acknowledged_retirement_cleans_receipts_and_retries_without_media_deletion 2>&1 | tee rust-test-results.log
-            cargo test --locked -p keeppeek --test tui_terminal -- "${threads[@]}" 2>&1 | tee -a rust-test-results.log
-            cargo test --locked -p keeppeek-supervisor --lib -- "${threads[@]}" 2>&1 | tee -a rust-test-results.log
-            cargo test --locked -p test-camera --test tui_recording_continuity -- "${threads[@]}" 2>&1 | tee -a rust-test-results.log
+          if [[ "$SUITE" == "durable-state" ]]; then
+            cargo test --locked -p keeppeek --lib "$DURABLE_STATE_TESTS" -- --test-threads=2 2>&1 | tee rust-test-results.log
           else
             cargo nextest run --locked --workspace --lib --bins --tests -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           fi
@@ -665,7 +735,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rust-test-log-${{ matrix.os }}-${{ matrix.suite }}
+          name: rust-test-log-windows-latest-${{ matrix.suite }}
           path: rust-test-results.log
           if-no-files-found: ignore
           retention-days: 14
@@ -673,13 +743,9 @@ jobs:
   macos:
     name: macOS
     needs: [changes]
-    if: >-
-      github.event_name == 'push' ||
-      needs.changes.outputs.rust == 'true' ||
-      needs.changes.outputs.ui == 'true' ||
-      needs.changes.outputs.python == 'true'
+    if: github.event_name == 'push'
     runs-on: macos-latest
-    # ponytail: Run all macOS CI checks on one runner to avoid macOS arm64 pool contention; allow 90m for cold-cache main pushes.
+    # ponytail: Run all macOS CI checks post-merge on one runner to avoid macOS arm64 pool contention on PRs; allow 90m for cold-cache main pushes.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -826,13 +892,13 @@ jobs:
         (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
         github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
-    needs: [changes, rust-build, rust-test, macos]
+    needs: [changes, rust-build, rust-test, rust-test-windows-main]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Require platform Rust build and test jobs
         env:
@@ -841,20 +907,21 @@ jobs:
           RUST_CHANGED: ${{ needs.changes.outputs.rust }}
           RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
           RUST_TEST_RESULT: ${{ needs.rust-test.result }}
-          MACOS_RESULT: ${{ needs.macos.result }}
+          RUST_TEST_WINDOWS_MAIN_RESULT: ${{ needs.rust-test-windows-main.result }}
         run: |
-          if [[ "$MATRIX_OS" == "macos-latest" ]]; then
+          if [[ "$MATRIX_OS" == "ubuntu-latest" ]]; then
             if [[ "$EVENT_NAME" == "push" || "$RUST_CHANGED" == "true" ]]; then
-              test "$MACOS_RESULT" = success
+              test "$RUST_TEST_RESULT" = success
             else
-              test "$MACOS_RESULT" = success -o "$MACOS_RESULT" = skipped
+              test "$RUST_TEST_RESULT" = success -o "$RUST_TEST_RESULT" = skipped
             fi
-          elif [[ "$EVENT_NAME" == "push" || "$RUST_CHANGED" == "true" ]]; then
+          elif [[ "$EVENT_NAME" == "push" ]]; then
             test "$RUST_BUILD_RESULT" = success
-            test "$RUST_TEST_RESULT" = success
+            test "$RUST_TEST_WINDOWS_MAIN_RESULT" = success
+          elif [[ "$RUST_CHANGED" == "true" ]]; then
+            test "$RUST_BUILD_RESULT" = success
           else
             test "$RUST_BUILD_RESULT" = success -o "$RUST_BUILD_RESULT" = skipped
-            test "$RUST_TEST_RESULT" = success -o "$RUST_TEST_RESULT" = skipped
           fi
 
   windows-release-build:
@@ -1171,33 +1238,6 @@ jobs:
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         run: bun run build
 
-  ui-unit-bun:
-    name: UI (macos-latest)
-    if: >-
-      ${{ !cancelled() &&
-      github.repository == 'xnorpx/keeppeek' &&
-      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
-       (github.event_name == 'pull_request' &&
-        github.actor == 'dependabot[bot]' &&
-        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
-        github.event.pull_request.user.login == 'dependabot[bot]')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
-    needs: [changes, macos]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require macOS UI Bun unit tests
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          UI_CHANGED: ${{ needs.changes.outputs.ui }}
-          MACOS_RESULT: ${{ needs.macos.result }}
-        run: |
-          if [[ "$EVENT_NAME" == "push" || "$UI_CHANGED" == "true" ]]; then
-            test "$MACOS_RESULT" = success
-          else
-            test "$MACOS_RESULT" = success -o "$MACOS_RESULT" = skipped
-          fi
-
   ui-e2e-build:
     name: UI E2E Build
     needs: [changes]
@@ -1214,6 +1254,8 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
@@ -1249,6 +1291,8 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
@@ -1863,10 +1907,10 @@ jobs:
         godzilla,
         rust-build,
         rust-test,
+        rust-test-windows-main,
         macos,
         rust-compatibility-gate,
         ui-static,
-        ui-unit-bun,
         ui-gate,
         external-analysis-conformance,
         coverage,
@@ -1899,10 +1943,8 @@ jobs:
         godzilla,
         rust-build,
         rust-test,
-        macos,
         rust-compatibility-gate,
         ui-static,
-        ui-unit-bun,
         ui-e2e-build,
         ui-authentication-e2e-build,
         ui-e2e,
@@ -1943,16 +1985,13 @@ jobs:
               'Unused Dependencies',
               'Godzilla (No Tokio / Async)',
               'Rust Build (windows-latest)',
-              'Rust Test (ubuntu-latest, core)',
+              'Rust Test (ubuntu-latest, core-1/3)',
+              'Rust Test (ubuntu-latest, core-2/3)',
+              'Rust Test (ubuntu-latest, core-3/3)',
               'Rust Test (ubuntu-latest, durable-state)',
-              'Rust Test (windows-latest, core)',
-              'Rust Test (windows-latest, durable-state)',
-              'macOS',
               'Build & Test (ubuntu-latest)',
-              'Build & Test (macos-latest)',
               'Build & Test (windows-latest)',
               'UI (ubuntu-latest)',
-              'UI (macos-latest)',
               'UI E2E Build',
               'UI Authentication E2E Build',
               'UI E2E (1/4)',
