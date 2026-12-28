@@ -192,10 +192,8 @@ pub(super) fn exchange(
         .header("Accept", "application/json")
         .header("Content-Type", "application/x-www-form-urlencoded");
     if let Some(secret) = &config.client_secret {
-        builder = builder.header(
-            "Authorization",
-            encode_client_secret_basic(&config.client_id, secret),
-        );
+        let auth_header = encode_client_secret_basic(&config.client_id, secret);
+        builder = builder.header("Authorization", auth_header.as_str());
     }
     let request = builder
         .body(body)

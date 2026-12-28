@@ -345,4 +345,53 @@ mod tests {
         assert_eq!(row.get::<i64>(0)?, 0);
         Ok(())
     }
+
+    #[test]
+    fn dangling_tx_rolls_back_before_prepare_cached_and_cloned_connection() -> Result<()> {
+        let db = Builder::new_local(":memory:").build_sync()?;
+        let conn = db.connect()?;
+        let sibling = conn.clone();
+        conn.execute_sync("CREATE TABLE t (v INTEGER NOT NULL)", ())?;
+
+        {
+            let tx = conn.transaction_with_behavior_sync(TransactionBehavior::Immediate)?;
+            tx.execute_sync("INSERT INTO t (v) VALUES (?1)", [1_i64])?;
+        }
+
+        // Subsequent prepare_cached + execute on a cloned handle must roll back the dangling tx
+        // first so the new write persists independently in autocommit mode.
+        let insert = sibling.prepare_cached_sync("INSERT INTO t (v) VALUES (?1)")?;
+        insert.execute_sync([2_i64])?;
+
+        {
+            let tx = conn.transaction_with_behavior_sync(TransactionBehavior::Immediate)?;
+            tx.execute_sync("INSERT INTO t (v) VALUES (?1)", [3_i64])?;
+        }
+
+        // Running the cached statement directly must also resolve the second dangling tx.
+        let mut rows = insert.query_sync([4_i64])?;
+        while rows.next_sync()?.is_some() {}
+        drop(rows);
+
+        let mut rows = conn.query_sync("SELECT v FROM t ORDER BY v", ())?;
+        let mut values = Vec::new();
+        while let Some(row) = rows.next_sync()? {
+            values.push(row.get::<i64>(0)?);
+        }
+        assert_eq!(values, vec![2, 4]);
+        drop(rows);
+
+        // If `turso_core` is already back in autocommit when a dangling transaction drops,
+        // the next connection operation must clear `dangling_tx` instead of failing on ROLLBACK.
+        {
+            let tx = conn.transaction_with_behavior_sync(TransactionBehavior::Immediate)?;
+            tx.execute_sync("INSERT INTO t (v) VALUES (?1)", [5_i64])?;
+            tx.execute_sync("ROLLBACK", ())?;
+        }
+        assert!(conn.is_autocommit()?);
+        let mut rows = conn.query_sync("SELECT COUNT(*) FROM t", ())?;
+        let row = rows.next_sync()?.expect("count row must exist");
+        assert_eq!(row.get::<i64>(0)?, 2);
+        Ok(())
+    }
 }

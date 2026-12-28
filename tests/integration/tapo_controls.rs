@@ -777,12 +777,6 @@ struct TestHarness {
 
 impl TestHarness {
     fn start(cameras_toml: &str) -> (Self, McpHttpClient) {
-        if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_test_writer()
-                .try_init();
-        }
         let dir = std::env::temp_dir().join(format!("tapo-controls-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("config.toml");
@@ -1169,10 +1163,7 @@ impl WebRtcPeer {
 }
 
 fn peer_rtc_config() -> RtcConfig {
-    #[cfg(target_os = "macos")]
-    let provider = str0m_apple_crypto::default_provider();
-    #[cfg(not(target_os = "macos"))]
-    let provider = str0m::crypto::from_feature_flags();
+    let provider = keeppeek::webrtc::default_crypto_provider();
 
     RtcConfig::new()
         .set_crypto_provider(Arc::new(provider))

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -324,7 +324,7 @@ def measure_m4_cold_release() -> dict[str, Any]:
 
 def _touch_marker(path: Path, marker: str) -> bytes:
     original = path.read_bytes()
-    updated = original + f"\n// {marker}\n".encode("utf-8")
+    updated = original + f"\n// {marker}\n".encode()
     path.write_bytes(updated)
     return original
 
@@ -436,7 +436,7 @@ def measure_m6_tests_and_fast() -> dict[str, Any]:
         out["clippy_all_warm_err"] = err_clippy[-1500:]
 
     e_fast, rc_fast, fast_stdout = _run_timed(
-        ["cmd", "/c", r".\scripts\check-fast.bat"], capture=True
+        [sys.executable, str(REPOSITORY_ROOT / "scripts" / "check_fast.py")], capture=True
     )
     out["check_fast_wall_s"] = round(e_fast, 3)
     out["check_fast_rc"] = rc_fast
@@ -486,12 +486,14 @@ def main() -> int:
         help="Comma-separated list of metrics: m1,m2,m3,m4,m5,m6,m7,m8",
     )
     args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.label):
+        raise SystemExit(f"Invalid --label: {args.label!r}")
     wanted = {m.strip().lower() for m in args.metrics.split(",") if m.strip()}
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "label": args.label,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "timestamp_utc": datetime.now(UTC).isoformat(),
         "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
         "cargo": subprocess.check_output(["cargo", "--version"], text=True).strip(),
         "metrics": {},

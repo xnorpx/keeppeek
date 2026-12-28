@@ -189,6 +189,17 @@ pub fn resize_triangle(frame: &RgbFrame, target_width: u32, target_height: u32) 
     let src_h = frame.height as usize;
     let dst_w = target_width as usize;
     let dst_h = target_height as usize;
+    let src_bytes = expected_rgb_bytes(frame.width, frame.height)
+        .expect("source frame dimensions must fit in usize");
+    assert_eq!(
+        frame.pixels.len(),
+        src_bytes,
+        "source pixel buffer length must match dimensions"
+    );
+    let _ = expected_rgb_bytes(target_width, frame.height)
+        .expect("intermediate frame dimensions must fit in usize");
+    let _ = expected_rgb_bytes(target_width, target_height)
+        .expect("resized frame dimensions must fit in usize");
 
     let horiz = resample_horizontal(&frame.pixels, src_w, src_h, dst_w);
     let pixels = resample_vertical(&horiz, dst_w, src_h, dst_h);

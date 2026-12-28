@@ -14,11 +14,10 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-
-import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 UI_ROOT = REPOSITORY_ROOT / "ui"
@@ -27,6 +26,7 @@ UI_BUILD_DIR_ENV = "KEEPPEEK_UI_BUILD_DIR"
 UI_BUILD_STAMP_FILE = "ui-inputs.sha256"
 MAX_UI_TREE_DEPTH = 32
 UI_REQUIRED_INPUTS: tuple[str, ...] = (
+    "schemas",
     "ui/src",
     "ui/.bun-version",
     "ui/bunfig.toml",
@@ -475,6 +475,8 @@ def _run_rust_lane(
     # ponytail: Share one verified UI build across clippy (`dev` + `test` OUT_DIRs) and `cargo test`
     # via KEEPPEEK_PREBUILT_UI_DIR so Cargo never spawns duplicate `bun run build` runs or races `.svelte-kit`.
     cargo_env = {PREBUILT_UI_DIR_ENV: str(prebuilt_dir)}
+    if sys.platform == "darwin" and "CARGO_PROFILE_DEV_OPT_LEVEL" not in os.environ:
+        cargo_env["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
 
     clippy = _run_step(
         "Rust Clippy (--all --all-targets)",

@@ -42,12 +42,37 @@ pub(in crate::server) mod commit_fault {
 
     static ARMED: Mutex<Vec<(Path, String, String)>> = Mutex::new(Vec::new());
 
-    pub(in crate::server) fn arm(path: Path, namespace: &str, key: &str) {
+    #[must_use]
+    pub(in crate::server) struct Guard {
+        path: Path,
+        namespace: String,
+        key: String,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(index) = armed.iter().position(|(armed_path, armed_ns, armed_key)| {
+                *armed_path == self.path && armed_ns == &self.namespace && armed_key == &self.key
+            }) {
+                armed.swap_remove(index);
+            }
+        }
+    }
+
+    pub(in crate::server) fn arm(path: Path, namespace: &str, key: &str) -> Guard {
+        let namespace = namespace.to_owned();
+        let key = key.to_owned();
         ARMED.lock().unwrap_or_else(PoisonError::into_inner).push((
             path,
-            namespace.to_owned(),
-            key.to_owned(),
+            namespace.clone(),
+            key.clone(),
         ));
+        Guard {
+            path,
+            namespace,
+            key,
+        }
     }
 
     pub(in crate::server) fn take(path: Path, namespace: &str, key: &str) -> bool {

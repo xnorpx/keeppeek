@@ -55,8 +55,56 @@ impl Display for NamedTag<'_> {
     }
 }
 
+const MAX_HEADER_BYTES: usize = 8_192;
+
+fn has_disallowed_header_control_bytes(input: &str) -> bool {
+    input
+        .bytes()
+        .any(|b| (b < 0x20 && b != b'\t' && b != b'\n') || b == 0x7f)
+}
+
+fn has_disallowed_value_control_bytes(input: &str) -> bool {
+    input
+        .bytes()
+        .any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn validate_value_field(input: &str) -> Result<()> {
+    if input.len() > MAX_HEADER_BYTES || has_disallowed_value_control_bytes(input) {
+        return Err(InvalidHeaderSyntax(
+            input.chars().take(128).collect::<String>(),
+        ));
+    }
+    Ok(())
+}
+
+fn strip_digest_scheme(input: &str) -> Result<&str> {
+    let trimmed = input.trim();
+    if trimmed.len() > MAX_HEADER_BYTES || has_disallowed_header_control_bytes(trimmed) {
+        return Err(InvalidHeaderSyntax(
+            trimmed.chars().take(128).collect::<String>(),
+        ));
+    }
+    if let Some(prefix) = trimmed.get(..6)
+        && prefix.eq_ignore_ascii_case("Digest")
+    {
+        let rest = &trimmed[6..];
+        if rest.is_empty() || rest.bytes().next().is_some_and(|b| b.is_ascii_whitespace()) {
+            return Ok(rest);
+        }
+        return Err(InvalidHeaderSyntax(trimmed.into()));
+    }
+    Ok(trimmed)
+}
+
 /// Helper func that parses the key-value string received from server
 fn parse_header_map(input: &str) -> Result<HashMap<String, String>> {
+    if input.len() > MAX_HEADER_BYTES || has_disallowed_header_control_bytes(input) {
+        return Err(InvalidHeaderSyntax(
+            input.chars().take(128).collect::<String>(),
+        ));
+    }
+
     #[derive(Debug)]
     #[allow(non_camel_case_types)]
     enum ParserState {
@@ -74,16 +122,19 @@ fn parse_header_map(input: &str) -> Result<HashMap<String, String>> {
     let mut current_token = None;
     let mut current_value = String::new();
 
-    for (char_n, c) in input.chars().enumerate() {
+    for (byte_idx, c) in input.char_indices() {
         match state {
             ParserState::P_WHITE => {
                 if c.is_alphabetic() {
-                    state = ParserState::P_NAME(char_n);
+                    state = ParserState::P_NAME(byte_idx);
                 }
             }
             ParserState::P_NAME(name_start) => {
+                if c.is_control() {
+                    return Err(InvalidHeaderSyntax(input.into()));
+                }
                 if c == '=' {
-                    current_token = Some(&input[name_start..char_n]);
+                    current_token = Some(&input[name_start..byte_idx]);
                     state = ParserState::P_VALUE_BEGIN;
                 }
             }
@@ -98,6 +149,9 @@ fn parse_header_map(input: &str) -> Result<HashMap<String, String>> {
                 };
             }
             ParserState::P_VALUE_QUOTED => {
+                if c == '\n' || (c.is_control() && c != '\t') {
+                    return Err(InvalidHeaderSyntax(input.into()));
+                }
                 match c {
                     '"' => {
                         parsed.insert(current_token.unwrap().to_string(), current_value.clone());
@@ -128,6 +182,9 @@ fn parse_header_map(input: &str) -> Result<HashMap<String, String>> {
                 }
             }
             ParserState::P_VALUE_QUOTED_NEXTLITERAL => {
+                if c == '\n' || (c.is_control() && c != '\t') {
+                    return Err(InvalidHeaderSyntax(input.into()));
+                }
                 current_value.push(c);
                 state = ParserState::P_VALUE_QUOTED
             }
@@ -278,12 +335,7 @@ impl WwwAuthenticateHeader {
     /// # Errors
     /// If the header is malformed (e.g. missing 'realm', missing a closing quote, unknown algorithm etc.)
     pub fn parse(input: &str) -> Result<Self> {
-        let mut input = input.trim();
-
-        // Remove leading "Digest"
-        if input.starts_with("Digest") {
-            input = &input["Digest".len()..];
-        }
+        let input = strip_digest_scheme(input)?;
 
         let mut kv = parse_header_map(input)?;
 
@@ -446,7 +498,19 @@ impl AuthorizationHeader {
             }
         };
 
-        prompt.nc += 1;
+        validate_value_field(context.username.as_ref())?;
+        validate_value_field(context.password.as_ref())?;
+        validate_value_field(context.uri.as_ref())?;
+        if let Some(cnonce) = &context.cnonce {
+            validate_value_field(cnonce.as_ref())?;
+        }
+        validate_value_field(&prompt.realm)?;
+        validate_value_field(&prompt.nonce)?;
+        if let Some(opaque) = &prompt.opaque {
+            validate_value_field(opaque)?;
+        }
+
+        prompt.nc = prompt.nc.checked_add(1).ok_or(NumParseError)?;
 
         let mut hdr = AuthorizationHeader {
             realm: prompt.realm.clone(),
@@ -606,12 +670,7 @@ impl AuthorizationHeader {
     /// # Errors
     /// If the header is malformed (e.g. missing mandatory fields)
     pub fn parse(input: &str) -> Result<Self> {
-        let mut input = input.trim();
-
-        // Remove leading "Digest"
-        if input.starts_with("Digest") {
-            input = &input["Digest".len()..];
-        }
+        let input = strip_digest_scheme(input)?;
 
         let mut kv = parse_header_map(input)?;
 
@@ -1112,5 +1171,56 @@ Digest username="Mufasa",
         // Try round trip
         let parsed = AuthorizationHeader::parse(&s).unwrap();
         assert_eq!(answer, parsed);
+    }
+
+    #[test]
+    fn test_utf8_bounds_control_bytes_scheme_case_and_nc_overflow() {
+        use super::{InvalidHeaderSyntax, MAX_HEADER_BYTES, NumParseError};
+
+        let www = WwwAuthenticateHeader::parse("digest realm=\"€€cam\", nonce=\"abc\", qop=\"auth\"")
+            .unwrap();
+        assert_eq!(www.realm, "€€cam");
+        assert_eq!(www.nonce, "abc");
+
+        let auth = AuthorizationHeader::parse(
+            "dIgEsT username=\"€€user\", realm=\"€€cam\", nonce=\"abc\", uri=\"/x\", response=\"00\"",
+        )
+        .unwrap();
+        assert_eq!(auth.username, "€€user");
+        assert_eq!(auth.realm, "€€cam");
+
+        assert!(matches!(
+            WwwAuthenticateHeader::parse("DigestFOO realm=\"a\", nonce=\"b\""),
+            Err(InvalidHeaderSyntax(_))
+        ));
+        assert!(matches!(
+            WwwAuthenticateHeader::parse("Digest realm=\"a\r\nb\", nonce=\"c\""),
+            Err(InvalidHeaderSyntax(_))
+        ));
+        assert!(matches!(
+            AuthorizationHeader::parse(
+                "Digest username=\"a\", realm=\"b\n\", nonce=\"c\", uri=\"/\", response=\"00\""
+            ),
+            Err(InvalidHeaderSyntax(_))
+        ));
+        let oversized = format!("Digest realm=\"{}\", nonce=\"c\"", "a".repeat(MAX_HEADER_BYTES));
+        assert!(matches!(
+            WwwAuthenticateHeader::parse(&oversized),
+            Err(InvalidHeaderSyntax(_))
+        ));
+
+        let mut prompt = www;
+        let bad_ctx = AuthContext::new("user\r\nX-Injected: 1", "pw", "/x");
+        assert!(matches!(
+            AuthorizationHeader::from_prompt(&mut prompt, &bad_ctx),
+            Err(InvalidHeaderSyntax(_))
+        ));
+
+        prompt.nc = u32::MAX;
+        let ctx = AuthContext::new("user", "pw", "/x");
+        assert!(matches!(
+            AuthorizationHeader::from_prompt(&mut prompt, &ctx),
+            Err(NumParseError)
+        ));
     }
 }

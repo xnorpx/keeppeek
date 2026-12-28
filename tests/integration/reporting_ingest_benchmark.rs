@@ -1,7 +1,7 @@
 //! Release-build AC-11 ingest and recording isolation benchmark for bug reporting.
 //!
 //! Run with:
-//! `cargo test --release --test reporting_ingest_benchmark -- --ignored --nocapture`
+//! `cargo test --release --test integration reporting_ingest_benchmark:: -- --ignored --nocapture`
 
 use keeppeek::{
     logging::{LogHub, LogLevel},

@@ -215,7 +215,6 @@ impl fmt::Display for Duration {
         }
         if time_str.is_empty() {
             if date_str.is_empty() {
-                s.push_str("PT0S");
                 return f.write_str("PT0S");
             }
             s.push_str(&date_str);

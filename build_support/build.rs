@@ -32,6 +32,7 @@ const UI_BUILD_LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const UI_BUILD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const UI_INPUTS: &[&str] = &[
+    "schemas",
     "ui/src",
     "ui/.bun-version",
     "ui/bunfig.toml",

@@ -82,8 +82,8 @@ jobs:
           has_match() {
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
-          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|api/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
-          ui="$(has_match '^(ui/|api/|\.npmrc|scripts/|\.github/workflows/)')"
+          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|api/|schemas/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
+          ui="$(has_match '^(ui/|api/|schemas/|\.npmrc|scripts/|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|scripts/|\.github/workflows/ci\.yml)')"
           container="$(has_match '^(Dockerfile$|\.dockerignore|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/)')"
@@ -285,7 +285,12 @@ jobs:
           bun-version-file: ui/.bun-version
       - working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
-      - run: cargo test --locked --doc --all
+      - name: Build prebuilt UI once
+        working-directory: ui
+        run: bun run build
+      - env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
+        run: cargo test --locked --doc --all
 
   object-detection-example:
     name: Object Detection Example (${{ matrix.os }})
@@ -613,6 +618,7 @@ jobs:
         shell: bash
         env:
           DURABLE_STATE_TESTS: "server::state_store_durable::"
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: |
           set -o pipefail
           # ponytail: Run OS-targeted Windows PR tests on the same warm workspace as rust-build to avoid two extra cold-cache Windows compiles.
@@ -770,6 +776,8 @@ jobs:
     needs: [changes]
     if: github.event_name == 'push'
     runs-on: macos-latest
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     # ponytail: Run all macOS CI checks post-merge on one runner to avoid macOS arm64 pool contention on PRs; allow 90m for cold-cache main pushes.
     timeout-minutes: 90
     steps:

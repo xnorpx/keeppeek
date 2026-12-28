@@ -49,7 +49,7 @@ through its MP4 timestamps alone.
 
 Replaying the twelve VFR pictures through the medium-term recorder preserved all twelve decoded
 picture IDs. Six of the twelve stored presentation timestamps differed from the input. Reproduce
-with `cargo test --locked -p keeppeek --test exact_frame_step -- --nocapture`.
+with `cargo test --locked -p keeppeek --test integration exact_frame_step:: -- --nocapture`.
 
 Flat MP4 files written by older versions may carry unsigned version-0 composition offsets where
 the writer was given a negative value. Both encodings can have the same bits. The reader follows

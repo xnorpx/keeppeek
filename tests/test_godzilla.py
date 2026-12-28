@@ -312,7 +312,13 @@ class CargoMetadataPolicyTests(unittest.TestCase):
                 "pg": [("tk", [None])],
             },
         )
-        assert godzilla.check_metadata_document(metadata, "x86_64-pc-windows-msvc") == []
+        violations = godzilla.check_metadata_document(metadata, "x86_64-pc-windows-msvc")
+        messages = [v.message for v in violations]
+        # Direct workspace dev-deps on rouille are no longer allowlisted, while transitive dev-deps
+        # from keeppeek and pollster edges through keeppeek stay allowed.
+        assert all(":keeppeek" not in v.location for v in violations), messages
+        assert all(":test-camera" not in v.location for v in violations), messages
+        assert any("rouille -> postgres" in m for m in messages), messages
 
     def test_rejects_bypass_outside_allowed_edges(self) -> None:
         metadata = _make_metadata(

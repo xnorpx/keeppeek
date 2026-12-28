@@ -770,10 +770,7 @@ fn bench_str0m_rtp_transmit_recycle() {
 }
 
 fn str0m_bench_config() -> RtcConfig {
-    #[cfg(target_os = "macos")]
-    let provider = str0m_apple_crypto::default_provider();
-    #[cfg(not(target_os = "macos"))]
-    let provider = str0m::crypto::from_feature_flags();
+    let provider = keeppeek::webrtc::default_crypto_provider();
 
     RtcConfig::new()
         .set_crypto_provider(Arc::new(provider))

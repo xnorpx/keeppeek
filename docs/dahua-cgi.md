@@ -265,7 +265,7 @@ and a 5-second `event_stream` attach and cancel), and exits without mutating
 settings or printing credentials:
 
 ```sh
-KEEPPEEK_DAHUA_HW_TEST=1 cargo test --locked --test dahua_hardware -- --ignored --nocapture
+KEEPPEEK_DAHUA_HW_TEST=1 cargo test --locked --test integration dahua_hardware:: -- --ignored --nocapture
 ```
 
 ## Fake camera and verification

@@ -182,6 +182,7 @@ impl Connection {
     }
 
     pub(crate) fn unchecked_transaction_sync(&self) -> Result<Transaction<'_>> {
+        self.maybe_handle_dangling_tx_sync()?;
         Transaction::new_unchecked_sync(self, self.transaction_behavior)
     }
 }

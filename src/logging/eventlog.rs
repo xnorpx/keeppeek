@@ -111,11 +111,7 @@ fn report_event(
     use windows::Win32::System::EventLog::ReportEventW;
     use windows::core::PCWSTR;
 
-    let mut wide_message: Vec<u16> = message
-        .encode_utf16()
-        .take(EVENT_LOG_MESSAGE_UTF16_MAX)
-        .collect();
-    wide_message.push(0);
+    let wide_message = encode_event_log_utf16(message, EVENT_LOG_MESSAGE_UTF16_MAX);
     let strings = [PCWSTR(wide_message.as_ptr())];
     // SAFETY: `event_source` is live and `wide_message` is NUL-terminated for this call.
     let _ = unsafe {
@@ -206,22 +202,25 @@ where
     let redacted = hub.redact_output(raw.trim_end());
     FormattedEvent {
         event_id: visitor.event_id.unwrap_or(0),
-        message: truncate_utf16_boundary(&redacted, EVENT_LOG_MESSAGE_UTF16_MAX),
+        message: redacted,
     }
 }
 
-fn truncate_utf16_boundary(input: &str, max_utf16_units: usize) -> String {
+fn encode_event_log_utf16(input: &str, max_utf16_units: usize) -> Vec<u16> {
+    let mut wide = Vec::with_capacity(input.len().min(max_utf16_units).saturating_add(1));
     let mut used_units = 0_usize;
-    let mut byte_end = 0_usize;
-    for ch in input.chars() {
-        let next_units = used_units + ch.len_utf16();
-        if next_units > max_utf16_units {
+    let mut buf = [0_u16; 2];
+    for raw_ch in input.chars() {
+        let ch = if raw_ch == '\0' { '\u{FFFD}' } else { raw_ch };
+        let encoded = ch.encode_utf16(&mut buf);
+        if used_units + encoded.len() > max_utf16_units {
             break;
         }
-        used_units = next_units;
-        byte_end += ch.len_utf8();
+        wide.extend_from_slice(encoded);
+        used_units += encoded.len();
     }
-    input[..byte_end].to_owned()
+    wide.push(0);
+    wide
 }
 
 #[derive(Default)]
@@ -346,11 +345,22 @@ mod tests {
     }
 
     #[test]
-    fn truncates_utf16_messages_on_character_boundaries() {
+    fn truncates_utf16_messages_on_character_boundaries_and_replaces_nul() {
         // Each '🎥' encodes as a UTF-16 surrogate pair (2 UTF-16 code units).
         let input = "🎥".repeat(10);
-        let truncated = truncate_utf16_boundary(&input, 7);
-        assert_eq!(truncated, "🎥🎥🎥");
-        assert_eq!(truncated.encode_utf16().count(), 6);
+        let wide = encode_event_log_utf16(&input, 7);
+        assert_eq!(wide.last(), Some(&0));
+        assert_eq!(wide.len() - 1, 6);
+        assert_eq!(
+            String::from_utf16(&wide[..wide.len() - 1]).unwrap(),
+            "🎥🎥🎥"
+        );
+
+        let with_nul = encode_event_log_utf16("a\0b", 16);
+        assert_eq!(with_nul.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&with_nul[..with_nul.len() - 1]).unwrap(),
+            "a\u{FFFD}b"
+        );
     }
 }

@@ -126,8 +126,8 @@ impl AtomicDropBehavior {
         }
     }
 
-    fn load(&self, ordering: Ordering) -> DropBehavior {
-        DropBehavior::from_u8(self.inner.load(ordering))
+    fn swap(&self, behavior: DropBehavior, ordering: Ordering) -> DropBehavior {
+        DropBehavior::from_u8(self.inner.swap(behavior.as_u8(), ordering))
     }
 
     pub(crate) fn store(&self, behavior: DropBehavior, ordering: Ordering) {
@@ -146,7 +146,7 @@ pub struct Connection {
     concurrent_guard: Arc<ConcurrentGuard>,
     cached_statements: Arc<Mutex<HashMap<String, Arc<CachedStatement>>>>,
     pub(crate) transaction_behavior: TransactionBehavior,
-    pub(crate) dangling_tx: AtomicDropBehavior,
+    pub(crate) dangling_tx: Arc<AtomicDropBehavior>,
     operation_gate: Arc<ConnectionOperationGate>,
 }
 
@@ -157,7 +157,7 @@ impl Clone for Connection {
             concurrent_guard: Arc::clone(&self.concurrent_guard),
             cached_statements: Arc::clone(&self.cached_statements),
             transaction_behavior: self.transaction_behavior,
-            dangling_tx: AtomicDropBehavior::new(self.dangling_tx.load(Ordering::SeqCst)),
+            dangling_tx: Arc::clone(&self.dangling_tx),
             operation_gate: Arc::clone(&self.operation_gate),
         }
     }
@@ -176,7 +176,7 @@ impl Connection {
             concurrent_guard: Arc::new(ConcurrentGuard::new()),
             cached_statements: Arc::new(Mutex::new(HashMap::new())),
             transaction_behavior: TransactionBehavior::Deferred,
-            dangling_tx: AtomicDropBehavior::new(DropBehavior::Ignore),
+            dangling_tx: Arc::new(AtomicDropBehavior::new(DropBehavior::Ignore)),
             operation_gate: Arc::new(ConnectionOperationGate::new()),
         }
     }
@@ -225,41 +225,39 @@ impl Connection {
     }
 
     pub(crate) fn maybe_handle_dangling_tx_sync(&self) -> Result<()> {
-        match self.dangling_tx.load(Ordering::SeqCst) {
-            DropBehavior::Rollback => {
-                let stmt = self.prepare_sync("ROLLBACK")?;
-                stmt.execute_sync(())?;
-                self.dangling_tx
-                    .store(DropBehavior::Ignore, Ordering::SeqCst);
-            }
-            DropBehavior::Commit => {
-                let stmt = self.prepare_sync("COMMIT")?;
-                stmt.execute_sync(())?;
-                self.dangling_tx
-                    .store(DropBehavior::Ignore, Ordering::SeqCst);
-            }
-            DropBehavior::Ignore => {}
-            DropBehavior::Panic => panic!("Transaction dropped unexpectedly."),
-        }
-        Ok(())
+        self.handle_dangling_tx_inner_sync(true)
     }
 
     fn maybe_handle_dangling_tx_unlocked_sync(&self) -> Result<()> {
-        match self.dangling_tx.load(Ordering::SeqCst) {
-            DropBehavior::Rollback => {
-                self.execute_without_operation_guard_sync("ROLLBACK", ())?;
-                self.dangling_tx
-                    .store(DropBehavior::Ignore, Ordering::SeqCst);
-            }
-            DropBehavior::Commit => {
-                self.execute_without_operation_guard_sync("COMMIT", ())?;
-                self.dangling_tx
-                    .store(DropBehavior::Ignore, Ordering::SeqCst);
-            }
-            DropBehavior::Ignore => {}
+        self.handle_dangling_tx_inner_sync(false)
+    }
+
+    fn handle_dangling_tx_inner_sync(&self, use_operation_guard: bool) -> Result<()> {
+        let pending = self
+            .dangling_tx
+            .swap(DropBehavior::Ignore, Ordering::SeqCst);
+        let sql = match pending {
+            DropBehavior::Rollback => "ROLLBACK",
+            DropBehavior::Commit => "COMMIT",
+            DropBehavior::Ignore => return Ok(()),
             DropBehavior::Panic => panic!("Transaction dropped unexpectedly."),
+        };
+        if self.inner.get_auto_commit() {
+            return Ok(());
         }
-        Ok(())
+        let result = (|| {
+            let stmt = self.prepare_raw_sync(sql)?;
+            if use_operation_guard {
+                let operation_guard = self.acquire_shared_operation()?;
+                stmt.execute_with_guard_sync((), Some(operation_guard))
+            } else {
+                stmt.execute_without_operation_guard_sync(())
+            }
+        })();
+        if result.is_err() && !self.inner.get_auto_commit() {
+            self.dangling_tx.store(pending, Ordering::SeqCst);
+        }
+        result.map(|_| ())
     }
 
     pub(crate) fn query_sync(&self, sql: impl AsRef<str>, params: impl IntoParams) -> Result<Rows> {
@@ -364,7 +362,7 @@ impl Connection {
 
     fn execute_batch_statement_sync(&self, stmt: BatchStatement) -> Result<BatchResult> {
         let rowid_before = self.last_insert_rowid();
-        let prepared = self.prepare_sync(&stmt.sql)?;
+        let prepared = self.prepare_raw_sync(&stmt.sql)?;
         let mut rows = prepared.query_without_operation_guard_sync(stmt.params)?;
         let columns = rows.columns();
         let mut buffered = Vec::new();
@@ -401,16 +399,22 @@ impl Connection {
         sql: impl AsRef<str>,
         params: impl IntoParams,
     ) -> Result<u64> {
-        let stmt = self.prepare_sync(sql)?;
+        let stmt = self.prepare_raw_sync(sql)?;
         stmt.execute_without_operation_guard_sync(params)
     }
 
-    pub(crate) fn prepare_sync(&self, sql: impl AsRef<str>) -> Result<Statement> {
+    fn prepare_raw_sync(&self, sql: impl AsRef<str>) -> Result<Statement> {
         let stmt = self.inner.prepare(sql)?;
         Ok(self.wrap_statement(stmt))
     }
 
+    pub(crate) fn prepare_sync(&self, sql: impl AsRef<str>) -> Result<Statement> {
+        self.maybe_handle_dangling_tx_sync()?;
+        self.prepare_raw_sync(sql)
+    }
+
     pub(crate) fn prepare_cached_sync(&self, sql: impl AsRef<str>) -> Result<Statement> {
+        self.maybe_handle_dangling_tx_sync()?;
         let sql_str = sql.as_ref();
         if let Some(cached) = self.cached_statements.lock().unwrap().get(sql_str).cloned()
             && cached.program.is_compatible_with(&self.inner)
@@ -442,6 +446,7 @@ impl Connection {
     where
         F: FnMut(&Row) -> Result<()>,
     {
+        self.maybe_handle_dangling_tx_sync()?;
         let sql = format!("PRAGMA {pragma_name}");
         let stmt = self.prepare_sync(&sql)?;
         let mut rows = stmt.query_sync(())?;
@@ -456,6 +461,7 @@ impl Connection {
         pragma_name: &str,
         pragma_value: V,
     ) -> Result<Vec<Row>> {
+        self.maybe_handle_dangling_tx_sync()?;
         let sql = format!("PRAGMA {pragma_name} = {pragma_value}");
         let stmt = self.prepare_sync(&sql)?;
         let mut rows = stmt.query_sync(())?;
@@ -528,6 +534,7 @@ pub struct Statement {
 
 impl Statement {
     pub(crate) fn query_sync(&self, params: impl IntoParams) -> Result<Rows> {
+        self.conn.maybe_handle_dangling_tx_sync()?;
         let operation_guard = self.conn.acquire_shared_operation()?;
         self.query_with_guard_sync(params, Some(operation_guard))
     }
@@ -547,6 +554,7 @@ impl Statement {
     }
 
     pub(crate) fn execute_sync(&self, params: impl IntoParams) -> Result<u64> {
+        self.conn.maybe_handle_dangling_tx_sync()?;
         let operation_guard = self.conn.acquire_shared_operation()?;
         self.execute_with_guard_sync(params, Some(operation_guard))
     }

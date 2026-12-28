@@ -439,10 +439,7 @@ impl WebRtcPeer {
 }
 
 fn peer_rtc_config() -> RtcConfig {
-    #[cfg(target_os = "macos")]
-    let provider = str0m_apple_crypto::default_provider();
-    #[cfg(not(target_os = "macos"))]
-    let provider = str0m::crypto::from_feature_flags();
+    let provider = keeppeek::webrtc::default_crypto_provider();
 
     RtcConfig::new()
         .set_crypto_provider(std::sync::Arc::new(provider))

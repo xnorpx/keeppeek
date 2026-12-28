@@ -1,7 +1,7 @@
 //! Release-build AC-10 ingest and recording isolation benchmark for usage reporting.
 //!
 //! Run with:
-//! `cargo test --release --test usage_reporting_benchmark -- --ignored --nocapture`
+//! `cargo test --release --test integration usage_reporting_benchmark:: -- --ignored --nocapture`
 
 use keeppeek::{
     api::{CameraInfo, ProfileSummary},

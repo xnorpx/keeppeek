@@ -9,13 +9,12 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CARGO_METADATA_TIMEOUT_SECONDS = 60
@@ -404,8 +403,6 @@ def _is_allowed_graph_edge(
     dst_name: str,
     is_dev_only: bool,
 ) -> bool:
-    if root_name == "rouille" and src_name == "rouille" and dst_name == "postgres" and is_dev_only:
-        return True
     # Allow test-camera and other workspace dependents to reach pollster only through keeppeek.
     return dst_name == "pollster" and src_name in POLLSTER_ALLOWED_PARENTS and not is_dev_only
 

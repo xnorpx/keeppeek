@@ -5351,6 +5351,18 @@ struct CachedDtlsIdentity {
     created_at: Instant,
 }
 
+/// Returns the default `str0m` crypto provider for the current platform.
+pub fn default_crypto_provider() -> str0m::crypto::CryptoProvider {
+    #[cfg(target_os = "macos")]
+    {
+        str0m_apple_crypto::default_provider()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        str0m::crypto::from_feature_flags()
+    }
+}
+
 fn shared_dtls_identity() -> (
     Arc<str0m::crypto::CryptoProvider>,
     Option<str0m::crypto::dtls::DtlsCert>,
@@ -5366,14 +5378,7 @@ fn shared_dtls_identity() -> (
         return (Arc::clone(&cached.provider), cached.cert.clone());
     }
 
-    #[cfg(target_os = "macos")]
-    let raw_provider = str0m_apple_crypto::default_provider();
-    #[cfg(target_os = "linux")]
-    let raw_provider = str0m::crypto::from_feature_flags();
-    #[cfg(windows)]
-    let raw_provider = str0m::crypto::from_feature_flags();
-
-    let provider = Arc::new(raw_provider);
+    let provider = Arc::new(default_crypto_provider());
     let cert = provider.dtls_provider.generate_certificate();
     *guard = Some(CachedDtlsIdentity {
         provider: Arc::clone(&provider),

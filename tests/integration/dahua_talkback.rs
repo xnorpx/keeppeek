@@ -448,10 +448,7 @@ impl TalkbackPeer {
             .unwrap();
         let local_addr = socket.local_addr().unwrap();
 
-        #[cfg(target_os = "macos")]
-        let provider = str0m_apple_crypto::default_provider();
-        #[cfg(not(target_os = "macos"))]
-        let provider = str0m::crypto::from_feature_flags();
+        let provider = keeppeek::webrtc::default_crypto_provider();
 
         let mut rtc = RtcConfig::new()
             .set_crypto_provider(std::sync::Arc::new(provider))

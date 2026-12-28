@@ -10,7 +10,7 @@ use base64::{
 use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
 use url::Url;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const CSRF_RANDOM_BYTES: usize = 16;
 const PKCE_VERIFIER_RANDOM_BYTES: usize = 32;
@@ -197,14 +197,16 @@ pub(super) fn build_authorization_url(
 
 /// Encodes `client_id` and `client_secret` per RFC 6749 §2.3.1 (`application/x-www-form-urlencoded`
 /// before Base64 HTTP Basic encoding).
-pub(super) fn encode_client_secret_basic(client_id: &str, client_secret: &str) -> String {
+pub(super) fn encode_client_secret_basic(
+    client_id: &str,
+    client_secret: &str,
+) -> Zeroizing<String> {
     let encoded_id: String = url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
-    let encoded_secret: String =
-        url::form_urlencoded::byte_serialize(client_secret.as_bytes()).collect();
-    let mut combined = format!("{encoded_id}:{encoded_secret}");
-    let header = format!("Basic {}", STANDARD.encode(combined.as_bytes()));
-    combined.zeroize();
-    header
+    let encoded_secret = Zeroizing::new(
+        url::form_urlencoded::byte_serialize(client_secret.as_bytes()).collect::<String>(),
+    );
+    let combined = Zeroizing::new(format!("{encoded_id}:{}", encoded_secret.as_str()));
+    Zeroizing::new(format!("Basic {}", STANDARD.encode(combined.as_bytes())))
 }
 
 #[cfg(test)]
@@ -236,13 +238,13 @@ mod tests {
     #[test]
     fn client_secret_basic_urlencodes_before_base64_per_rfc6749() {
         assert_eq!(
-            encode_client_secret_basic("aaa", "bbb"),
+            encode_client_secret_basic("aaa", "bbb").as_str(),
             "Basic YWFhOmJiYg=="
         );
         // RFC 6749 §2.3.1 example: client_id `s6BhdRkqt3`, secret `7Fjfp0ZBr1KtDRbnfVdmIw`
         // plus special characters `a:b` -> `a%3Ab`.
         assert_eq!(
-            encode_client_secret_basic("a:b", "c+d"),
+            encode_client_secret_basic("a:b", "c+d").as_str(),
             format!("Basic {}", STANDARD.encode(b"a%3Ab:c%2Bd"))
         );
     }

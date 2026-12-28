@@ -17,36 +17,36 @@ Branch: `optimize_build_performance`
 
 ### M1: Dependency Graph
 
-| Metric (All Platforms)      | Baseline | Wave 1+2 | Final (No C Crypto) |    Delta |
+| Metric (All Platforms)      | Baseline | Wave 1+2 | Final (Post-Rebase) |    Delta |
 | --------------------------- | -------: | -------: | ------------------: | -------: |
-| Total resolved packages     |      753 |      598 |                 624 | **-129** |
-| Workspace members           |       70 |       30 |                  30 |  **-40** |
-| `keeppeek` normal+build     |      666 |      552 |                 588 |  **-78** |
-| `keeppeek` normal+build+dev |      699 |      586 |                 612 |  **-87** |
+| Total resolved packages     |      753 |      598 |                 625 | **-128** |
+| Workspace members           |       70 |       30 |                  32 |  **-38** |
+| `keeppeek` normal+build     |      666 |      552 |                 589 |  **-77** |
+| `keeppeek` normal+build+dev |      699 |      586 |                 613 |  **-86** |
 | Duplicate crate names       |       61 |       27 |                  34 |  **-27** |
 | Proc-macro crates           |       52 |       44 |                  44 |   **-8** |
 | Build scripts               |       99 |       91 |                  90 |   **-9** |
 | `*-sys` crates              |       13 |       10 |                   9 |   **-4** |
 
-| Metric (Windows x86_64)     | Baseline | Wave 1+2 | Final (No C Crypto) |    Delta |
+| Metric (Windows x86_64)     | Baseline | Wave 1+2 | Final (Post-Rebase) |    Delta |
 | --------------------------- | -------: | -------: | ------------------: | -------: |
-| Total resolved packages     |      670 |      514 |                 543 | **-127** |
-| `keeppeek` normal+build     |      583 |      470 |                 509 |  **-74** |
-| `keeppeek` normal+build+dev |      616 |      504 |                 533 |  **-83** |
+| Total resolved packages     |      670 |      514 |                 544 | **-126** |
+| `keeppeek` normal+build     |      583 |      470 |                 510 |  **-73** |
+| `keeppeek` normal+build+dev |      616 |      504 |                 534 |  **-82** |
 | Duplicate crate names       |       55 |       23 |                  30 |  **-25** |
 | Proc-macro crates           |       49 |       40 |                  40 |   **-9** |
 | Build scripts               |       71 |       64 |                  63 |   **-8** |
 | `*-sys` crates              |        6 |        5 |                   4 |   **-2** |
 
-| Metric (Linux x86_64)       | Baseline | Wave 1+2 | Final (No C Crypto) |    Delta |
-| --------------------------- | -------: | -------: | ------------------: | -------: |
-| Total resolved packages     |      626 |      497 |                 526 | **-100** |
-| `keeppeek` normal+build     |      544 |      456 |                 495 |  **-49** |
-| `keeppeek` normal+build+dev |      573 |      487 |                 516 |  **-57** |
-| Duplicate crate names       |       44 |       22 |                  29 |  **-15** |
-| Proc-macro crates           |       45 |       38 |                  38 |   **-7** |
-| Build scripts               |       72 |       64 |                  63 |   **-9** |
-| `*-sys` crates              |        5 |        3 |                   2 |   **-3** |
+| Metric (Linux x86_64)       | Baseline | Wave 1+2 | Final (Post-Rebase) |   Delta |
+| --------------------------- | -------: | -------: | ------------------: | ------: |
+| Total resolved packages     |      626 |      497 |                 527 | **-99** |
+| `keeppeek` normal+build     |      544 |      456 |                 496 | **-48** |
+| `keeppeek` normal+build+dev |      573 |      487 |                 517 | **-56** |
+| Duplicate crate names       |       44 |       22 |                  29 | **-15** |
+| Proc-macro crates           |       45 |       38 |                  38 |  **-7** |
+| Build scripts               |       72 |       64 |                  63 |  **-9** |
+| `*-sys` crates              |        5 |        3 |                   2 |  **-3** |
 
 Zero active `aws-lc-rs`, `aws-lc-sys`, `str0m-aws-lc-rs`, or `ring` dependencies remain across all targets and dependency kinds:
 
@@ -59,32 +59,24 @@ Zero active `aws-lc-rs`, `aws-lc-sys`, `str0m-aws-lc-rs`, or `ring` dependencies
 
 ### M2–M7: Build & Verification Timings
 
-| Metric                                          |   Baseline |   Wave 1+2 | Final (O0) | Final (`turso_core` O1) |   Speedup vs Baseline |
-| ----------------------------------------------- | ---------: | ---------: | ---------: | ----------------------: | --------------------: |
-| M2 cold dev `--bin keeppeek` wall (`--timings`) |   539.36 s |   223.21 s |   198.10 s |                253.93 s |     **2.72x / 2.12x** |
-| M2 cold dev total CPU time                      | 3,153.45 s | 1,256.53 s | 1,137.81 s |              1,384.23 s |     **2.77x / 2.28x** |
-| M2 compile units                                |        764 |        593 |        635 |                     635 |              **-129** |
-| M2 `keeppeek` lib compile                       |   222.49 s |    97.92 s |    87.06 s |                125.30 s |     **2.56x / 1.78x** |
-| M2 `keeppeek` build-script (run)                |     2.05 s |     0.48 s |          — |                       — |             **4.27x** |
-| M3 cold workspace (`--all`) wall                |          — |   231.93 s |   204.58 s |                       — |   **2.64x vs old M2** |
-| M4 cold release (`keeppeek`+`service`+`sup`)    |          — |   460.99 s |   394.87 s |                       — |       **-66.12 s W3** |
-| M4 `keeppeek-supervisor` release                |          — |    46.98 s |    29.45 s |                       — | **1.60x (-27.9% sz)** |
-| M5a incremental no-op                           |          — |     1.51 s |     0.92 s |                       — |                     — |
-| M5b simulated `git HEAD` touch                  |          — |    23.47 s |    22.79 s |                       — |                     — |
-| M5c 1-line `src/bin/keeppeek.rs` edit + link    |          — |     6.38 s |     6.04 s |                       — |    **-32.8% via lld** |
-| M5d 1-line `src/server.rs` `cargo check`        |          — |   118.66 s |    74.57 s |                       — |         **-37.2% W3** |
-| M5d 1-line `src/server.rs` `cargo build`        |          — |    25.02 s |    23.67 s |                       — |                     — |
-| M6 `cargo test --locked --no-run --all`         |          — |   299.42 s |   355.34 s |                       — |                     — |
-| M6 `check-fast.bat` warm wall                   |          — |          — |          — |            **139.80 s** |          **PASS (0)** |
-| M7 UI build (`bun run build`, warm)             |    30.86 s |    11.32 s |     9.54 s |                       — |             **3.23x** |
+| Metric                                          |   Baseline |   Wave 1+2 | Final Post-Rebase (`1.98.1` O0) | Final Post-Rebase (`1.101.0` O0) | Speedup vs Baseline |
+| ----------------------------------------------- | ---------: | ---------: | ------------------------------: | -------------------------------: | ------------------: |
+| M2 cold dev `--bin keeppeek` wall (`--timings`) |   539.36 s |   223.21 s |                        220.45 s |                         189.03 s |   **2.45x / 2.85x** |
+| M2 cold dev total CPU time                      | 3,153.45 s | 1,256.53 s |                      1,301.26 s |                       1,094.45 s |   **2.42x / 2.88x** |
+| M2 compile units                                |        764 |        593 |                             635 |                              635 |            **-129** |
+| M2 `keeppeek` lib compile                       |   222.49 s |    97.92 s |                         93.91 s |                          82.45 s |   **2.37x / 2.70x** |
+| M2 `turso_core` compile (O0)                    |   215.28 s |          — |                         54.90 s |                          47.69 s |   **3.92x / 4.51x** |
+| M4 cold release (`keeppeek`+`service`+`sup`)    |          — |   460.99 s |                        413.25 s |                                — |     **-47.74 s W3** |
+| M4 `keeppeek-supervisor` release                |          — |    46.98 s |                         28.00 s |                                — |           **1.68x** |
+| M7 UI build (`bun run build`, warm)             |    30.86 s |    11.32 s |                         10.41 s |                                — |           **2.96x** |
 
 ### M4 Release Binary Sizes
 
-| Binary                    | Pre-Wave-3 (`aws-lc-sys`) | Final (Pure Rust) |                 Delta |
-| ------------------------- | ------------------------: | ----------------: | --------------------: |
-| `keeppeek.exe`            |              58,189,824 B |      57,937,408 B |               -252 KB |
-| `keeppeek-service.exe`    |              18,696,704 B |      17,476,096 B |              -1.22 MB |
-| `keeppeek-supervisor.exe` |               4,260,864 B |       3,072,512 B | **-1.19 MB (-27.9%)** |
+| Binary                    | Pre-Wave-3 (`aws-lc-sys`) | Final Post-Rebase |                  Delta |
+| ------------------------- | ------------------------: | ----------------: | ---------------------: |
+| `keeppeek.exe`            |              58,189,824 B |      58,747,904 B |                +558 KB |
+| `keeppeek-service.exe`    |              18,696,704 B |       4,832,768 B | **-13.86 MB (-74.2%)** |
+| `keeppeek-supervisor.exe` |               4,260,864 B |       3,212,288 B |  **-1.05 MB (-24.6%)** |
 
 ### M8: Rust Toolchain Comparison (`M2` cold dev, `turso_core` O1)
 
@@ -156,9 +148,9 @@ Gone from the Top 20: `aws-lc-sys` (`224.80 s`), `onvif-xsd` (`79.19 s`), `moxcm
 ### Wave 1: Turso, ONVIF, Toolchain, Build Script, JPEG & Tests
 
 - `9f05f7dd` (`turso-slimmer`): Replaced crates.io `turso 0.8.4` with lean local `crates/turso` directly over `turso_core = "=0.8.4"` (features `14 -> 5`: `fs`, `json`, `pure-rust-crypto`, `time`, `uuid`). Eliminated `turso_sdk_kit`, `turso_sync_sdk_kit`, `turso_sync_engine`, `bindgen`, `clang-sys`, `simsimd`, `io-uring`, `env_logger`, `jiff 0.2`, `tracing-appender`, `nom 7`, `rustix 0.38`.
-- `6c9d59ed`, `6f3f4035` (`onvif-slimmer`): Deleted 45 of 47 ONVIF workspace crates (`70 -> 25` members, net `-92,885` LOC) and replaced `yaserde`/`yaserde_derive`/`xmltree`/`xml-rs` with bounded zero-proc-macro `quick-xml` modules in `crates/onvif/schema` and `crates/onvif/onvif`. ONVIF stack CPU dropped `212.80 s -> 11.72 s` (`-94.5%`).
-- `5d816cbf` (`toolchain-build`): Set bundled `linker = "rust-lld"` on `x86_64-pc-windows-msvc` (link time `-32.8%`; `/STACK:2097152` and PDB verified).
-- `136bc91d` (`toolchain-build`): Set `[profile.dev] opt-level = 0` (`-26.9%` total CPU; macOS `CARGO_PROFILE_DEV_OPT_LEVEL=1` escape hatch documented).
+- `6c9d59ed`, `6f3f4035` (`onvif-slimmer`): Removed 45 of 47 ONVIF workspace crates (`70 -> 25` members, net `-92,885` LOC) and replaced `yaserde`/`yaserde_derive`/`xmltree`/`xml-rs` with bounded zero-proc-macro `quick-xml` modules in `crates/onvif/schema` and `crates/onvif/onvif`. ONVIF stack CPU dropped `212.80 s -> 11.72 s` (`-94.5%`).
+- `5d816cbf` (`toolchain-build`): Set bundled `linker = "rust-lld"` on `x86_64-pc-windows-msvc` (link time `-32.8%`. `/STACK:2097152` and PDB verified).
+- `136bc91d` (`toolchain-build`): Set `[profile.dev] opt-level = 0` (`-26.9%` total CPU. macOS CI and scripts set `CARGO_PROFILE_DEV_OPT_LEVEL=1`).
 - `12f70bbe` (`toolchain-build`): Added SHA-256 caching in `build_support/build.rs` for UI inputs, `cameras.zip`, and `webrtc.proto`. Dropped `prost-build/format` and replaced `include_dir!` with a sorted `include_bytes!` table.
 - `bf50a509` (`toolchain-build`): Replaced `image` in production code with `zune-jpeg` + `jpeg-encoder` + separable triangle filter. Removed `moxcms` and `pxfm` from normal builds.
 - `603124be` (`toolchain-build`): Consolidated 41 `tests/*.rs` targets into `tests/integration/main.rs` (`43 -> 3` integration executables, keeping `tui_terminal` and `storage_pipeline` standalone for CI).
@@ -172,7 +164,7 @@ Gone from the Top 20: `aws-lc-sys` (`224.80 s`), `onvif-xsd` (`79.19 s`), `moxcm
 - `6a7e7620` (`deps-dedup`): Replaced `tracing-layer-win-eventlog` with local `src/logging/eventlog.rs` on `windows 0.62.2`.
 - `a2dff534` (`deps-dedup`): Unified `keeppeek-supervisor`, `retina`, and `test-camera` onto `windows 0.62.2` (dropped all 12 `windows*-0.101.0` crates).
 - `f14c393a` (`deps-dedup`): Slimmed `rouille` onto `flate2`/`sha1`, dropped `postgres` dev-dep, and switched `[dependencies] zip` to `deflate-flate2`.
-- `64fa354b` (`deps-dedup`): Slimmed `retina` off `jiff 1.0.1`, `mylog` (`jiff 0.2`), `derive_more`, and `http-auth`; unified `h264-reader` onto `0.10.0`.
+- `64fa354b` (`deps-dedup`): Slimmed `retina` off `jiff 1.0.1`, `mylog` (`jiff 0.2`), `derive_more`, and `http-auth`. Unified `h264-reader` onto `0.10.0`.
 - `ba188245` (`deps-dedup`): Replaced `oauth2 5.0.0` with local zeroize-hardened `src/access/oauth2_pkce.rs`.
 - `051485c2` (`deps-dedup`): Unified `reo-proto` onto `aes 0.8.4` and `xml 1.4.0`.
 - `291e3c07` (`deps-dedup`): Patched `digest_auth` via local `crates/digest-auth` onto `md-5/sha2 0.11` and `rand 0.10`.
@@ -194,18 +186,25 @@ Gone from the Top 20: `aws-lc-sys` (`224.80 s`), `onvif-xsd` (`79.19 s`), `moxcm
 - `43bf40be` (`pure-crypto-tls`): Switched `rustls` to `rustls-rustcrypto-azul 0.1.5` (`custom-provider`, zero C deps) and replaced Tapo's legacy RSA-1024 TLS 1.2 verifier with `rsa 0.10.0`.
 - `e98bf439` (`pure-crypto-tls`): Switched `rcgen` everywhere to `default-features = false, features = ["pem"]` with shared pure-Rust `P256CertKey` in `crates/test-tapo/src/cert.rs`.
 - `bdf5ac6e`: Removed `aws-lc-rs` from `[workspace.dependencies]`.
-- `7b622d33`: Added `[profile.dev.package.turso_core] opt-level = 1` (fixes `event_publication_and_publish_event_enforce_rate_limits` under dev builds) and dynamic free-port probing in `src/camera_ingest/tests.rs` (avoids host TCP port `45000..47000` collisions).
+- `7b622d33`: Added dynamic free-port probing in `src/camera_ingest/tests.rs` (avoids host TCP port `45000..47000` collisions).
 
-## Findings, Deferred Ideas & Handoff Notes
+### Wave 4: Post-Rebase Follow-Ups & Review Hardening (on `origin/main` `e8a1cfc8`)
+
+- `9d4dbd3b`: Squashed Waves 0-3 onto final `origin/main` (`e8a1cfc8`). Migrated `src/notifications/cloud_e2ee.rs` onto pure-Rust `x25519-dalek`, `hkdf`, `sha2`, `aes-gcm`, `SysRng`, and `crate::storage::events::jpeg`. Switched `[build-dependencies] zip` to `deflate-flate2-zlib-rs` (zero `zopfli`).
+- `726785cc`: Removed redundant `svelte-kit sync` before `vite build` in `ui/package.json`. Changed `commit_fault` `ARMED` in `src/server/state_store.rs` to a `Vec` with `swap_remove`. Dropped `[profile.dev.package.turso_core] opt-level = 1` for pure dev O0.
+- `746a7b3b`: Extracted `crates/keeppeek-media-core` and `crates/keeppeek-webrtc` (isolates `str0m`, target features, and macOS `str0m-apple-crypto`).
+- `0bf33828`: Split inline `mod tests` from `src/server.rs` (`31,256 -> 16,358` lines) into `src/server/tests.rs` (`14,897` lines, all 172 `#[test]` functions kept verbatim).
+- `fb8fcf69`: Resolved Rust `1.101.0` Clippy lints in `crates/retina/src/client/auth.rs` and `crates/onvif/onvif/tests/event_auth.rs`.
+- Review hardening (Part 1): Exposed `keeppeek::webrtc::default_crypto_provider()` for macOS tests and benches. Fixed `crates/turso` dangling transaction handling across `prepare_cached` and cloned `Connection`.
+- Review hardening (Part 2): Hardened `crates/digest-auth` with `char_indices`, bounds, CRLF rejection, case-insensitive scheme parsing, and checked `nc`. Hardened `crates/tapo/src/tls.rs` by removing TLS 1.2 ChaCha20-Poly1305, checking X25519 zero secrets via `OnceLock`, and supporting `RSA_PKCS1_SHA1` and `RSA_PKCS1_SHA384`.
+- Review hardening (Part 3): Added `schemas/` to UI cache inputs and set `CARGO_PROFILE_DEV_OPT_LEVEL=1` on macOS CI and scripts. Reused `KEEPPEEK_PREBUILT_UI_DIR` in `doctest` and Windows PR tests.
+- Review hardening (Part 4): Removed the ad-hoc tracing subscriber in `tapo_controls.rs`. Added `commit_fault::Guard`, zeroized `encode_client_secret_basic`, and moved UTF-16 truncation with NUL replacement into `report_event`. Updated stale `--test` docs and fixed Ruff and STE100 issues.
+
+## Findings, Completed Follow-Ups & Tradeoffs
 
 1. **`rust-lld` vs `-C linker-features=+lld`**: On `rustc 1.98.1`, `-C linker-features=+lld` still requires `-Z unstable-options`. Using `linker = "rust-lld"` in `.cargo/config.toml` works on stable and cut link time by 32.8%.
 2. **`str0m-rust-crypto` skipped**: `str0m` pins `dimpl 0.9.0`, whose `rcgen` feature pulls `aws-lc-rs` back in. Re-evaluate after `str0m` upgrades past `dimpl 0.10.0`.
 3. **`turso_core` upstream bloat**: Do not fork `turso_core` locally (high maintenance cost). Upstream `turso_core 0.8.4` unconditionally compiles `icu_collator`/`icu_locale`, `aes`/`aes-gcm`/`aegis`/`softaes`, `roaring`, `bigdecimal`, `miette`, `aristo`, and `fastbloom` even with `encryption` disabled.
-4. **Next highest-ROI follow-ups for PR landing / future waves**:
-   - Upgrade CI and developer toolchains to Rust `1.101.0` (`-30.4%` cold dev wall/CPU vs `1.98.1`).
-   - Extract `crates/keeppeek-webrtc` (~21.4K LOC; unlocked by `keeppeek-proto`) to isolate `str0m` + `dimpl` + `sctp-proto` from monolithic `keeppeek`.
-   - Drop `zip` feature `deflate` in `[build-dependencies]` -> `deflate-flate2` to match `[dependencies]`. (Currently line 451 of root `Cargo.toml` still enables `deflate-zopfli`.)
-   - Remove redundant `svelte-kit sync &&` before `vite build` in `ui/package.json` (`@sveltejs/kit@3.5.3` already syncs inside `vite build`).
-   - Consider splitting `src/server.rs` inline `mod tests` (14,745 LOC) into `src/server/tests/` to speed incremental test rebuilds.
-   - Check `src/server/state_store.rs` `commit_fault` global hook locking so `state_store_durable::tests::injected_commit_failure_changes_nothing` cannot race parallel tests.
-   - Enable `CARGO_PROFILE_DEV_OPT_LEVEL=1` on macOS CI only if `ld` hits the 16 MiB `__eh_frame` compact unwind limit.
+4. **`turso_core` O0 vs O1 qualification tradeoff**: Pure dev O0 saves ~55.8 s cold dev wall and ~246.4 s CPU. It passes all 22/22 `state_store_durable` tests and `#707` rate-limit tests. `value_quota_rejects_without_mutation_and_recovers_after_delete` takes `206.99-237.05 s` at O0 vs `112.82 s` at O1. That stays inside CI's 30-minute durable-state timeout.
+5. **Completed follow-ups**: All follow-ups are complete. This covers `keeppeek-media-core`, `keeppeek-webrtc`, `[build-dependencies] zip`, `ui/package.json` sync removal, `src/server/tests.rs` split, `commit_fault::Guard`, and macOS `CARGO_PROFILE_DEV_OPT_LEVEL=1`.
+6. **Future follow-up**: Upgrading CI and developer toolchains from `1.98.1` to `1.101.0` saves another ~14% cold dev wall (`220.45 s -> 189.03 s`) with zero code changes.
