@@ -1900,7 +1900,7 @@ impl RtspClient {
             )
         })?;
         let challenge: &str = challenge;
-        self.requested_auth = Some(super::auth::PasswordClient::try_from(challenge).map_err(
+        self.requested_auth = Some(challenge.parse::<super::auth::PasswordClient>().map_err(
             |_| {
                 CoreError::UnexpectedResponse(
                     "unable to parse RTSP authentication challenge".to_string(),

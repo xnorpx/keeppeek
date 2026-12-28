@@ -125,10 +125,10 @@ pub(super) struct DigestClient {
     cnonce: String,
 }
 
-impl TryFrom<&str> for PasswordClient {
-    type Error = ParseError;
+impl core::str::FromStr for PasswordClient {
+    type Err = ParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let challenges = parse_challenges(value)?;
         let mut basic_available = false;
         for challenge in &challenges {
@@ -486,7 +486,7 @@ mod tests {
             r#"nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", "#,
             r#"opaque="5ccc069c403ebaf9f0171e9517f40e41""#
         );
-        let Ok(PasswordClient::Digest(mut digest)) = PasswordClient::try_from(challenge) else {
+        let Ok(PasswordClient::Digest(mut digest)) = challenge.parse() else {
             panic!("expected Digest client");
         };
         digest.cnonce = "0a4f113b".to_owned();
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn basic_and_sha256_challenges_and_malformed_inputs_behave_safely() {
-        let mut basic = PasswordClient::try_from(r#"Basic realm="Cam""#).unwrap();
+        let mut basic: PasswordClient = r#"Basic realm="Cam""#.parse().unwrap();
         let auth = basic
             .respond(&PasswordParams {
                 username: "admin",
@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(auth, "Basic YWRtaW46c2VjcmV0");
 
         let multi = r#"Basic realm="Cam", Digest realm="Cam", nonce="abc123", algorithm=SHA-256, qop="auth""#;
-        let mut client = PasswordClient::try_from(multi).unwrap();
+        let mut client: PasswordClient = multi.parse().unwrap();
         let sha_header = client
             .respond(&PasswordParams {
                 username: "admin",

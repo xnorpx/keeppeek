@@ -404,7 +404,7 @@ fn assert_username_token(body: &[u8], username: &str) {
             XmlEvent::StartElement {
                 name, attributes, ..
             } => {
-                path.push((name.namespace.clone(), name.local_name.clone()));
+                path.push((name.namespace.clone(), name.local_name));
                 if path.len() == 4
                     && path[1] == (Some(SOAP.to_owned()), "Header".to_owned())
                     && path[2] == (Some(SECURITY.to_owned()), "Security".to_owned())
