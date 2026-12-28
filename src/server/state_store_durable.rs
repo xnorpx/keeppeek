@@ -1197,7 +1197,7 @@ mod tests {
             )
             .expect("delete target must exist");
         let bytes_before = store.stored_bytes();
-        commit_fault::arm(
+        let _fault = commit_fault::arm(
             commit_fault::Path::Durable,
             "service/transcoder-a/",
             FAULT_KEY,
@@ -1250,7 +1250,7 @@ mod tests {
         assert_eq!(export.len(), 1);
         assert_eq!(export[0].revision, 2);
         assert_eq!(export[0].entries.len(), 2);
-        commit_fault::arm(
+        let _fault = commit_fault::arm(
             commit_fault::Path::Durable,
             "service/transcoder-a/",
             "intents/fault-keep",

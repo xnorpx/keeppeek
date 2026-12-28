@@ -1,5 +1,8 @@
 use super::{TokenInput, verify_token};
-use crate::access::external::Oidc;
+use crate::access::{
+    external::Oidc,
+    oauth2_pkce::{AccessToken, CsrfToken as Nonce},
+};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -8,7 +11,6 @@ use jsonwebtoken::{
     Algorithm, EncodingKey, Header,
     jwk::{Jwk, JwkSet},
 };
-use oauth2::{AccessToken, CsrfToken as Nonce};
 use sha2::{Digest, Sha512};
 
 // Public test-only key from openidconnect's Ed25519 verification fixture.
@@ -327,8 +329,11 @@ fn oidc_rejects_corrupted_signature_without_exposing_claims() {
 
 #[test]
 fn oidc_verifies_real_es256_rs256_and_ps256_signatures_and_access_hashes() {
-    let ec = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let ec = EncodingKey::from_ec_der(&ec.serialize_der());
+    use p256::elliptic_curve::Generate as _;
+    use p256::pkcs8::EncodePrivateKey as _;
+
+    let ec_pkcs8 = p256::ecdsa::SigningKey::generate().to_pkcs8_der().unwrap();
+    let ec = EncodingKey::from_ec_der(ec_pkcs8.as_bytes());
     let rsa = EncodingKey::from_rsa_der(&STANDARD.decode(RSA_SIGNING_KEY_DER).unwrap());
     for (algorithm, key) in [
         (Algorithm::ES256, &ec),

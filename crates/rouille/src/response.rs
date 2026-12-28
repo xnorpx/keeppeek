@@ -467,8 +467,7 @@ impl Response {
     /// # Example
     ///
     /// ```
-    /// extern crate serde;
-    /// #[macro_use] extern crate serde_derive;
+    /// use serde::Serialize;
     /// #[macro_use] extern crate rouille;
     /// use rouille::Response;
     /// # fn main() {

@@ -49,10 +49,10 @@ remain covered by the existing concurrency tests. Its performance qualification
 is included in the final 90-run comparison below.
 
 The explicit upgrade fixture is
-`tests/event_preroll_configuration.rs::every_legacy_recording_mode_upgrades_with_preroll_disabled`.
+`tests/integration/event_preroll_configuration.rs::every_legacy_recording_mode_upgrades_with_preroll_disabled`.
 It passed for `off`, `sub`, `main`, `both`, and `event-boost` through disk loading,
 serialization and disk reload, using
-`cargo test --locked --test event_preroll_configuration -- --nocapture`.
+`cargo test --locked --test integration event_preroll_configuration:: -- --nocapture`.
 The serialized field diff is the same for each mode:
 
 ```diff

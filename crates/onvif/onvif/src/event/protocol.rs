@@ -1,8 +1,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use crate::xml_tree::{Element, Namespace, XMLNode};
 use chrono::{DateTime, Utc};
-use xmltree::{Element, Namespace, XMLNode};
 
 use super::{
     Endpoint, NOTIFICATION_XML_SIZE_BYTES_MAX, Notification, parse_notifications_with_time, xml,

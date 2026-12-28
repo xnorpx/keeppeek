@@ -28,27 +28,21 @@ workspace = true
 base64 = "0.23.1"
 bitstream-io = "4.10"
 bytes = "1.12"
-derive_more = { version = "2", features = [
-  "debug",
-  "display",
-  "error",
-  "from",
-] }
 h264-reader = "0.10.0"
 hex = "0.4.3"
-http-auth = "0.1.10"
-jiff = "1.0.1"
 log = "0.4.33"
+md5 = { package = "md-5", version = "0.11.0" }
 memchr = "2.8.3"
 mp4 = { path = "../mp4" }
 pretty-hex = "0.4.2"
+rand = "0.10.2"
 sdp-types = "0.3.2"
+sha2 = "0.11.0"
 smallvec = { version = "1.15.2", features = ["union"] }
 url = "2.5.9"
 
 [dev-dependencies]
-mylog = { git = "https://github.com/scottlamb/mylog" }
 pretty_assertions = "1.4.1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Win32_Media"] }
+windows = { version = "0.62.2", features = ["Win32_Media"] }

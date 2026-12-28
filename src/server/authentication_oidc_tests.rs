@@ -103,14 +103,16 @@ impl CandidateProvider {
 }
 
 fn candidate_signing_key(id: &str) -> (EncodingKey, Jwk) {
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    // rcgen emits PKCS#8 v2; Jwk::from_encoding_key only accepts the 48-byte v1 form.
+    use ed25519_dalek::pkcs8::EncodePrivateKey as _;
+
+    let key = ed25519_dalek::SigningKey::from_bytes(&rand::random());
+    let pkcs8 = key.to_pkcs8_der().unwrap();
     let jwk = serde_json::from_value(serde_json::json!({
         "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": id,
-        "x": URL_SAFE_NO_PAD.encode(key.public_key_raw()),
+        "x": URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
     }))
     .unwrap();
-    (EncodingKey::from_ed_der(&key.serialize_der()), jwk)
+    (EncodingKey::from_ed_der(pkcs8.as_bytes()), jwk)
 }
 
 fn serve_candidate(
@@ -161,7 +163,7 @@ fn candidate_token(
     state: &mut CandidateProviderState,
     request: crate::access::oidc_fixture::Request,
 ) -> crate::access::oidc_fixture::Response {
-    use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
+    use crate::access::oauth2_pkce::{PkceCodeChallenge, PkceCodeVerifier};
     let form: std::collections::HashMap<_, _> = url::form_urlencoded::parse(&request.body)
         .into_owned()
         .collect();

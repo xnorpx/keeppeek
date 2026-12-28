@@ -5,10 +5,10 @@ use super::{
 use crate::access::{
     external::Oidc,
     login_transactions::{Start, Transactions},
+    oauth2_pkce::{CsrfToken as Nonce, PkceCodeChallenge, PkceCodeVerifier},
     oidc_fixture::{Fixture, Request, Response},
     oidc_transport::Transport,
 };
-use oauth2::{CsrfToken as Nonce, PkceCodeChallenge, PkceCodeVerifier};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

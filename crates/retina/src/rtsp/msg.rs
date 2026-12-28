@@ -57,11 +57,29 @@ impl std::borrow::Borrow<CaseInsensitive<str>> for CaseInsensitive<Cow<'static, 
 }
 
 /// An RTSP/1.0 message head (parsed without body).
-#[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     Request(Request),
     Response(Response),
     Data(Data),
+}
+
+impl From<Request> for Message {
+    fn from(v: Request) -> Self {
+        Self::Request(v)
+    }
+}
+
+impl From<Response> for Message {
+    fn from(v: Response) -> Self {
+        Self::Response(v)
+    }
+}
+
+impl From<Data> for Message {
+    fn from(v: Data) -> Self {
+        Self::Data(v)
+    }
 }
 
 /// An RTSP/1.0 request head.
@@ -223,9 +241,23 @@ impl TryFrom<String> for Method {
     }
 }
 
-#[derive(Clone, Debug, derive_more::Display, derive_more::Error)]
-#[display("invalid RTSP method token {:?}", MostlyAscii { bytes: _0, escape_newline: true })]
-pub struct InvalidMethodError(#[error(not(source))] Vec<u8>);
+#[derive(Clone, Debug)]
+pub struct InvalidMethodError(Vec<u8>);
+
+impl fmt::Display for InvalidMethodError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid RTSP method token {:?}",
+            MostlyAscii {
+                bytes: &self.0,
+                escape_newline: true,
+            }
+        )
+    }
+}
+
+impl std::error::Error for InvalidMethodError {}
 
 /// Compile-time-validated method literal.
 #[allow(unused_macros)]
@@ -317,9 +349,20 @@ impl fmt::Display for StatusCode {
     }
 }
 
-#[derive(Copy, Clone, Debug, derive_more::Display, derive_more::Error)]
-#[display("status code {_0} outside the valid range 100..=599")]
-pub struct InvalidStatusCode(#[error(not(source))] u16);
+#[derive(Copy, Clone, Debug)]
+pub struct InvalidStatusCode(u16);
+
+impl fmt::Display for InvalidStatusCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "status code {} outside the valid range 100..=599",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidStatusCode {}
 
 // ---------------------------------------------------------------------------
 // Headers
@@ -530,9 +573,23 @@ impl TryFrom<String> for HeaderName {
     }
 }
 
-#[derive(Clone, Debug, derive_more::Display, derive_more::Error)]
-#[display("invalid RTSP header name token {:?}", MostlyAscii { bytes: _0, escape_newline: true })]
-pub struct InvalidHeaderNameError(#[error(not(source))] Vec<u8>);
+#[derive(Clone, Debug)]
+pub struct InvalidHeaderNameError(Vec<u8>);
+
+impl fmt::Display for InvalidHeaderNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid RTSP header name token {:?}",
+            MostlyAscii {
+                bytes: &self.0,
+                escape_newline: true,
+            }
+        )
+    }
+}
+
+impl std::error::Error for InvalidHeaderNameError {}
 
 /// Compile-time-validated header name literal.
 #[allow(unused_macros)]
@@ -609,9 +666,16 @@ impl TryFrom<Vec<u8>> for HeaderValue {
     }
 }
 
-#[derive(Clone, Debug, derive_more::Display, derive_more::Error)]
-#[display("invalid RTSP header value")]
+#[derive(Clone, Debug)]
 pub struct InvalidHeaderValueError;
+
+impl fmt::Display for InvalidHeaderValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid RTSP header value")
+    }
+}
+
+impl std::error::Error for InvalidHeaderValueError {}
 
 // ---------------------------------------------------------------------------
 // Data

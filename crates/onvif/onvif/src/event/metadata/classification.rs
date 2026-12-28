@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use xmltree::Element;
+use crate::xml_tree::Element;
 
 use super::{ObjectClass, ProtocolError, SCHEMA, tree, xml};
 

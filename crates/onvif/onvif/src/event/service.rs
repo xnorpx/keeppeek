@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use xmltree::{Element, XMLNode};
+use crate::xml_tree::{Element, XMLNode};
 
 use super::client::Failure;
 use super::{

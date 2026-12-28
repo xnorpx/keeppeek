@@ -8,18 +8,16 @@ members = [
   "crates/g711",
   "crates/hap-video",
   "crates/isapi",
+  "crates/keeppeek-client",
+  "crates/keeppeek-event-forwarder",
+  "crates/keeppeek-media-core",
+  "crates/keeppeek-proto",
   "crates/keeppeek-supervisor",
+  "crates/keeppeek-tui",
+  "crates/keeppeek-webrtc",
   "crates/mp4",
   "crates/onvif/onvif",
   "crates/onvif/schema",
-  "crates/onvif/transport",
-  "crates/onvif/validate",
-  "crates/onvif/wsdl-parser",
-  "crates/onvif/wsdl_rs/*",
-  "crates/onvif/xsd-macro-utils",
-  "crates/onvif/xsd-parser",
-  "crates/onvif/xsd-types",
-  "crates/onvif/xsd_rs/*",
   "crates/opus-rs",
   "crates/reo-proto",
   "crates/retina",
@@ -32,16 +30,26 @@ members = [
   "crates/test-hikvision",
   "crates/test-tapo",
   "crates/tiny-http",
+  "crates/turso",
   "examples/usage_reporting_receiver",
 ]
 
 [workspace.dependencies]
-aws-lc-rs = { version = "1.18.0", default-features = false, features = [
-  "aws-lc-sys",
-] }
-oauth2 = { version = "=5.0.0", default-features = false }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = [
-  "aws_lc_rs",
+  "rust_crypto",
+] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = [
+  "fast",
+  "zeroize",
+] }
+x25519-dalek = { version = "3.0.0", default-features = false, features = [
+  "precomputed-tables",
+  "static_secrets",
+  "zeroize",
+] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = [
+  "alloc",
+  "zeroize",
 ] }
 cap-fs-ext = { version = "=4.0.3", default-features = false, features = [
   "std",
@@ -59,7 +67,13 @@ dahua = { path = "crates/dahua", version = "0.1.0" }
 hap-video = { path = "crates/hap-video", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
 tapo = { path = "crates/tapo", version = "0.1.0" }
+keeppeek-client = { path = "crates/keeppeek-client", version = "0.1.0" }
+keeppeek-event-forwarder = { path = "crates/keeppeek-event-forwarder", version = "0.1.0" }
+keeppeek-media-core = { path = "crates/keeppeek-media-core", version = "0.1.0" }
+keeppeek-proto = { path = "crates/keeppeek-proto", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
+keeppeek-tui = { path = "crates/keeppeek-tui", version = "0.1.0" }
+keeppeek-webrtc = { path = "crates/keeppeek-webrtc", version = "0.1.0" }
 rallocator = "0.6.0"
 plurality = "0.2.6"
 digest_auth = { version = "0.3.1", default-features = false }
@@ -81,14 +95,14 @@ turso = { version = "=0.8.4", default-features = false }
 ureq = { version = "=3.6.0", default-features = false }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 xml = { version = "1.4.0", default-features = false }
-yaserde = "0.13.2"
-yaserde_derive = "0.13.2"
 
 [patch.crates-io]
 # Turso and oauth2 still request chrono by its original package name.
 chrono = { path = "crates/chrono-compat" }
 chunked_transfer = { path = "crates/chunked-transfer" }
+digest_auth = { path = "crates/digest-auth" }
 tiny_http = { path = "crates/tiny-http" }
+turso = { path = "crates/turso" }
 
 [package]
 name = "keeppeek"
@@ -111,7 +125,8 @@ categories = ["multimedia::video", "network-programming"]
 event-preroll-benchmark = []
 event-preroll-benchmark-current = ["event-preroll-benchmark"]
 event-keyframe-benchmark = []
-macos-test-aws-crypto = ["dep:str0m-aws-lc-rs"]
+# ponytail: No-op alias for CI/script compatibility; re-evaluate str0m-rust-crypto once str0m upgrades past dimpl 0.9.0.
+macos-test-aws-crypto = []
 
 [[bin]]
 name = "keeppeek"
@@ -121,11 +136,6 @@ test = false
 [[bin]]
 name = "keeppeek-service"
 path = "src/bin/keeppeek-service.rs"
-test = false
-
-[[bin]]
-name = "keeppeek-client"
-path = "src/bin/keeppeek_client.rs"
 test = false
 
 [[bin]]
@@ -210,21 +220,21 @@ harness = false
 test = false
 
 [dependencies]
-aws-lc-rs = { workspace = true }
 crossterm = { version = "0.29.0", default-features = false, features = [
   "events",
   "windows",
 ] }
-ratatui = { version = "0.30.2", default-features = false, features = [
-  "crossterm_0_29",
-] }
-oauth2 = { workspace = true }
 jsonwebtoken = { workspace = true }
+ed25519-dalek = { workspace = true }
 cap-fs-ext = { workspace = true }
 cap-std = { workspace = true }
 mime = { workspace = true }
 plurality = { workspace = true }
 anyhow = { version = "1.0.104" }
+aes-gcm = { version = "0.11.1", default-features = false, features = [
+  "aes",
+  "alloc",
+] }
 base64 = { version = "0.23.1" }
 bytes = { version = "1.12.1" }
 chrono = { package = "sad-chrono", version = "0.5.1", default-features = false, features = [
@@ -244,17 +254,24 @@ crossbeam-channel = "0.5.16"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 flate2 = "1"
 fs4 = { version = "1.1.0", default-features = false }
-h264-reader = "0.9.0"
+h264-reader = "0.10.0"
 hdrhistogram = { version = "7.6.0", default-features = false }
+hkdf = { version = "0.13.0", default-features = false }
 hmac = "0.13.0"
-image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
-include_dir = "0.7.4"
+jpeg-encoder = "0.7.1"
+zune-jpeg = "0.5.15"
 audio-transcode = { workspace = true }
 dahua = { workspace = true }
 digest_auth = { workspace = true }
 hap-video = { workspace = true }
 isapi = { workspace = true }
+keeppeek-client = { workspace = true }
+keeppeek-event-forwarder = { workspace = true }
+keeppeek-media-core = { workspace = true }
+keeppeek-proto = { workspace = true }
 keeppeek-supervisor = { workspace = true }
+keeppeek-tui = { workspace = true }
+keeppeek-webrtc = { workspace = true }
 rallocator = { workspace = true }
 seismograph = { version = "0.7.0", features = ["monitor"] }
 mp4 = { path = "crates/mp4" }
@@ -263,8 +280,6 @@ network-interface = "2.0.5"
 polling = "3.11.0"
 pollster = "1.0.1"
 rand = { version = "0.10.2" }
-# Keep the "tracing" feature disabled so mqtt-protocol-core cannot log CONNECT packet details.
-mqtt-protocol-core = { workspace = true, features = ["std"] }
 native-tls = { workspace = true }
 toml = { version = "1.1.4" }
 onvif = { path = "crates/onvif/onvif" }
@@ -282,8 +297,6 @@ serde_json = { version = "1.0.157" }
 socket2 = { version = "0.6", features = ["all"] }
 time = { version = "0.3", features = ["macros"] }
 sha1 = { version = "0.11.0" }
-# TODO: Switch str0m, str0m-apple-crypto, and str0m-aws-lc-rs back to crates.io once a release > 0.26.0 ships Rtc::recycle (algesten/str0m#1173).
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 turso = { workspace = true }
@@ -295,10 +308,13 @@ prost = "0.14"
 prost-types = "0.14"
 prometheus-client = "0.26.0"
 uuid = { version = "1", features = ["v4", "serde"] }
+x25519-dalek = { workspace = true }
 sha2 = "0.11"
 subtle = "2"
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
-zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.0", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.6", features = ["process", "fs"] }
@@ -307,11 +323,6 @@ rustix = { version = "=1.1.6", features = ["process", "fs"] }
 rustix = { version = "=1.1.6", features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
-  "wincrypto-dimpl",
-] }
-tracing-layer-win-eventlog = { version = "1.0.1", default-features = false }
 windows = { version = "0.62.2", features = [
   "Win32_System_WindowsProgramming",
   "Win32_Foundation",
@@ -320,37 +331,43 @@ windows = { version = "0.62.2", features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
+  "Win32_System_EventLog",
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
   "Win32_System_SystemServices",
 ] }
 windows-service = { version = "0.8.0", default-features = false }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m-apple-crypto = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90" }
-str0m-aws-lc-rs = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", optional = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# TODO: Switch back to crates.io once a str0m release > 0.26.0 ships Rtc::recycle.
-str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
-  "openssl-dimpl",
-] }
-
 [dev-dependencies]
+keeppeek-webrtc = { workspace = true, features = ["test-support"] }
+str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = [
+  "alloc",
+  "fast",
+  "pkcs8",
+  "zeroize",
+] }
+image = { version = "0.25.9", default-features = false, features = ["jpeg"] }
+p256 = { version = "0.14.0", default-features = false, features = [
+  "ecdsa",
+  "pkcs8",
+  "std",
+] }
 portable-pty = "0.9"
 rustls = { version = "=0.23.48", default-features = false, features = [
   "std",
   "tls12",
-  "aws_lc_rs",
+  "custom-provider",
+] }
+rustls_rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", default-features = false, features = [
+  "std",
+  "tls12",
+  "zeroize",
 ] }
 test-dahua = { workspace = true }
 test-hikvision = { workspace = true }
 test-tapo = { workspace = true }
-rcgen = { version = "0.14", default-features = false, features = [
-  "aws_lc_rs",
-  "pem",
-] }
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 test-frame = { path = "crates/test-frame" }
 seismograph_rallocator = "0.7.0"
 
@@ -401,11 +418,12 @@ use_self = "deny"
 
 [profile.dev]
 # https://doc.rust-lang.org/cargo/reference/profiles.html#dev
-# Optimization level 1 keeps macOS debug __eh_frame sections within ld's 16 MiB compact unwind limit.
-opt-level = 1
+# Keep dev builds unoptimized so LLVM does not run O1 across workspace and dependency crates.
+# ponytail: On macOS, set CARGO_PROFILE_DEV_OPT_LEVEL=1 if ld hits the 16 MiB __eh_frame compact unwind limit.
+opt-level = 0
 # Line-tables-only reduces debug info size and speeds up linking.
 debug = "line-tables-only"
-# Split debuginfo to reduce link times on Windows.
+# Skip dsymutil bundling on macOS. Windows MSVC writes separate PDB files by default.
 split-debuginfo = "unpacked"
 
 [profile.bench]
@@ -426,8 +444,8 @@ codegen-units = 1
 lto = 'fat'
 
 [build-dependencies]
-prost-build = "0.14"
-protoc-bin-vendored = "3.2.0"
 sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
-zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.0", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }

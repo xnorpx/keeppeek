@@ -1,4 +1,4 @@
-use xmltree::Element;
+use crate::xml_tree::Element;
 
 use super::{BoundingBox, ProtocolError, SCHEMA, tree, xml};
 

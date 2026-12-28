@@ -4,7 +4,10 @@ use crate::{
     discovery::network_enumeration::enumerate_network_v4,
     utils::{display_list::DisplayList, hash::calculate_hash},
 };
-use schema::ws_discovery::{probe, probe_matches};
+use schema::{
+    transport::{XmlDeserialize, XmlSerialize},
+    ws_discovery::{probe, probe_matches},
+};
 use std::{
     collections::{HashSet, VecDeque},
     fmt::{Debug, Formatter},
@@ -139,8 +142,7 @@ impl DiscoveryBuilder {
         }
 
         let probe = build_probe(&self.probe_types);
-        let probe_xml =
-            yaserde::ser::to_string(&probe).map_err(|error| Error::Serde(error.to_string()))?;
+        let probe_xml = probe.to_xml().map_err(Error::Serde)?;
         trace!("Unicast Probe XML: {probe_xml}");
 
         let targets = enumerate_network_v4(network, network_mask);
@@ -210,8 +212,7 @@ impl DiscoveryBuilder {
         };
 
         let probe = build_probe(&self.probe_types);
-        let probe_xml =
-            yaserde::ser::to_string(&probe).map_err(|error| Error::Serde(error.to_string()))?;
+        let probe_xml = probe.to_xml().map_err(Error::Serde)?;
         trace!("Probe XML: {probe_xml}");
         debug!("starting multicast WS-Discovery");
 
@@ -323,7 +324,7 @@ fn recv_string(s: &UdpSocket) -> io::Result<(String, SocketAddr)> {
 }
 
 fn device_from_probe_response(xml: &str, message_id: &str) -> Option<Device> {
-    let envelope = match yaserde::de::from_str::<probe_matches::Envelope>(xml) {
+    let envelope = match probe_matches::Envelope::from_xml(xml) {
         Ok(envelope) => envelope,
         Err(error) => {
             trace!("Probe match deserialization failed: {error}");
@@ -393,7 +394,7 @@ mod tests {
 
     #[test]
     fn probe_names_the_requested_types() {
-        let xml = |types| yaserde::ser::to_string(&build_probe(types)).unwrap();
+        let xml = |types| build_probe(types).to_xml().unwrap();
 
         assert!(
             xml("dn:NetworkVideoTransmitter")
@@ -461,7 +462,7 @@ mod tests {
 
         let actual = input
             .iter()
-            .filter_map(|xml| yaserde::de::from_str::<probe_matches::Envelope>(xml).ok())
+            .filter_map(|xml| probe_matches::Envelope::from_xml(xml).ok())
             .filter(|envelope| envelope.header.relates_to == our_uuid)
             .filter_map(device_from_envelope)
             .collect::<Vec<_>>();

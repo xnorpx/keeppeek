@@ -2,10 +2,6 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 
-use aws_lc_rs::cipher::{
-    AES_128, DecryptionContext, EncryptionContext, PaddedBlockDecryptingKey,
-    PaddedBlockEncryptingKey, UnboundCipherKey,
-};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use md5::{Digest as _, Md5};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -13,7 +9,10 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use test_tapo::{BatchAnomaly, DeviceProfile, FakeTapo, LegacyHashAlg, LegacyLoginMode};
+use test_tapo::{
+    BatchAnomaly, DeviceProfile, FakeTapo, LegacyHashAlg, LegacyLoginMode, aes128_cbc_decrypt,
+    aes128_cbc_encrypt,
+};
 
 #[derive(Debug)]
 struct PinnedCertVerifier {
@@ -78,22 +77,11 @@ fn md5_upper(data: &[u8]) -> String {
 }
 
 fn aes_encrypt(key: &[u8; 16], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
-    let unbound = UnboundCipherKey::new(&AES_128, key).unwrap();
-    let enc = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).unwrap();
-    let mut buf = plain.to_vec();
-    enc.less_safe_encrypt(&mut buf, EncryptionContext::Iv128((*iv).into()))
-        .unwrap();
-    buf
+    aes128_cbc_encrypt(key, iv, plain).unwrap()
 }
 
 fn aes_decrypt(key: &[u8; 16], iv: &[u8; 16], cipher: &[u8]) -> Vec<u8> {
-    let unbound = UnboundCipherKey::new(&AES_128, key).unwrap();
-    let dec = PaddedBlockDecryptingKey::cbc_pkcs7(unbound).unwrap();
-    let mut buf = cipher.to_vec();
-    let out = dec
-        .decrypt(&mut buf, DecryptionContext::Iv128((*iv).into()))
-        .unwrap();
-    out.to_vec()
+    aes128_cbc_decrypt(key, iv, cipher).unwrap()
 }
 
 fn tls_post(fake: &FakeTapo, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Value) {
@@ -101,14 +89,12 @@ fn tls_post(fake: &FakeTapo, path: &str, headers: &[(&str, &str)], body: &[u8]) 
         expected_sha256: fake.tls_cert().sha256_hex.clone(),
     });
     let cfg = Arc::new(
-        ClientConfig::builder_with_provider(
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        )
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth(),
+        ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
     );
     let tcp = TcpStream::connect(fake.legacy_address()).unwrap();
     let conn = ClientConnection::new(cfg, ServerName::try_from("127.0.0.1").unwrap()).unwrap();

@@ -13,6 +13,7 @@ use super::{
     seal_event_page_token, timelapse as server_timelapse, timestamp_ms, unix_time_ms,
     validate_export_job_id,
 };
+use crate::storage::events::jpeg::RgbFrame;
 use crate::{
     api::proto,
     mcp::protocol::{ToolCallResult, ToolContent},
@@ -27,7 +28,6 @@ use crate::{
     },
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use image::RgbImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -893,7 +893,7 @@ fn decode_candidate_frame(
         catalog, &sample, out_w, out_h, deadline, &cancel,
     )
     .map_err(|error| ToolError::internal(format!("failed to decode recorded frame: {error}")))?;
-    let image = RgbImage::from_raw(out_w, out_h, rgb)
+    let image = RgbFrame::from_raw(out_w, out_h, rgb)
         .ok_or_else(|| ToolError::internal("decoded timeline frame dimensions mismatch"))?;
     let jpeg =
         mcp_snapshot::encode_within_budget(&image, max_bytes).map_err(ToolError::from_control)?;

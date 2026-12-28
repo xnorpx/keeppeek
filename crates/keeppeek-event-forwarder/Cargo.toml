@@ -1,0 +1,33 @@
+[package]
+name = "keeppeek-event-forwarder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+# Keep the "tracing" feature disabled so mqtt-protocol-core cannot log CONNECT packet details.
+mqtt-protocol-core = { workspace = true, features = ["std"] }
+native-tls = { workspace = true }
+polling = "3.11.0"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.11"
+tracing = "0.1.44"
+url = { workspace = true }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+hdrhistogram = { version = "7.6.0", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
+rsa = { version = "0.10.0", default-features = false, features = [
+  "encoding",
+  "pkcs1v15",
+  "std",
+] }
+toml = "1.1.4"
+
+[lints]
+workspace = true

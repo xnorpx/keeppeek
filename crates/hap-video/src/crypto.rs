@@ -1,19 +1,29 @@
-//! HAP cryptographic primitives backed by `aws-lc-rs`.
+//! HAP cryptographic primitives in pure Rust.
 //!
 //! Wraps HKDF-SHA512, 12-byte HAP nonces, ChaCha20-Poly1305 AEAD, Ed25519, and X25519, storing
 //! secret keys and decrypted plaintexts in [`Zeroizing`].
 
-use aws_lc_rs::{
-    aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey},
-    agreement::{
-        self, PrivateKey as AgreementPrivateKey, UnparsedPublicKey as AgreementPublicKey, X25519,
-    },
-    hkdf::{HKDF_SHA512, KeyType, Salt},
-    signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey as SignaturePublicKey},
-};
+use chacha20poly1305::{ChaCha20Poly1305, aead::AeadInOut as _};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+use hmac::{Hmac, KeyInit as HmacKeyInit, Mac as _};
+use sha2::Sha512;
 use std::{error::Error as StdError, fmt};
 use subtle::ConstantTimeEq;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroizing;
+
+type HmacSha512 = Hmac<Sha512>;
+
+const HKDF_HASH_LEN: usize = 64;
+const HKDF_MAX_BLOCKS: usize = 255;
+const HKDF_MAX_OUTPUT_LEN: usize = HKDF_HASH_LEN * HKDF_MAX_BLOCKS;
+const AEAD_TAG_LEN: usize = 16;
+
+const _: () = {
+    assert!(HKDF_HASH_LEN == 64);
+    assert!(HKDF_MAX_OUTPUT_LEN == 16_320);
+    assert!(AEAD_TAG_LEN == 16);
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CryptoError {
@@ -37,15 +47,7 @@ impl fmt::Display for CryptoError {
 
 impl StdError for CryptoError {}
 
-struct OutputLen(usize);
-
-impl KeyType for OutputLen {
-    fn len(&self) -> usize {
-        self.0
-    }
-}
-
-/// Derives a fixed-size key with HKDF-SHA512.
+/// Derives a fixed-size key with RFC 5869 HKDF-SHA512.
 ///
 /// # Errors
 /// Returns [`CryptoError::KeyDerivation`] if `N` exceeds the HKDF-SHA512 limit.
@@ -54,14 +56,45 @@ pub fn derive<const N: usize>(
     salt: &[u8],
     info: &[u8],
 ) -> Result<Zeroizing<[u8; N]>, CryptoError> {
-    let prk = Salt::new(HKDF_SHA512, salt).extract(input_key_material);
-    let info_slices = [info];
-    let okm = prk
-        .expand(&info_slices, OutputLen(N))
-        .map_err(|_| CryptoError::KeyDerivation)?;
+    if N > HKDF_MAX_OUTPUT_LEN {
+        return Err(CryptoError::KeyDerivation);
+    }
+    let zero_salt = [0_u8; HKDF_HASH_LEN];
+    let extract_key = if salt.is_empty() {
+        &zero_salt[..]
+    } else {
+        salt
+    };
+    let mut extract_mac =
+        HmacSha512::new_from_slice(extract_key).map_err(|_| CryptoError::KeyDerivation)?;
+    extract_mac.update(input_key_material);
+    let prk = Zeroizing::new(<[u8; HKDF_HASH_LEN]>::from(
+        extract_mac.finalize().into_bytes(),
+    ));
+
     let mut output = Zeroizing::new([0_u8; N]);
-    okm.fill(&mut *output)
-        .map_err(|_| CryptoError::KeyDerivation)?;
+    if N == 0 {
+        return Ok(output);
+    }
+
+    let mut prev_block = Zeroizing::new([0_u8; HKDF_HASH_LEN]);
+    let mut written = 0_usize;
+    let block_count = N.div_ceil(HKDF_HASH_LEN);
+    for block_index in 1..=block_count {
+        let counter = u8::try_from(block_index).map_err(|_| CryptoError::KeyDerivation)?;
+        let mut expand_mac =
+            HmacSha512::new_from_slice(&*prk).map_err(|_| CryptoError::KeyDerivation)?;
+        if block_index > 1 {
+            expand_mac.update(&*prev_block);
+        }
+        expand_mac.update(info);
+        expand_mac.update(&[counter]);
+        *prev_block = expand_mac.finalize().into_bytes().into();
+        let take = (N - written).min(HKDF_HASH_LEN);
+        output[written..written + take].copy_from_slice(&prev_block[..take]);
+        written += take;
+    }
+    assert_eq!(written, N, "HKDF-SHA512 must fill the entire output buffer");
     Ok(output)
 }
 
@@ -83,23 +116,18 @@ pub const fn counter_nonce(counter: u64) -> [u8; 12] {
 /// Encrypts `plaintext` with ChaCha20-Poly1305 and appends the 16-byte tag.
 ///
 /// # Errors
-/// Returns [`CryptoError::Encrypt`] if key setup or AEAD encryption fails.
+/// Returns [`CryptoError::Encrypt`] if AEAD encryption fails.
 pub fn seal(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| CryptoError::Encrypt)?;
-    let aead_key = LessSafeKey::new(unbound);
-    let mut buffer = Vec::with_capacity(plaintext.len() + CHACHA20_POLY1305.tag_len());
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let mut buffer = Vec::with_capacity(plaintext.len() + AEAD_TAG_LEN);
     buffer.extend_from_slice(plaintext);
-    aead_key
-        .seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(*nonce),
-            Aad::from(aad),
-            &mut buffer,
-        )
+    cipher
+        .encrypt_in_place(nonce.into(), aad, &mut buffer)
         .map_err(|_| CryptoError::Encrypt)?;
     Ok(buffer)
 }
@@ -114,47 +142,31 @@ pub fn open(
     aad: &[u8],
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    if ciphertext.len() < CHACHA20_POLY1305.tag_len() {
+    if ciphertext.len() < AEAD_TAG_LEN {
         return Err(CryptoError::Authenticate);
     }
-    let unbound =
-        UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| CryptoError::Authenticate)?;
-    let aead_key = LessSafeKey::new(unbound);
+    let cipher = ChaCha20Poly1305::new(key.into());
     let mut buffer = Zeroizing::new(ciphertext.to_vec());
-    let plaintext_len = aead_key
-        .open_in_place(
-            Nonce::assume_unique_for_key(*nonce),
-            Aad::from(aad),
-            &mut buffer,
-        )
-        .map_err(|_| CryptoError::Authenticate)?
-        .len();
-    buffer.truncate(plaintext_len);
+    cipher
+        .decrypt_in_place(nonce.into(), aad, &mut *buffer)
+        .map_err(|_| CryptoError::Authenticate)?;
     Ok(buffer)
 }
 
 /// Derives the 32-byte Ed25519 public key from a 32-byte seed.
 ///
 /// # Errors
-/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the seed.
+/// Returns [`CryptoError::InvalidKey`] if key derivation fails.
 pub fn ed25519_public_key(seed: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| CryptoError::InvalidKey)?;
-    pair.public_key()
-        .as_ref()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidKey)
+    Ok(SigningKey::from_bytes(seed).verifying_key().to_bytes())
 }
 
 /// Signs `message` with a 32-byte Ed25519 seed.
 ///
 /// # Errors
-/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the seed.
+/// Returns [`CryptoError::InvalidKey`] if key derivation fails.
 pub fn ed25519_sign(seed: &[u8; 32], message: &[u8]) -> Result<[u8; 64], CryptoError> {
-    let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| CryptoError::InvalidKey)?;
-    pair.sign(message)
-        .as_ref()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidKey)
+    Ok(SigningKey::from_bytes(seed).sign(message).to_bytes())
 }
 
 /// Verifies an Ed25519 signature over `message` under strict RFC 8032 rules.
@@ -166,25 +178,20 @@ pub fn ed25519_verify(
     message: &[u8],
     signature: &[u8; 64],
 ) -> Result<(), CryptoError> {
-    SignaturePublicKey::new(&ED25519, public_key)
-        .verify(message, signature)
+    let verifier = VerifyingKey::from_bytes(public_key).map_err(|_| CryptoError::Authenticate)?;
+    let sig = Signature::from_bytes(signature);
+    verifier
+        .verify_strict(message, &sig)
         .map_err(|_| CryptoError::Authenticate)
 }
 
 /// Computes the X25519 public key for a 32-byte private scalar.
 ///
 /// # Errors
-/// Returns [`CryptoError::InvalidKey`] if `aws-lc-rs` rejects the private scalar.
+/// Returns [`CryptoError::InvalidKey`] if key derivation fails.
 pub fn x25519_public_key(secret: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
-    let private = AgreementPrivateKey::from_private_key(&X25519, secret)
-        .map_err(|_| CryptoError::InvalidKey)?;
-    let public = private
-        .compute_public_key()
-        .map_err(|_| CryptoError::InvalidKey)?;
-    public
-        .as_ref()
-        .try_into()
-        .map_err(|_| CryptoError::InvalidKey)
+    let private = X25519StaticSecret::from(*secret);
+    Ok(X25519PublicKey::from(&private).to_bytes())
 }
 
 /// Computes X25519 key agreement and rejects all-zero shared secrets.
@@ -195,21 +202,13 @@ pub fn x25519_diffie_hellman(
     secret: &[u8; 32],
     peer_public: &[u8; 32],
 ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-    let private = AgreementPrivateKey::from_private_key(&X25519, secret)
-        .map_err(|_| CryptoError::InvalidKey)?;
-    let shared = agreement::agree(
-        &private,
-        AgreementPublicKey::new(&X25519, peer_public),
-        CryptoError::InvalidKey,
-        |raw| {
-            let bytes: [u8; 32] = raw.try_into().map_err(|_| CryptoError::InvalidKey)?;
-            Ok(Zeroizing::new(bytes))
-        },
-    )?;
-    if bool::from(shared.ct_eq(&[0_u8; 32])) {
+    let private = X25519StaticSecret::from(*secret);
+    let shared = private.diffie_hellman(&X25519PublicKey::from(*peer_public));
+    let shared_bytes = Zeroizing::new(shared.to_bytes());
+    if !shared.was_contributory() || bool::from(shared_bytes.ct_eq(&[0_u8; 32])) {
         return Err(CryptoError::InvalidKey);
     }
-    Ok(shared)
+    Ok(shared_bytes)
 }
 
 #[cfg(test)]
@@ -275,6 +274,29 @@ mod tests {
         assert_eq!(
             x25519_diffie_hellman(&a_secret, &[0_u8; 32]),
             Err(CryptoError::InvalidKey)
+        );
+    }
+
+    #[test]
+    fn hkdf_sha512_expands_multiple_blocks_and_enforces_rfc5869_bounds() {
+        let ikm = [0x0b_u8; 22];
+        let salt = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let info = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+
+        let okm_80 = derive::<80>(&ikm, &salt, &info).unwrap();
+        let okm_32 = derive::<32>(&ikm, &salt, &info).unwrap();
+        assert_eq!(&okm_80[..32], &okm_32[..]);
+        assert_ne!(&okm_80[..16], &okm_80[64..80]);
+
+        let empty_salt = derive::<32>(&ikm, &[], &info).unwrap();
+        let zero_salt = derive::<32>(&ikm, &[0_u8; HKDF_HASH_LEN], &info).unwrap();
+        assert_eq!(*empty_salt, *zero_salt);
+
+        assert_eq!(
+            derive::<{ HKDF_MAX_OUTPUT_LEN + 1 }>(&ikm, &salt, &info),
+            Err(CryptoError::KeyDerivation)
         );
     }
 }

@@ -257,26 +257,33 @@ pub enum ClientState {
 }
 
 /// Runtime-neutral errors from invalid caller/core interaction.
-#[derive(Clone, Debug, PartialEq, Eq, derive_more::Display)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
     /// A command or transport outcome was invalid for the current client state.
-    #[display("invalid RTSP client state: {_0}")]
     InvalidState(String),
     /// The requested RTSP URL could not be used by the control client.
-    #[display("invalid RTSP URL: {_0}")]
     InvalidUrl(String),
     /// The caller supplied a wall clock outside the supported range.
-    #[display("invalid RTSP event time: {_0}")]
     InvalidTime(String),
     /// The RTSP TCP byte stream was malformed.
-    #[display("RTSP framing error: {_0}")]
     Framing(String),
     /// The server response did not match the pending request.
-    #[display("unexpected RTSP response: {_0}")]
     UnexpectedResponse(String),
     /// Encoding a known-valid RTSP request unexpectedly failed.
-    #[display("unable to encode RTSP request: {_0}")]
     Encoding(String),
+}
+
+impl std::fmt::Display for CoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidState(msg) => write!(f, "invalid RTSP client state: {msg}"),
+            Self::InvalidUrl(msg) => write!(f, "invalid RTSP URL: {msg}"),
+            Self::InvalidTime(msg) => write!(f, "invalid RTSP event time: {msg}"),
+            Self::Framing(msg) => write!(f, "RTSP framing error: {msg}"),
+            Self::UnexpectedResponse(msg) => write!(f, "unexpected RTSP response: {msg}"),
+            Self::Encoding(msg) => write!(f, "unable to encode RTSP request: {msg}"),
+        }
+    }
 }
 
 impl std::error::Error for CoreError {}
@@ -496,7 +503,7 @@ pub struct RtspClient {
     channels: ChannelMappings,
     session: Option<super::parse::SessionHeader>,
     connection_context: Option<crate::ConnectionContext>,
-    requested_auth: Option<http_auth::PasswordClient>,
+    requested_auth: Option<super::auth::PasswordClient>,
     udp_slab: BytesMut,
     pending_udp: VecDeque<PendingUdpDatagram>,
     pending_udp_bytes: usize,
@@ -1893,12 +1900,13 @@ impl RtspClient {
             )
         })?;
         let challenge: &str = challenge;
-        self.requested_auth =
-            Some(http_auth::PasswordClient::try_from(challenge).map_err(|_| {
+        self.requested_auth = Some(challenge.parse::<super::auth::PasswordClient>().map_err(
+            |_| {
                 CoreError::UnexpectedResponse(
                     "unable to parse RTSP authentication challenge".to_string(),
                 )
-            })?);
+            },
+        )?);
         if log::log_enabled!(log::Level::Debug) {
             let sanitized_challenge = sanitize_www_authenticate(challenge);
             log::debug!("rtsp auth challenge accepted challenge=[{sanitized_challenge}]");
@@ -1920,7 +1928,7 @@ impl RtspClient {
             )
         })?;
         let value = auth
-            .respond(&http_auth::PasswordParams {
+            .respond(&super::auth::PasswordParams {
                 username: &credentials.username,
                 password: &credentials.password,
                 uri: request_uri.as_str(),
@@ -2319,7 +2327,7 @@ fn fallback_challenge_scheme(trimmed: &str) -> String {
     }
 }
 
-fn format_challenge_param(key_lower: &str, value: &http_auth::ParamValue<'_>) -> String {
+fn format_challenge_param(key_lower: &str, value: &super::auth::ParamValue<'_>) -> String {
     let escaped = value.as_escaped();
     let is_plain_token = !escaped.is_empty()
         && escaped
@@ -2337,7 +2345,7 @@ fn sanitize_www_authenticate(value: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let Ok(challenges) = http_auth::parse_challenges(trimmed) else {
+    let Ok(challenges) = super::auth::parse_challenges(trimmed) else {
         return fallback_challenge_scheme(trimmed);
     };
     let mut rendered = Vec::new();

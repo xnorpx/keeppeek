@@ -32,18 +32,16 @@ impl LegacyTlsServer {
         if !bind_ip.is_unspecified() && !bind_ip.is_loopback() {
             sans.push(bind_ip.to_string());
         }
-        let certified = rcgen::generate_simple_self_signed(sans)?;
-        let cert_der = certified.cert.der().to_vec();
-        let cert_pem = certified.cert.pem();
+        let (cert, signing_key) = crate::cert::generate_self_signed_p256(sans)?;
+        let cert_der = cert.der().to_vec();
+        let cert_pem = cert.pem();
         let sha256_hex = sha256_hex_upper(&cert_der);
-        let key_der = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        let key_der = PrivatePkcs8KeyDer::from(signing_key.pkcs8_der().to_vec());
         let tls_config = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(vec![certified.cert.der().clone()], key_der.into())?,
+            ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+                .with_safe_default_protocol_versions()?
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.der().clone()], key_der.into())?,
         );
         let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;

@@ -9,13 +9,12 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 CARGO_METADATA_TIMEOUT_SECONDS = 60
@@ -133,6 +132,7 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "benches/recording_retention_query.rs",
         "benches/recording_retention_runtime.rs",
         "benches/recording_retention_sql/counter.rs",
+        "crates/turso/src/async_api.rs",
         "docs/verification/recording-retention/baseline.rs",
         "docs/verification/recording-retention/runtime-archive-baseline-harness.rs",
         "docs/verification/recording-retention/runtime-archive-baseline-support.rs",
@@ -235,11 +235,11 @@ TURSO_ASYNC_FILES: frozenset[str] = frozenset(
         "src/storage/engine/tests/finalization.rs",
         "src/storage/volumes/runtime/recording_recovery_tests.rs",
         "src/storage/volumes/runtime/recording_retention_tests.rs",
-        "tests/recording_deletion_ledger.rs",
-        "tests/recording_retention_catalog.rs",
-        "tests/recording_retention_catalog/cold.rs",
-        "tests/recording_retention_media.rs",
-        "tests/timelapse.rs",
+        "tests/integration/recording_deletion_ledger.rs",
+        "tests/integration/recording_retention_catalog.rs",
+        "tests/integration/recording_retention_catalog/cold.rs",
+        "tests/integration/recording_retention_media.rs",
+        "tests/integration/timelapse.rs",
     }
 )
 
@@ -403,8 +403,6 @@ def _is_allowed_graph_edge(
     dst_name: str,
     is_dev_only: bool,
 ) -> bool:
-    if root_name == "rouille" and src_name == "rouille" and dst_name == "postgres" and is_dev_only:
-        return True
     # Allow test-camera and other workspace dependents to reach pollster only through keeppeek.
     return dst_name == "pollster" and src_name in POLLSTER_ALLOWED_PARENTS and not is_dev_only
 

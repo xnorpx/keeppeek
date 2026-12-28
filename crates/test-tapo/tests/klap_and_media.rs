@@ -2,10 +2,6 @@ use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream, UdpSocket};
 use std::time::Duration;
 
-use aws_lc_rs::cipher::{
-    AES_128, DecryptionContext, EncryptionContext, PaddedBlockDecryptingKey,
-    PaddedBlockEncryptingKey, UnboundCipherKey,
-};
 use digest_auth::{AuthContext, HttpMethod, WwwAuthenticateHeader};
 use md5::{Digest as _, Md5};
 use serde_json::{Value, json};
@@ -13,7 +9,8 @@ use sha1::Sha1;
 use sha2::Sha256;
 use test_tapo::{
     AudioCodecFixture, ControlTransport, DeviceProfile, FakeTapo, MediaDigestAlg,
-    MultipartBoundaryMode, TS_PACKET_SIZE, VideoCodecFixture, emit_doorbell_ring, generate_mpeg_ts,
+    MultipartBoundaryMode, TS_PACKET_SIZE, VideoCodecFixture, aes128_cbc_decrypt,
+    aes128_cbc_encrypt, emit_doorbell_ring, generate_mpeg_ts,
 };
 
 fn sha256_bytes(data: &[u8]) -> [u8; 32] {
@@ -25,22 +22,11 @@ fn md5_bytes(data: &[u8]) -> [u8; 16] {
 }
 
 fn aes_encrypt(key: &[u8; 16], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
-    let unbound = UnboundCipherKey::new(&AES_128, key).unwrap();
-    let enc = PaddedBlockEncryptingKey::cbc_pkcs7(unbound).unwrap();
-    let mut buf = plain.to_vec();
-    enc.less_safe_encrypt(&mut buf, EncryptionContext::Iv128((*iv).into()))
-        .unwrap();
-    buf
+    aes128_cbc_encrypt(key, iv, plain).unwrap()
 }
 
 fn aes_decrypt(key: &[u8; 16], iv: &[u8; 16], cipher: &[u8]) -> Vec<u8> {
-    let unbound = UnboundCipherKey::new(&AES_128, key).unwrap();
-    let dec = PaddedBlockDecryptingKey::cbc_pkcs7(unbound).unwrap();
-    let mut buf = cipher.to_vec();
-    let out = dec
-        .decrypt(&mut buf, DecryptionContext::Iv128((*iv).into()))
-        .unwrap();
-    out.to_vec()
+    aes128_cbc_decrypt(key, iv, cipher).unwrap()
 }
 
 fn http_post_raw(

@@ -1,47 +1,32 @@
 //! Foreground-only, read-only terminal dashboard.
 #[cfg(test)]
 mod benchmark;
-mod mode;
-mod render;
 mod snapshot;
-mod terminal;
-mod text;
-use crate::{health::ServerHealthResponse, logging::LogHub, shutdown::Shutdown};
-pub use mode::DashboardMode;
-use mode::Presentation;
-use snapshot::Snapshot;
+
+use crate::{
+    health::ServerHealthResponse,
+    logging::{ConsolePause, LogHub},
+    shutdown::Shutdown,
+};
+pub use keeppeek_tui::DashboardMode;
+use keeppeek_tui::{CancelSignal, Latest, Presentation};
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-type Latest = Arc<Mutex<Observation>>;
-
-#[derive(Clone, Default)]
-struct Observation {
-    snapshot: Option<Arc<Snapshot>>,
-    failed_at: Option<Instant>,
-    unread_snapshot: bool,
-}
-
-impl Observation {
-    fn update(&mut self, snapshot: Option<Arc<Snapshot>>, now: Instant) -> bool {
-        if let Some(snapshot) = snapshot {
-            let replaced_unread = self.unread_snapshot;
-            self.snapshot = Some(snapshot);
-            self.unread_snapshot = true;
-            self.failed_at = None;
-            replaced_unread
-        } else {
-            self.failed_at.get_or_insert(now);
-            false
-        }
+impl CancelSignal for Shutdown {
+    fn cancel(&self) {
+        Self::cancel(self);
     }
 
-    fn read_for_render(&mut self) -> Self {
-        self.unread_snapshot = false;
-        self.clone()
+    fn is_cancelled(&self) -> bool {
+        Self::is_cancelled(self)
+    }
+
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        Self::wait_timeout(self, timeout)
     }
 }
 
@@ -86,21 +71,27 @@ impl Dashboard {
                 let writer = latest.clone();
                 let collector_stop = presentation_stop.clone();
                 let server_stop = shutdown.clone();
-                let result = terminal::present(&latest, &presentation_stop, &shutdown, move || {
-                    thread::Builder::new()
-                        .name("terminal-health".into())
-                        .spawn(move || {
-                            run_collector(
-                                writer,
-                                collector_stop,
-                                server_stop,
-                                collect,
-                                redactor,
-                                Duration::from_secs(2),
-                            );
-                        })
-                        .map(|_| ())
-                });
+                let result = keeppeek_tui::present(
+                    &latest,
+                    &presentation_stop,
+                    &shutdown,
+                    ConsolePause::acquire,
+                    move || {
+                        thread::Builder::new()
+                            .name("terminal-health".into())
+                            .spawn(move || {
+                                run_collector(
+                                    writer,
+                                    collector_stop,
+                                    server_stop,
+                                    collect,
+                                    redactor,
+                                    Duration::from_secs(2),
+                                );
+                            })
+                            .map(|_| ())
+                    },
+                );
                 presentation_stop.cancel();
                 if let Err(error) = result {
                     eprintln!(
@@ -128,7 +119,7 @@ impl Drop for Dashboard {
             self.finished.recv_timeout(Duration::from_millis(500)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
-            terminal::restore_before_exit();
+            keeppeek_tui::restore_before_exit();
         }
     }
 }
@@ -143,7 +134,7 @@ fn run_collector(
 ) {
     let _screen_lifetime = CancelOnDrop(collector_stop.clone());
     while !collector_stop.is_cancelled() && !server_stop.is_cancelled() {
-        let snapshot = collect().map(|health| Arc::new(Snapshot::from_health(health, &redactor)));
+        let snapshot = collect().map(|health| Arc::new(snapshot::from_health(health, &redactor)));
         writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

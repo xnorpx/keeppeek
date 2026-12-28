@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -98,21 +98,14 @@ impl fmt::Display for SignalError {
 
 impl std::error::Error for SignalError {}
 
-/// Derives an Ed25519 key pair from a 32-byte raw seed.
-pub fn key_pair_from_seed(seed: &[u8; 32]) -> Result<Ed25519KeyPair, SignalError> {
-    Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| SignalError::InvalidSigningKey)
+/// Derives an Ed25519 signing key from a 32-byte raw seed.
+pub fn key_pair_from_seed(seed: &[u8; 32]) -> Result<SigningKey, SignalError> {
+    Ok(SigningKey::from_bytes(seed))
 }
 
 /// Returns the 32-byte Ed25519 public key for a 32-byte raw seed.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> Result<[u8; 32], SignalError> {
-    let key_pair = key_pair_from_seed(seed)?;
-    let bytes = key_pair.public_key().as_ref();
-    let mut public_key = [0_u8; 32];
-    if bytes.len() != public_key.len() {
-        return Err(SignalError::InvalidSigningKey);
-    }
-    public_key.copy_from_slice(bytes);
-    Ok(public_key)
+    Ok(key_pair_from_seed(seed)?.verifying_key().to_bytes())
 }
 
 /// Converts a whole-second Unix timestamp in milliseconds to unsigned seconds.
@@ -207,17 +200,11 @@ pub fn sign_signal(
     let key_pair = key_pair_from_seed(seed)?;
     let unsigned = encode_unsigned_body(envelope);
     let transcript = signing_transcript(&unsigned);
-    let signature = key_pair.sign(&transcript);
-    let sig_bytes = signature.as_ref();
-    assert_eq!(
-        sig_bytes.len(),
-        SIGNATURE_BYTES,
-        "Ed25519 signature must be exactly 64 bytes"
-    );
+    let sig_bytes = key_pair.sign(&transcript).to_bytes();
 
     let mut body = [0_u8; CANONICAL_BODY_BYTES];
     body[..UNSIGNED_BODY_BYTES].copy_from_slice(&unsigned);
-    body[UNSIGNED_BODY_BYTES..].copy_from_slice(sig_bytes);
+    body[UNSIGNED_BODY_BYTES..].copy_from_slice(&sig_bytes);
     Ok(body)
 }
 
@@ -271,9 +258,11 @@ pub fn parse_and_verify_signal(
     let mut unsigned = [0_u8; UNSIGNED_BODY_BYTES];
     unsigned.copy_from_slice(&bytes[..UNSIGNED_BODY_BYTES]);
     let transcript = signing_transcript(&unsigned);
-    let public_key = UnparsedPublicKey::new(&ED25519, expected_public_key);
+    let public_key =
+        VerifyingKey::from_bytes(expected_public_key).map_err(|_| SignalError::InvalidSignature)?;
+    let signature = Signature::from_bytes(&parsed.signature);
     public_key
-        .verify(&transcript, &parsed.signature)
+        .verify_strict(&transcript, &signature)
         .map_err(|_| SignalError::InvalidSignature)?;
     Ok(parsed)
 }
@@ -343,9 +332,9 @@ mod tests {
 
         // A signature over raw unsigned bytes without the domain separator must fail.
         let key_pair = key_pair_from_seed(&FIXED_SEED).unwrap();
-        let raw_sig = key_pair.sign(&body[..UNSIGNED_BODY_BYTES]);
+        let raw_sig = key_pair.sign(&body[..UNSIGNED_BODY_BYTES]).to_bytes();
         let mut without_domain = body;
-        without_domain[UNSIGNED_BODY_BYTES..].copy_from_slice(raw_sig.as_ref());
+        without_domain[UNSIGNED_BODY_BYTES..].copy_from_slice(&raw_sig);
         assert_eq!(
             parse_and_verify_signal(&without_domain, &public_key),
             Err(SignalError::InvalidSignature)

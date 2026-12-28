@@ -22,6 +22,7 @@ pub mod external_proto;
 pub mod identities;
 pub mod login_transactions;
 pub mod migration;
+pub mod oauth2_pkce;
 pub mod oidc;
 #[cfg(test)]
 pub mod oidc_fixture;

@@ -1,15 +1,18 @@
 //! Explicit TLS trust policies and rustls verifier construction for Tapo HTTPS.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::crypto::{
+    ActiveKeyExchange, CompletedKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
+    WebPkiSupportedAlgorithms,
+};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, PeerMisbehaved, RootCertStore,
-    SignatureScheme,
+    CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, NamedGroup, PeerMisbehaved,
+    RootCertStore, SignatureScheme,
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -56,12 +59,91 @@ pub fn leaf_cert_sha256(der: &[u8]) -> [u8; 32] {
     Sha256::digest(der).into()
 }
 
-/// Builds a [`rustls::ClientConfig`] enforcing `policy` with `aws-lc-rs`.
+fn harden_crypto_provider(mut provider: CryptoProvider) -> Arc<CryptoProvider> {
+    // rustls-rustcrypto-azul 0.1.5 underflows `payload.len() - 16` on short TLS 1.2
+    // ChaCha20-Poly1305 records, aborting release builds with `overflow-checks = true`.
+    provider.cipher_suites.retain(|suite| {
+        !matches!(
+            suite.suite(),
+            CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+                | CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        )
+    });
+    // rustls-rustcrypto-azul 0.1.5 omits RFC 8446 / RFC 8422 all-zero X25519 checks.
+    provider.kx_groups = provider
+        .kx_groups
+        .into_iter()
+        .map(|group| {
+            if group.name() == NamedGroup::X25519 {
+                static CHECKED_X25519: OnceLock<CheckedX25519KxGroup> = OnceLock::new();
+                CHECKED_X25519.get_or_init(|| CheckedX25519KxGroup(group))
+                    as &'static dyn SupportedKxGroup
+            } else {
+                group
+            }
+        })
+        .collect();
+    Arc::new(provider)
+}
+
+#[derive(Debug)]
+struct CheckedX25519KxGroup(&'static dyn SupportedKxGroup);
+
+impl SupportedKxGroup for CheckedX25519KxGroup {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        Ok(Box::new(CheckedX25519ActiveKx(self.0.start()?)))
+    }
+
+    fn start_and_complete(
+        &self,
+        peer_pub_key: &[u8],
+    ) -> Result<CompletedKeyExchange, rustls::Error> {
+        let completed = self.0.start_and_complete(peer_pub_key)?;
+        ensure_contributory_x25519(&completed.secret)?;
+        Ok(completed)
+    }
+
+    fn name(&self) -> NamedGroup {
+        self.0.name()
+    }
+
+    fn fips(&self) -> bool {
+        self.0.fips()
+    }
+}
+
+struct CheckedX25519ActiveKx(Box<dyn ActiveKeyExchange>);
+
+impl ActiveKeyExchange for CheckedX25519ActiveKx {
+    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        let secret = self.0.complete(peer_pub_key)?;
+        ensure_contributory_x25519(&secret)?;
+        Ok(secret)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        self.0.pub_key()
+    }
+
+    fn group(&self) -> NamedGroup {
+        self.0.group()
+    }
+}
+
+fn ensure_contributory_x25519(secret: &SharedSecret) -> Result<(), rustls::Error> {
+    const ALL_ZERO: [u8; 32] = [0_u8; 32];
+    if secret.secret_bytes().len() != 32 || bool::from(secret.secret_bytes().ct_eq(&ALL_ZERO)) {
+        return Err(PeerMisbehaved::InvalidKeyShare.into());
+    }
+    Ok(())
+}
+
+/// Builds a [`rustls::ClientConfig`] enforcing `policy` with the pure-Rust RustCrypto provider.
 ///
 /// # Errors
 /// Returns [`ErrorKind::Transport`] if rustls rejects the verifier or protocol configuration.
 pub fn build_rustls_client_config(policy: TlsPolicy) -> Result<Arc<ClientConfig>, Error> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = harden_crypto_provider(rustls_rustcrypto::provider());
     let supported = provider.signature_verification_algorithms;
     let verifier: Arc<dyn ServerCertVerifier> = match policy {
         TlsPolicy::Strict => {
@@ -132,7 +214,7 @@ impl ServerCertVerifier for PinnedCertVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.supported.supported_schemes()
+        supported_schemes_with_legacy_sha1(&self.supported)
     }
 }
 
@@ -172,8 +254,18 @@ impl ServerCertVerifier for InsecureLocalVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.supported.supported_schemes()
+        supported_schemes_with_legacy_sha1(&self.supported)
     }
+}
+
+fn supported_schemes_with_legacy_sha1(
+    supported: &WebPkiSupportedAlgorithms,
+) -> Vec<SignatureScheme> {
+    let mut schemes = supported.supported_schemes();
+    if !schemes.contains(&SignatureScheme::RSA_PKCS1_SHA1) {
+        schemes.push(SignatureScheme::RSA_PKCS1_SHA1);
+    }
+    schemes
 }
 
 // ponytail: Tapo firmware (for example C225) serves X.509 v1 certificates over TLS 1.2 without a
@@ -197,6 +289,17 @@ fn verify_cert_handshake_signature(
         )
     {
         return Err(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into());
+    }
+    if !is_tls13 && dss.scheme == SignatureScheme::RSA_PKCS1_SHA1 {
+        let (spki_alg_id, spki_key) = extract_cert_spki(cert.as_ref())?;
+        if is_rsa_spki_alg_id(spki_alg_id)
+            && verify_legacy_rsa1024_tls12_signature(dss.scheme, spki_key, message, dss.signature())
+        {
+            return Ok(HandshakeSignatureValid::assertion());
+        }
+        return Err(rustls::Error::InvalidCertificate(
+            CertificateError::BadSignature,
+        ));
     }
     let Some(&(_, possible_algs)) = supported
         .mapping
@@ -239,28 +342,38 @@ fn is_rsa_spki_alg_id(alg_id: &[u8]) -> bool {
 }
 
 // ponytail: Tapo C225 firmware pairs its X.509 v1 cert with a 1024-bit RSA key over TLS 1.2.
-// PinnedSha256 and InsecureLocal accept legacy 1024-bit RSA TLS 1.2 signatures; Strict stays >= 2048.
+// PinnedSha256 and InsecureLocal accept legacy 1024-bit RSA TLS 1.2 signatures via pure-Rust rsa.
 fn verify_legacy_rsa1024_tls12_signature(
     scheme: SignatureScheme,
     spki_key: &[u8],
     message: &[u8],
     signature: &[u8],
 ) -> bool {
-    let alg = match scheme {
-        SignatureScheme::RSA_PKCS1_SHA512 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY
-        }
-        SignatureScheme::RSA_PKCS1_SHA256 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY
-        }
-        SignatureScheme::RSA_PKCS1_SHA1 => {
-            &aws_lc_rs::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY
-        }
-        _ => return false,
+    use rsa::pkcs1::DecodeRsaPublicKey as _;
+    use rsa::pkcs1v15::{Signature, VerifyingKey};
+    use rsa::signature::Verifier as _;
+
+    let Ok(public_key) = rsa::PublicKey::from_pkcs1_der(spki_key) else {
+        return false;
     };
-    aws_lc_rs::signature::UnparsedPublicKey::new(alg, spki_key)
-        .verify(message, signature)
-        .is_ok()
+    let Ok(sig) = Signature::try_from(signature) else {
+        return false;
+    };
+    match scheme {
+        SignatureScheme::RSA_PKCS1_SHA512 => VerifyingKey::<sha2::Sha512>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        SignatureScheme::RSA_PKCS1_SHA384 => VerifyingKey::<sha2::Sha384>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        SignatureScheme::RSA_PKCS1_SHA256 => VerifyingKey::<Sha256>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        SignatureScheme::RSA_PKCS1_SHA1 => VerifyingKey::<sha1::Sha1>::new(public_key)
+            .verify(message, &sig)
+            .is_ok(),
+        _ => false,
+    }
 }
 
 fn extract_cert_spki(cert_der: &[u8]) -> Result<(&[u8], &[u8]), rustls::Error> {
@@ -448,5 +561,162 @@ pub(crate) mod connector {
             return ureq::Error::Other(boxed);
         }
         ureq::Error::Io(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsa::pkcs1::EncodeRsaPublicKey as _;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding as _, Signer as _};
+    use rsa::{BoxedUint, PrivateKey};
+
+    fn der_tlv(tag: u8, value: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        let len = value.len();
+        if len < 0x80 {
+            out.push(len as u8);
+        } else if len <= 0xff {
+            out.push(0x81);
+            out.push(len as u8);
+        } else {
+            out.push(0x82);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        }
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn minimal_v1_rsa_cert(pkcs1_pubkey_der: &[u8]) -> CertificateDer<'static> {
+        const RSA_OID_WITH_NULL: [u8; 13] = [
+            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+        ];
+        let mut bit_string = Vec::with_capacity(1 + pkcs1_pubkey_der.len());
+        bit_string.push(0x00);
+        bit_string.extend_from_slice(pkcs1_pubkey_der);
+        let alg_id = der_tlv(0x30, &RSA_OID_WITH_NULL);
+        let spki = der_tlv(
+            0x30,
+            &[alg_id.as_slice(), der_tlv(0x03, &bit_string).as_slice()].concat(),
+        );
+        let tbs = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x02, &[0x01]),
+                der_tlv(0x30, &RSA_OID_WITH_NULL),
+                der_tlv(0x30, &[]),
+                der_tlv(0x30, &[]),
+                der_tlv(0x30, &[]),
+                spki,
+            ]
+            .concat(),
+        );
+        let cert = der_tlv(
+            0x30,
+            &[
+                tbs,
+                der_tlv(0x30, &RSA_OID_WITH_NULL),
+                der_tlv(0x03, &[0x00]),
+            ]
+            .concat(),
+        );
+        CertificateDer::from(cert)
+    }
+
+    fn make_dss(scheme: SignatureScheme, sig: &[u8]) -> DigitallySignedStruct {
+        use rustls::internal::msgs::codec::{Codec as _, Reader};
+        let mut buf = Vec::with_capacity(4 + sig.len());
+        buf.extend_from_slice(&u16::from(scheme).to_be_bytes());
+        buf.extend_from_slice(&(u16::try_from(sig.len()).unwrap()).to_be_bytes());
+        buf.extend_from_slice(sig);
+        DigitallySignedStruct::read(&mut Reader::init(&buf)).unwrap()
+    }
+
+    #[test]
+    fn legacy_rsa1024_tls12_verifier_checks_sha1_sha256_sha384_and_sha512() {
+        let mut p_bytes = [0_u8; 64];
+        p_bytes[0] = 0xc0;
+        p_bytes[61..64].copy_from_slice(&[1, 40, 153]);
+        let mut q_bytes = [0_u8; 64];
+        q_bytes[0] = 0xc0;
+        q_bytes[61..64].copy_from_slice(&[9, 136, 19]);
+
+        let p = BoxedUint::from_be_slice(&p_bytes, 512).unwrap();
+        let q = BoxedUint::from_be_slice(&q_bytes, 512).unwrap();
+        let private_key = PrivateKey::from_p_q(p, q, BoxedUint::from(65_537_u32)).unwrap();
+        let spki_key = private_key.to_public_key().to_pkcs1_der().unwrap();
+        let cert = minimal_v1_rsa_cert(spki_key.as_bytes());
+        let msg = b"tapo-c225-tls12-server-key-exchange";
+
+        let sig_sha1 = SigningKey::<sha1::Sha1>::new(private_key.clone())
+            .sign(msg)
+            .to_vec();
+        let sig_sha256 = SigningKey::<Sha256>::new(private_key.clone())
+            .sign(msg)
+            .to_vec();
+        let sig_sha384 = SigningKey::<sha2::Sha384>::new(private_key.clone())
+            .sign(msg)
+            .to_vec();
+        let sig_sha512 = SigningKey::<sha2::Sha512>::new(private_key)
+            .sign(msg)
+            .to_vec();
+
+        let provider = harden_crypto_provider(rustls_rustcrypto::provider());
+        let verifier = InsecureLocalVerifier {
+            supported: provider.signature_verification_algorithms,
+        };
+        assert!(
+            verifier
+                .supported_verify_schemes()
+                .contains(&SignatureScheme::RSA_PKCS1_SHA1)
+        );
+        for (scheme, sig) in [
+            (SignatureScheme::RSA_PKCS1_SHA1, &sig_sha1),
+            (SignatureScheme::RSA_PKCS1_SHA256, &sig_sha256),
+            (SignatureScheme::RSA_PKCS1_SHA384, &sig_sha384),
+            (SignatureScheme::RSA_PKCS1_SHA512, &sig_sha512),
+        ] {
+            let dss = make_dss(scheme, sig);
+            assert!(
+                verifier.verify_tls12_signature(msg, &cert, &dss).is_ok(),
+                "expected TLS 1.2 verification to succeed for {scheme:?}"
+            );
+            assert!(
+                verifier
+                    .verify_tls12_signature(b"tampered-handshake", &cert, &dss)
+                    .is_err(),
+                "expected TLS 1.2 verification to reject tampered message for {scheme:?}"
+            );
+        }
+        assert!(
+            verifier
+                .verify_tls13_signature(
+                    msg,
+                    &cert,
+                    &make_dss(SignatureScheme::RSA_PKCS1_SHA1, &sig_sha1),
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn hardened_provider_drops_tls12_chacha_and_rejects_low_order_x25519() {
+        let provider = harden_crypto_provider(rustls_rustcrypto::provider());
+        assert!(provider.cipher_suites.iter().all(|suite| {
+            !matches!(
+                suite.suite(),
+                CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+                    | CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+            )
+        }));
+        let x25519 = provider
+            .kx_groups
+            .iter()
+            .find(|group| group.name() == NamedGroup::X25519)
+            .expect("X25519 must remain enabled");
+        let active = x25519.start().unwrap();
+        assert!(active.complete(&[0_u8; 32]).is_err());
+        assert!(x25519.start_and_complete(&[0_u8; 32]).is_err());
     }
 }

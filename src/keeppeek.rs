@@ -19,7 +19,6 @@ use crate::{
     webrtc::Publisher,
 };
 use recording::{PendingCameraRecording, recording_request_state};
-use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::IpAddr,
@@ -205,26 +204,7 @@ pub(crate) fn is_reolink_battery_sleep_eligible(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StreamKind {
-    Main,
-    Sub,
-}
-
-impl Serialize for StreamKind {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
-    }
-}
-
-impl std::fmt::Display for StreamKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Main => write!(f, "main"),
-            Self::Sub => write!(f, "sub"),
-        }
-    }
-}
+pub use keeppeek_media_core::StreamKind;
 
 mod events;
 mod isapi;

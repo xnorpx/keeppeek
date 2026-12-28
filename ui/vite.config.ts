@@ -5,12 +5,12 @@ import { playwright } from '@vitest/browser-playwright';
 import tailwindcss from '@tailwindcss/vite';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 
 const apiTarget = process.env.KEEPPEEK_API_TARGET ?? 'http://localhost:3000';
 const buildDir = process.env.KEEPPEEK_UI_BUILD_DIR ?? 'build';
 const isCI = Boolean(process.env.CI);
 const uiRoot = resolve('.');
+const appCssPath = resolve(uiRoot, 'src/app.css').replaceAll('\\', '/');
 const fontSourceRoots = [
 	realpathSync(resolve(uiRoot, 'node_modules/@fontsource/archivo')),
 	realpathSync(resolve(uiRoot, 'node_modules/@fontsource/ibm-plex-mono'))
@@ -18,10 +18,23 @@ const fontSourceRoots = [
 
 export default defineConfig({
 	plugins: [
+		{
+			name: 'keeppeek:skip-ssr-app-css',
+			apply: 'build',
+			enforce: 'pre',
+			load(id) {
+				// ponytail: SPA build (`ssr = false`, `prerender = false`) discards SSR stylesheets.
+				// Skipping `src/app.css` in SSR avoids compiling Tailwind and 20 font files twice.
+				if (
+					this.environment?.name === 'ssr' &&
+					id.replaceAll('\\', '/').split('?', 1)[0] === appCssPath
+				) {
+					return '';
+				}
+			}
+		},
 		tailwindcss(),
 		sveltekit({
-			preprocess: vitePreprocess({ script: true }),
-			alias: { $lib: 'src/lib' },
 			adapter: adapter({
 				pages: buildDir,
 				assets: buildDir,
@@ -30,7 +43,23 @@ export default defineConfig({
 			})
 		})
 	],
+	resolve: {
+		alias: {
+			$lib: resolve(uiRoot, 'src/lib')
+		}
+	},
+	environments: {
+		ssr: {
+			build: {
+				// ponytail: SPA build (`ssr = false`, `prerender = false`) discards SSR maps and CSS.
+				cssMinify: false,
+				sourcemap: false
+			}
+		}
+	},
 	build: {
+		reportCompressedSize: false,
+		sourcemap: false,
 		rolldownOptions: {
 			output: {
 				codeSplitting: {

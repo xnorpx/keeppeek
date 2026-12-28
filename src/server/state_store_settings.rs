@@ -930,7 +930,7 @@ mod tests {
         )
         .expect("baseline put must succeed");
         let bytes_before = fixture.file_bytes();
-        commit_fault::arm(
+        let _fault = commit_fault::arm(
             commit_fault::Path::Settings,
             SETTINGS_TEST_NAMESPACE,
             "fault-door",
@@ -983,7 +983,7 @@ mod tests {
             .put("fault-wall", "Wall panel", true, None, NOW_MS)
             .expect("baseline put must succeed");
         let bytes_before = fixture.file_bytes();
-        commit_fault::arm(
+        let _fault = commit_fault::arm(
             commit_fault::Path::Settings,
             SETTINGS_TEST_NAMESPACE,
             "fault-wall",

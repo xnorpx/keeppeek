@@ -1,20 +1,7 @@
 use bytes::Bytes;
 use std::{fmt, time::Duration};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum VideoCodec {
-    H264,
-    H265,
-}
-
-impl fmt::Display for VideoCodec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::H264 => f.write_str("h264"),
-            Self::H265 => f.write_str("h265"),
-        }
-    }
-}
+pub use keeppeek_media_core::VideoCodec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioCodec {

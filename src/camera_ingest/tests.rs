@@ -20,9 +20,12 @@ use image::{ImageFormat, Rgb, RgbImage};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Cursor, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU16, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -114,14 +117,43 @@ fn test_camera(ip: IpAddr, name: &str) -> Camera {
     }
 }
 
+fn find_free_port_range(count: u16) -> (u16, u16) {
+    const RANGE_START: u16 = 10_000;
+    const RANGE_END: u16 = 60_000;
+    const RANGE_LEN: u16 = RANGE_END - RANGE_START + 1;
+    static NEXT_PORT: AtomicU16 = AtomicU16::new(45_000);
+
+    assert!(count > 0 && count <= RANGE_LEN, "port range count must fit");
+    let max_offset = RANGE_LEN - count;
+    let start_offset = NEXT_PORT.fetch_add(count, Ordering::Relaxed) % (max_offset + 1);
+    for step in 0..=max_offset {
+        let candidate = RANGE_START + ((start_offset + step) % (max_offset + 1));
+        let mut bound = Vec::with_capacity(usize::from(count));
+        for offset in 0..count {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, candidate + offset)) {
+                Ok(listener) => bound.push(listener),
+                Err(_) => break,
+            }
+        }
+        if bound.len() == usize::from(count) {
+            let next = RANGE_START + (((candidate - RANGE_START) + count) % (max_offset + 1));
+            NEXT_PORT.store(next, Ordering::Relaxed);
+            drop(bound);
+            return (candidate, candidate + count - 1);
+        }
+    }
+    panic!("unable to find {count} contiguous free TCP ports on 127.0.0.1");
+}
+
 fn base_ingest_config(username: &str, password: &str) -> Config {
+    let (passive_port_min, passive_port_max) = find_free_port_range(51);
     Config {
         ftp: FtpConfig {
             enabled: true,
             bind: SocketAddr::from(([127, 0, 0, 1], 0)),
             public_ip: Some(Ipv4Addr::LOCALHOST),
-            passive_port_min: 45_000,
-            passive_port_max: 45_050,
+            passive_port_min,
+            passive_port_max,
             max_connections: 4,
             max_file_bytes: 16 * 1024 * 1024,
             idle_timeout_secs: 5,
@@ -2089,8 +2121,9 @@ fn ftp_repeated_pasv_epsv_on_4_port_pool_drops_previous_listener_and_accepts_tar
     let mut cameras = HashMap::new();
     cameras.insert(cam_ip, test_camera(cam_ip, "argus_pasv_pool"));
     let mut cfg = base_ingest_config("argus_ftp", "ftp-secret-pass");
-    cfg.ftp.passive_port_min = 45_100;
-    cfg.ftp.passive_port_max = 45_103;
+    let (passive_port_min, passive_port_max) = find_free_port_range(4);
+    cfg.ftp.passive_port_min = passive_port_min;
+    cfg.ftp.passive_port_max = passive_port_max;
     cfg.smtp.enabled = false;
 
     let (tx, rx) = mpsc::sync_channel(8);

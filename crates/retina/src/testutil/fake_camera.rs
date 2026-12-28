@@ -93,23 +93,30 @@ a=fmtp:96 profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=Z0
 a=control:trackID=0\r\n";
 
 /// Errors produced by [`FakeRtspCamera`].
-#[derive(Debug, derive_more::Display)]
+#[derive(Debug)]
 pub enum FakeRtspCameraError {
     /// The fake camera's local transport failed.
-    #[display("fake RTSP camera I/O error: {_0}")]
     Io(io::Error),
     /// The client did not follow the supported RTSP interaction.
-    #[display("fake RTSP camera protocol error: {_0}")]
     Protocol(String),
     /// The configured MP4 media source could not be streamed.
-    #[display("fake RTSP camera MP4 source error: {_0}")]
     Mp4(String),
     /// The server worker panicked.
-    #[display("fake RTSP camera worker panicked")]
     WorkerPanicked,
     /// The fake camera was dropped before its interaction completed.
-    #[display("fake RTSP camera was stopped")]
     Stopped,
+}
+
+impl std::fmt::Display for FakeRtspCameraError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "fake RTSP camera I/O error: {err}"),
+            Self::Protocol(msg) => write!(f, "fake RTSP camera protocol error: {msg}"),
+            Self::Mp4(msg) => write!(f, "fake RTSP camera MP4 source error: {msg}"),
+            Self::WorkerPanicked => f.write_str("fake RTSP camera worker panicked"),
+            Self::Stopped => f.write_str("fake RTSP camera was stopped"),
+        }
+    }
 }
 
 impl std::error::Error for FakeRtspCameraError {}

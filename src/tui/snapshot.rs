@@ -2,106 +2,51 @@ use crate::{
     health::{CameraHealth, HealthIssue, ServerHealthResponse, StreamHealth},
     logging::LogHub,
 };
+use keeppeek_tui::{MAX_ROWS, Measurement, Snapshot, StreamRow};
 use std::{collections::HashMap, time::Instant};
 
-use super::text::for_terminal;
-
-pub(super) const MAX_ROWS: usize = 1024;
 const MAX_ISSUES: usize = 20;
 
-pub(super) struct Snapshot {
-    pub collected: Instant,
-    pub version: &'static str,
-    pub uptime_s: u64,
-    pub health: String,
-    pub cpu_percent: Option<f32>,
-    pub memory_bytes: Option<u64>,
-    pub storage_used: Option<u64>,
-    pub storage_free: Option<u64>,
-    pub storage_pressure: &'static str,
-    pub storage_state: &'static str,
-    pub connected_video: usize,
-    pub expected_video: usize,
-    pub recording_video: usize,
-    pub viewer_sessions: usize,
-    pub rows: Vec<StreamRow>,
-    pub total_rows: usize,
-    pub warnings: Vec<String>,
-    pub omitted_warnings: usize,
+fn for_terminal(hub: &LogHub, source: &str) -> String {
+    keeppeek_tui::for_terminal(|text| hub.redact_output(text), source)
 }
 
-pub(super) struct StreamRow {
-    pub camera: String,
-    pub id: String,
-    pub duplicate_name: bool,
-    pub stream: &'static str,
-    pub medium: &'static str,
-    pub health: &'static str,
-    pub reason: String,
-    pub codec: Option<String>,
-    pub resolution: Option<String>,
-    pub expected_fps: Option<f64>,
-    pub measurement: Option<Measurement>,
-}
-
-pub(super) struct Measurement {
-    pub connected: Option<bool>,
-    pub observed_fps: Option<f64>,
-    pub kbit_per_second: Option<f64>,
-    pub report_freshness_ms: u64,
-    pub frames: Option<u64>,
-    pub bytes: Option<u64>,
-    pub drops: Option<u64>,
-    pub errors: Option<u64>,
-    pub reconnects: Option<u64>,
-    pub keyframe_age_ms: Option<u64>,
-    pub keyframes_per_second: Option<f64>,
-    pub session_ms: u64,
-    pub report_age_ms: u64,
-    pub frame_age_ms: Option<u64>,
-    pub recording_requested: Option<bool>,
-    pub recording_progress: Option<bool>,
-    pub recording_age_ms: Option<u64>,
-}
-
-impl Snapshot {
-    pub fn from_health(mut health: ServerHealthResponse, hub: &LogHub) -> Self {
-        // Keep the viewport order independent of the registries' iteration order.
-        health.cameras.sort_by(|a, b| a.id.cmp(&b.id));
-        let (rows, total_rows) = collect_stream_rows(&health.cameras, health.uptime_seconds, hub);
-        health.issues.sort_by_key(severity);
-        let omitted_warnings = health.issues.len().saturating_sub(MAX_ISSUES);
-        let warnings = health
-            .issues
-            .into_iter()
-            .take(MAX_ISSUES)
-            .map(|issue| warning_line(hub, &issue))
-            .collect();
-        let storage = &health.storage.safety;
-        Self {
-            collected: Instant::now(),
-            version: health.version,
-            uptime_s: health.uptime_seconds,
-            health: for_terminal(hub, &health.status),
-            cpu_percent: health
-                .system
-                .process
-                .cpu_capacity_percent
-                .filter(|v| v.is_finite() && *v >= 0.0),
-            memory_bytes: health.system.process.resident_memory_bytes,
-            storage_used: storage.keeppeek_bytes,
-            storage_free: storage.available_bytes,
-            storage_pressure: storage.pressure.as_str(),
-            storage_state: storage.recording_state.as_str(),
-            connected_video: health.totals.connected_video_streams,
-            expected_video: health.totals.configured_video_streams,
-            recording_video: health.totals.recording_video_streams,
-            viewer_sessions: health.webrtc.active_sessions,
-            rows,
-            total_rows,
-            warnings,
-            omitted_warnings,
-        }
+pub(super) fn from_health(mut health: ServerHealthResponse, hub: &LogHub) -> Snapshot {
+    // Keep the viewport order independent of the registries' iteration order.
+    health.cameras.sort_by(|a, b| a.id.cmp(&b.id));
+    let (rows, total_rows) = collect_stream_rows(&health.cameras, health.uptime_seconds, hub);
+    health.issues.sort_by_key(severity);
+    let omitted_warnings = health.issues.len().saturating_sub(MAX_ISSUES);
+    let warnings = health
+        .issues
+        .into_iter()
+        .take(MAX_ISSUES)
+        .map(|issue| warning_line(hub, &issue))
+        .collect();
+    let storage = &health.storage.safety;
+    Snapshot {
+        collected: Instant::now(),
+        version: health.version,
+        uptime_s: health.uptime_seconds,
+        health: for_terminal(hub, &health.status),
+        cpu_percent: health
+            .system
+            .process
+            .cpu_capacity_percent
+            .filter(|v| v.is_finite() && *v >= 0.0),
+        memory_bytes: health.system.process.resident_memory_bytes,
+        storage_used: storage.keeppeek_bytes,
+        storage_free: storage.available_bytes,
+        storage_pressure: storage.pressure.as_str(),
+        storage_state: storage.recording_state.as_str(),
+        connected_video: health.totals.connected_video_streams,
+        expected_video: health.totals.configured_video_streams,
+        recording_video: health.totals.recording_video_streams,
+        viewer_sessions: health.webrtc.active_sessions,
+        rows,
+        total_rows,
+        warnings,
+        omitted_warnings,
     }
 }
 
@@ -170,7 +115,7 @@ fn collect_stream_rows(
                     continue;
                 }
                 let mut row =
-                    StreamRow::new(camera, label, source, medium, hub, report, uptime_seconds);
+                    build_stream_row(camera, label, source, medium, hub, report, uptime_seconds);
                 if let Some(profile) = profile {
                     apply_profile_defaults(&mut row, profile, medium, hub);
                 }
@@ -244,78 +189,76 @@ struct CameraLabel<'a> {
     duplicate_name: bool,
 }
 
-impl StreamRow {
-    fn new(
-        camera: &CameraHealth,
-        label: CameraLabel<'_>,
-        source: &'static str,
-        medium: &'static str,
-        hub: &LogHub,
-        stream: Option<&StreamHealth>,
-        uptime: u64,
-    ) -> Self {
-        let video = medium == "video";
-        let r = stream.map(|s| &s.ingress.report);
-        let (health, reason) = stream.map_or_else(
-            || {
-                missing_stream_health(
-                    camera.state,
-                    camera.reason,
-                    camera
-                        .dimensions
-                        .connected_video_stream_ids
-                        .as_ref()
-                        .map(|ids| ids.iter().any(|id| id == source)),
-                    uptime,
-                )
-            },
-            |s| (s.state, s.reason),
-        );
-        let measurement = stream.map(|s| {
-            let r = &s.ingress.report;
-            Measurement {
-                connected: s.dimensions.transport_connected,
-                observed_fps: video.then_some(r.fps).and_then(finite_non_negative_f64),
-                kbit_per_second: decimal_kbit_per_second(r.kbps),
-                report_freshness_ms: s.dimensions.report_freshness_threshold_ms,
-                frames: r.frames,
-                bytes: r.bytes,
-                drops: video.then_some(r.drops).flatten(),
-                errors: video.then_some(r.errors).flatten(),
-                reconnects: video.then_some(r.reconnects).flatten(),
-                keyframe_age_ms: video.then_some(s.ingress.keyframe_age_ms).flatten(),
-                keyframes_per_second: video.then_some(r.kf_fps).and_then(finite_non_negative_f64),
-                session_ms: r.session_duration_ms,
-                report_age_ms: s.ingress.report_age_ms,
-                frame_age_ms: s.ingress.frame_age_ms,
-                recording_requested: video.then_some(s.dimensions.recording_requested),
-                recording_progress: video
-                    .then_some(s.dimensions.recording_progressing)
-                    .flatten(),
-                recording_age_ms: (video && s.dimensions.recording_requested)
-                    .then_some(s.dimensions.recording_progress_age_ms)
-                    .flatten(),
-            }
-        });
-        Self {
-            camera: label.name.to_owned(),
-            id: label.id.to_owned(),
-            duplicate_name: label.duplicate_name,
-            stream: source,
-            medium,
-            health: health.as_str(),
-            reason: reason.as_str().to_owned(),
-            codec: r
-                .and_then(|r| r.codec.as_deref())
-                .map(|v| for_terminal(hub, v)),
-            resolution: r
-                .and_then(|r| r.resolution.as_deref())
-                .map(|v| for_terminal(hub, v)),
-            expected_fps: r
-                .and_then(|r| video.then_some(r.expected_fps))
-                .and_then(finite_positive_f64),
-            measurement,
+fn build_stream_row(
+    camera: &CameraHealth,
+    label: CameraLabel<'_>,
+    source: &'static str,
+    medium: &'static str,
+    hub: &LogHub,
+    stream: Option<&StreamHealth>,
+    uptime: u64,
+) -> StreamRow {
+    let video = medium == "video";
+    let r = stream.map(|s| &s.ingress.report);
+    let (health, reason) = stream.map_or_else(
+        || {
+            missing_stream_health(
+                camera.state,
+                camera.reason,
+                camera
+                    .dimensions
+                    .connected_video_stream_ids
+                    .as_ref()
+                    .map(|ids| ids.iter().any(|id| id == source)),
+                uptime,
+            )
+        },
+        |s| (s.state, s.reason),
+    );
+    let measurement = stream.map(|s| {
+        let r = &s.ingress.report;
+        Measurement {
+            connected: s.dimensions.transport_connected,
+            observed_fps: video.then_some(r.fps).and_then(finite_non_negative_f64),
+            kbit_per_second: decimal_kbit_per_second(r.kbps),
+            report_freshness_ms: s.dimensions.report_freshness_threshold_ms,
+            frames: r.frames,
+            bytes: r.bytes,
+            drops: video.then_some(r.drops).flatten(),
+            errors: video.then_some(r.errors).flatten(),
+            reconnects: video.then_some(r.reconnects).flatten(),
+            keyframe_age_ms: video.then_some(s.ingress.keyframe_age_ms).flatten(),
+            keyframes_per_second: video.then_some(r.kf_fps).and_then(finite_non_negative_f64),
+            session_ms: r.session_duration_ms,
+            report_age_ms: s.ingress.report_age_ms,
+            frame_age_ms: s.ingress.frame_age_ms,
+            recording_requested: video.then_some(s.dimensions.recording_requested),
+            recording_progress: video
+                .then_some(s.dimensions.recording_progressing)
+                .flatten(),
+            recording_age_ms: (video && s.dimensions.recording_requested)
+                .then_some(s.dimensions.recording_progress_age_ms)
+                .flatten(),
         }
+    });
+    StreamRow {
+        camera: label.name.to_owned(),
+        id: label.id.to_owned(),
+        duplicate_name: label.duplicate_name,
+        stream: source,
+        medium,
+        health: health.as_str(),
+        reason: reason.as_str().to_owned(),
+        codec: r
+            .and_then(|r| r.codec.as_deref())
+            .map(|v| for_terminal(hub, v)),
+        resolution: r
+            .and_then(|r| r.resolution.as_deref())
+            .map(|v| for_terminal(hub, v)),
+        expected_fps: r
+            .and_then(|r| video.then_some(r.expected_fps))
+            .and_then(finite_positive_f64),
+        measurement,
     }
 }
 
@@ -694,11 +637,11 @@ mod tests {
             duplicate_name: false,
         };
         let off = make_stream(false);
-        let row_off = StreamRow::new(&camera, label, "main", "video", &hub, Some(&off), 60);
+        let row_off = build_stream_row(&camera, label, "main", "video", &hub, Some(&off), 60);
         assert_eq!(row_off.measurement.unwrap().recording_age_ms, None);
 
         let on = make_stream(true);
-        let row_on = StreamRow::new(&camera, label, "main", "video", &hub, Some(&on), 60);
+        let row_on = build_stream_row(&camera, label, "main", "video", &hub, Some(&on), 60);
         assert_eq!(row_on.measurement.unwrap().recording_age_ms, Some(5_000));
     }
 
@@ -778,7 +721,7 @@ mod tests {
             health::{CameraHealthReason as Reason, CameraHealthState as State},
         };
         let hub = LogHub::default();
-        let empty = Snapshot::from_health(base_health(Vec::new(), Vec::new()), &hub);
+        let empty = from_health(base_health(Vec::new(), Vec::new()), &hub);
         assert!(empty.rows.is_empty());
         assert_eq!(empty.total_rows, 0);
 
@@ -792,8 +735,7 @@ mod tests {
             base_camera("cam-sleep", "Gate", State::Stopped, Reason::BatterySleeping);
         sleeping.dimensions.battery_configured = true;
         sleeping.dimensions.battery_sleeping = Some(true);
-        let snap =
-            Snapshot::from_health(base_health(vec![sleeping, disconnected], Vec::new()), &hub);
+        let snap = from_health(base_health(vec![sleeping, disconnected], Vec::new()), &hub);
         assert_eq!(snap.rows.len(), 2);
         assert_eq!(snap.rows[0].id, "cam-offline");
         assert_eq!(snap.rows[0].health, "offline");
@@ -841,8 +783,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let full =
-            Snapshot::from_health(base_health(build_fleet(1..=127, false), Vec::new()), &hub);
+        let full = from_health(base_health(build_fleet(1..=127, false), Vec::new()), &hub);
         assert_eq!(full.rows.len(), 127 * 4);
         assert_eq!(full.total_rows, 127 * 4);
         assert_eq!(full.rows[0].id, "cam-001");
@@ -857,8 +798,7 @@ mod tests {
         assert_eq!((full.rows[2].stream, full.rows[2].medium), ("sub", "video"));
         assert_eq!((full.rows[3].stream, full.rows[3].medium), ("sub", "audio"));
 
-        let updated =
-            Snapshot::from_health(base_health(build_fleet(2..=127, true), Vec::new()), &hub);
+        let updated = from_health(base_health(build_fleet(2..=127, true), Vec::new()), &hub);
         assert_eq!(updated.rows.len(), 126 * 4);
         assert_eq!(updated.rows[0].id, "cam-002");
         assert_eq!(updated.rows[0].health, "stale");
@@ -908,7 +848,7 @@ mod tests {
         health.storage.safety.available_bytes = Some(128 * 1024 * 1024);
         health.system.process.cpu_capacity_percent = Some(f32::NAN);
 
-        let snap = Snapshot::from_health(health, &hub);
+        let snap = from_health(health, &hub);
         assert_eq!(snap.health, "degraded");
         assert_eq!(snap.cpu_percent, None);
         assert_eq!(snap.storage_pressure, "critical");
@@ -960,5 +900,62 @@ mod tests {
         assert_eq!(decimal_kbit_per_second(rates.video_kbps), Some(0.0));
         assert_eq!(finite_non_negative_f64(f64::NAN), None);
         assert_eq!(finite_positive_f64(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn normalized_private_values_are_redacted_before_clipping() {
+        let hub = LogHub::default();
+        hub.set_sensitive_values(["sample-private-value".to_owned()]);
+        let formatted = "sample-\x1b[31mprivate-value";
+        assert_eq!(
+            for_terminal(&hub, formatted),
+            for_terminal(&hub, "sample-private-value")
+        );
+        let prefix = "x".repeat(256 - 10);
+        let line = for_terminal(&hub, &format!("{prefix}{formatted}"));
+        assert_eq!(
+            line,
+            for_terminal(&hub, &format!("{prefix}sample-private-value"))
+        );
+        assert!(!line.contains("sample-"));
+    }
+
+    #[test]
+    fn redaction_precedes_terminal_display() {
+        let hub = LogHub::default();
+        let line = for_terminal(&hub, "rtsp://operator:canary-secret@host/live");
+        assert!(!line.contains("canary-secret") && !line.contains("operator"));
+        assert_eq!(for_terminal(&hub, &"x".repeat(4097)), "[value omitted]");
+    }
+
+    #[test]
+    fn renderer_canary_strips_terminal_escapes_and_registered_secrets() {
+        let hub = LogHub::default();
+        hub.set_sensitive_values(["top-secret-canary-42".to_owned()]);
+        let mut health = test_server_health(
+            Vec::new(),
+            vec![HealthIssue {
+                severity: "critical\x1b[2J".into(),
+                scope: "rtsp://admin:top-secret-canary-42@192.0.2.5/live".into(),
+                message: "top-secret-\x1b[31mcanary-42\x1b]0;pwn\x07 failed".into(),
+                camera_id: None,
+                operational_event_id: None,
+                timeline_start_ms: None,
+                timeline_end_ms: None,
+            }],
+            120,
+        );
+        health.status = "degraded\x1b[31m".into();
+        let snapshot = from_health(health, &hub);
+        for (w, h) in [(80, 24), (120, 40)] {
+            let mut renderer = keeppeek_tui::TestRenderer::new(w, h);
+            renderer.draw(Some(&snapshot), std::time::Duration::from_secs(6));
+            let joined = renderer.lines().join("\n");
+            assert!(!joined.contains("top-secret-canary-42"));
+            assert!(!joined.contains("admin"));
+            assert!(!joined.contains('\x1b'));
+            assert!(!joined.chars().any(|ch| ('\u{80}'..='\u{9f}').contains(&ch)));
+            assert!(joined.contains("failed"));
+        }
     }
 }

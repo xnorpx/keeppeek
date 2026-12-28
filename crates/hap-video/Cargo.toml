@@ -7,13 +7,18 @@ description = "Sans-I/O HomeKit Accessory Protocol (HAP) and camera RTP/SRTP cor
 repository = "https://github.com/xnorpx/keeppeek"
 
 [dependencies]
-aws-lc-rs = { workspace = true }
+aes = { version = "0.8.4", default-features = false }
 base64 = "0.23.1"
+chacha20poly1305 = { workspace = true }
+ed25519-dalek = { workspace = true }
+hmac = { version = "0.13.0", default-features = false }
 httparse = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha1 = { version = "0.11.0", default-features = false }
 sha2 = "0.11"
 subtle = { workspace = true }
+x25519-dalek = { workspace = true }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [lints]
