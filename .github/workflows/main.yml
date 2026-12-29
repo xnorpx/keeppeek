@@ -379,7 +379,11 @@ jobs:
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Build prebuilt UI once
-        run: bun run build
+        run: |
+          bun run build
+          rm -rf ../target/e2e-ui-build
+          mkdir -p ../target
+          cp -R build ../target/e2e-ui-build
       - name: Build shared Playwright binaries and fixtures
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
@@ -404,6 +408,7 @@ jobs:
             target/release/keeppeek${{ runner.os == 'Windows' && '.exe' || '' }}
             target/release/test_camera${{ runner.os == 'Windows' && '.exe' || '' }}
             target/e2e-mixed-codec
+            target/e2e-ui-build
             target/home-assistant-card/dist
             target/e2e-authentication/keeppeek-authentication-fixture${{ runner.os == 'Windows' && '.exe' || '' }}
           if-no-files-found: error
@@ -460,6 +465,7 @@ jobs:
         env:
           KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
           KEEPPEEK_AUTH_E2E_BINARY: ${{ github.workspace }}\target\e2e-authentication\keeppeek-authentication-fixture.exe
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}\target\e2e-ui-build
         run: bun run test:e2e:run -- --workers=1 --shard=${{ matrix.shard }}/2
       - name: Upload UI test reports
         if: always()
@@ -511,7 +517,11 @@ jobs:
       - name: Install Chromium
         run: bunx playwright install chromium
       - name: Build prebuilt UI once
-        run: bun run build
+        run: |
+          bun run build
+          rm -rf ../target/e2e-ui-build
+          mkdir -p ../target
+          cp -R build ../target/e2e-ui-build
       - name: Build shared Playwright binaries and fixtures
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build

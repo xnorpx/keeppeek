@@ -2,7 +2,7 @@
 
 #[allow(dead_code)]
 #[path = "../src/access/oidc_fixture.rs"]
-mod oidc_fixture;
+pub mod oidc_fixture;
 
 use base64::{
     Engine,

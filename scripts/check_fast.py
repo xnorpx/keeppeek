@@ -561,6 +561,8 @@ def _run_rust_lane(
                     "--locked",
                     "--all",
                     "--all-targets",
+                    "--features",
+                    "keeppeek/auth-e2e-fixture",
                     "--",
                     "-D",
                     "warnings",

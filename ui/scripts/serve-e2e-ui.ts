@@ -133,7 +133,7 @@ async function proxyRequest(request: Request, url: URL): Promise<Response> {
 	const body = hasBody ? Buffer.from(await request.arrayBuffer()) : undefined;
 	if (body) headers['content-length'] = String(body.byteLength);
 
-	return new Promise<Response>((resolveResponse, rejectResponse) => {
+	return new Promise<Response>((resolveResponse) => {
 		const upstream = httpRequest(
 			{
 				hostname: target.hostname,
@@ -165,7 +165,9 @@ async function proxyRequest(request: Request, url: URL): Promise<Response> {
 				});
 			}
 		);
-		upstream.on('error', rejectResponse);
+		upstream.on('error', () => {
+			resolveResponse(new Response('Bad Gateway', { status: 502 }));
+		});
 		if (body) upstream.write(body);
 		upstream.end();
 	});

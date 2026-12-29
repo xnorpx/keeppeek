@@ -82,7 +82,7 @@ jobs:
           has_match() {
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
-          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|examples/authentication_browser_fixture\.rs|api/|schemas/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
+          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|\.config/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|examples/authentication_browser_fixture\.rs|api/|schemas/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
           ui="$(has_match '^(ui/|api/|schemas/|\.npmrc|scripts/|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|scripts/|\.github/workflows/ci\.yml)')"
@@ -218,7 +218,7 @@ jobs:
           printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
           printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
           printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
-          cargo clippy --locked --all --all-targets -- -D warnings
+          cargo clippy --locked --all --all-targets --features keeppeek/auth-e2e-fixture -- -D warnings
 
   machete:
     name: Unused Dependencies

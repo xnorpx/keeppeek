@@ -57,9 +57,10 @@ describe('UI PR-gate Sans-IO spec boundaries', () => {
 		expect(spawningFiles.sort()).toEqual(legacyChildProcessSpecs);
 	});
 
-	it('forbids real setTimeout waits of 50ms or more without fake timers', () => {
+	it('forbids real setTimeout or Bun.sleep waits of 50ms or more without fake timers', () => {
 		const offenders: string[] = [];
-		const setTimeoutDelayPattern = /\bsetTimeout\s*\([^;\n]*,\s*([\d_]+)\s*\)/g;
+		const setTimeoutDelayPattern = /\bsetTimeout\s*\([\s\S]{0,200}?,\s*([\d_]+)\s*\)/g;
+		const bunSleepPattern = /\bBun\.sleep\s*\(\s*([\d_]+)\s*\)/g;
 		for (const file of specFiles) {
 			const source = readFileSync(file, 'utf8');
 			if (source.includes('useFakeTimers')) continue;
@@ -67,6 +68,12 @@ describe('UI PR-gate Sans-IO spec boundaries', () => {
 				const delayMs = Number(match[1]!.replaceAll('_', ''));
 				if (Number.isFinite(delayMs) && delayMs >= 50) {
 					offenders.push(`${toRelPath(file)} (${delayMs}ms)`);
+				}
+			}
+			for (const match of source.matchAll(bunSleepPattern)) {
+				const delayMs = Number(match[1]!.replaceAll('_', ''));
+				if (Number.isFinite(delayMs) && delayMs >= 50) {
+					offenders.push(`${toRelPath(file)} (Bun.sleep ${delayMs}ms)`);
 				}
 			}
 		}
