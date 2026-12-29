@@ -359,13 +359,11 @@ fn classify_failure(job: &Job, unprotected_primary: bool) -> FailureAction {
 }
 
 fn should_process_job(job: &Job, maximum_attempts: u32, include_failed: bool) -> bool {
-    let attempts = job.pending_deletion().map_or_else(
-        || {
-            if job.action.is_empty() {
-                job.attempts
-            } else {
-                job.action_attempts
-            }
+    let attempts = job.pending_deletion().map_or(
+        if job.action.is_empty() {
+            job.attempts
+        } else {
+            job.action_attempts
         },
         |intent| intent.attempts,
     );
