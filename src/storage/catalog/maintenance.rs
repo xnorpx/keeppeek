@@ -862,22 +862,29 @@ mod tests {
     async fn insert_recordings(connection: &turso::Connection, count: i64) {
         assert!((1..=4_097).contains(&count));
         connection.execute_batch("BEGIN IMMEDIATE").await.unwrap();
-        for ordinal in 0..count {
-            connection
-                .execute(
-                    "INSERT INTO recording_files
-                     (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
-                      path, init_offset, init_len, finalized, file_bytes)
-                 VALUES (?1, 'front/sub', 'front', 'sub', ?2, ?3, ?4, 0, 8, 1, 64)",
-                    turso::params![
-                        format!("recording-{ordinal:05}"),
-                        ordinal * 1_000,
-                        (ordinal + 1) * 1_000,
-                        format!("synthetic-{ordinal:05}.mp4"),
-                    ],
+        let mut start = 0_i64;
+        while start < count {
+            let end = (start + 256).min(count);
+            let mut sql = String::from(
+                "INSERT INTO recording_files
+                 (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
+                  path, init_offset, init_len, finalized, file_bytes) VALUES ",
+            );
+            for ordinal in start..end {
+                if ordinal > start {
+                    sql.push(',');
+                }
+                use std::fmt::Write as _;
+                write!(
+                    sql,
+                    "('recording-{ordinal:05}', 'front/sub', 'front', 'sub', {}, {}, 'synthetic-{ordinal:05}.mp4', 0, 8, 1, 64)",
+                    ordinal * 1_000,
+                    (ordinal + 1) * 1_000,
                 )
-                .await
                 .unwrap();
+            }
+            connection.execute_batch(&sql).await.unwrap();
+            start = end;
         }
         connection.execute_batch("COMMIT").await.unwrap();
     }

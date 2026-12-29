@@ -497,14 +497,27 @@ async fn prepare(
         Reason::Operator => "operator",
         Reason::Privacy => "privacy",
     };
-    connection.execute(
-        "INSERT INTO recording_maintenance_intents
-            (id, actor, state, reason, revision, nonce_hash, snapshot_json, created_at_ms, expires_at_ms,
-             epoch, expires_after_ms)
-         VALUES (?1, ?2, 'prepared', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        turso::params![id.as_str(), actor, reason, i64::try_from(snapshot.revision)?, nonce.digest(),
-            serialized, now.utc_ms, expires_at_ms, now.epoch.as_str(), expires_after_ms],
-    ).await?;
+    connection
+        .prepare_cached(
+            "INSERT INTO recording_maintenance_intents
+                (id, actor, state, reason, revision, nonce_hash, snapshot_json, created_at_ms, expires_at_ms,
+                 epoch, expires_after_ms)
+             VALUES (?1, ?2, 'prepared', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .await?
+        .execute(turso::params![
+            id.as_str(),
+            actor,
+            reason,
+            i64::try_from(snapshot.revision)?,
+            nonce.digest(),
+            serialized,
+            now.utc_ms,
+            expires_at_ms,
+            now.epoch.as_str(),
+            expires_after_ms
+        ])
+        .await?;
     let mut job = load(connection, actor, &id, deadline).await?.0;
     job.confirmation = Some(nonce);
     Ok(job)
@@ -516,16 +529,17 @@ async fn prune(
     deadline: Instant,
 ) -> anyhow::Result<()> {
     let ids = prunable_ids(connection, now, deadline).await?;
-    for (table, column) in [
-        ("recording_maintenance_claims", "job_id"),
-        ("recording_maintenance_execution", "job_id"),
-        ("recording_maintenance_objects", "job_id"),
-        ("recording_maintenance_intents", "id"),
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for sql in [
+        "DELETE FROM recording_maintenance_claims WHERE job_id = ?1",
+        "DELETE FROM recording_maintenance_execution WHERE job_id = ?1",
+        "DELETE FROM recording_maintenance_objects WHERE job_id = ?1",
+        "DELETE FROM recording_maintenance_intents WHERE id = ?1",
     ] {
         check_deadline(deadline)?;
-        let mut statement = connection
-            .prepare(&format!("DELETE FROM {table} WHERE {column} = ?1"))
-            .await?;
+        let mut statement = connection.prepare_cached(sql).await?;
         for id in &ids {
             check_deadline(deadline)?;
             statement.execute(turso::params![id.as_str()]).await?;
@@ -539,23 +553,31 @@ async fn prunable_ids(
     now: &Moment,
     deadline: Instant,
 ) -> anyhow::Result<Vec<String>> {
-    let mut rows = connection.query(
-        "SELECT id FROM recording_maintenance_intents AS jobs
-         WHERE ((state = 'prepared' AND (expires_at_ms <= ?1 OR epoch != ?3 OR expires_after_ms <= ?4))
-             OR (state = 'cancelled' AND cancelled_at_ms <= ?2)
-             OR (state = 'queued'
-                 AND EXISTS (SELECT 1 FROM recording_maintenance_execution WHERE job_id = jobs.id)
-                 AND NOT EXISTS (SELECT 1 FROM recording_maintenance_objects AS objects
-                     LEFT JOIN recording_maintenance_execution AS execution
-                     ON execution.job_id = objects.job_id AND execution.recording_id = objects.recording_id
-                     WHERE objects.job_id = jobs.id AND (execution.phase IS NULL OR execution.phase != 'deleted'))
-                 AND (SELECT MAX(changed_at_ms) FROM recording_maintenance_execution WHERE job_id = jobs.id) <= ?2))
-             AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution
-                 WHERE job_id = jobs.id AND phase NOT IN ('deleted', 'cancelled'))
-         ORDER BY id LIMIT ?5",
-        turso::params![now.utc_ms, now.utc_ms.saturating_sub(CANCEL_RETENTION_MS),
-            now.epoch.as_str(), now.elapsed_ms, MAX_PLANS + MAX_JOBS + 1],
-    ).await?;
+    let mut rows = connection
+        .prepare_cached(
+            "SELECT id FROM recording_maintenance_intents AS jobs
+             WHERE ((state = 'prepared' AND (expires_at_ms <= ?1 OR epoch != ?3 OR expires_after_ms <= ?4))
+                 OR (state = 'cancelled' AND cancelled_at_ms <= ?2)
+                 OR (state = 'queued'
+                     AND EXISTS (SELECT 1 FROM recording_maintenance_execution WHERE job_id = jobs.id)
+                     AND NOT EXISTS (SELECT 1 FROM recording_maintenance_objects AS objects
+                         LEFT JOIN recording_maintenance_execution AS execution
+                         ON execution.job_id = objects.job_id AND execution.recording_id = objects.recording_id
+                         WHERE objects.job_id = jobs.id AND (execution.phase IS NULL OR execution.phase != 'deleted'))
+                     AND (SELECT MAX(changed_at_ms) FROM recording_maintenance_execution WHERE job_id = jobs.id) <= ?2))
+                 AND NOT EXISTS (SELECT 1 FROM recording_maintenance_execution
+                     WHERE job_id = jobs.id AND phase NOT IN ('deleted', 'cancelled'))
+             ORDER BY id LIMIT ?5",
+        )
+        .await?
+        .query(turso::params![
+            now.utc_ms,
+            now.utc_ms.saturating_sub(CANCEL_RETENTION_MS),
+            now.epoch.as_str(),
+            now.elapsed_ms,
+            MAX_PLANS + MAX_JOBS + 1
+        ])
+        .await?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next().await? {
         check_deadline(deadline)?;
@@ -570,10 +592,9 @@ async fn prunable_ids(
 
 async fn check_revision(connection: &turso::Connection, revision: u64) -> anyhow::Result<()> {
     let mut rows = connection
-        .query(
-            "SELECT revision FROM recording_catalog_state WHERE id = 1",
-            (),
-        )
+        .prepare_cached("SELECT revision FROM recording_catalog_state WHERE id = 1")
+        .await?
+        .query(())
         .await?;
     let row = rows.next().await?.ok_or(Failure::Conflict)?;
     anyhow::ensure!(
@@ -589,10 +610,11 @@ async fn check_quota(
     maximum: i64,
 ) -> anyhow::Result<()> {
     let mut rows = connection
-        .query(
+        .prepare_cached(
             "SELECT count(*) FROM recording_maintenance_intents WHERE (state = 'prepared') = ?1",
-            turso::params![i64::from(prepared)],
         )
+        .await?
+        .query(turso::params![i64::from(prepared)])
         .await?;
     let row = rows.next().await?.ok_or(Failure::Quota)?;
     anyhow::ensure!(row.get::<i64>(0)? < maximum, Failure::Quota);
@@ -605,13 +627,16 @@ async fn load(
     id: &str,
     deadline: Instant,
 ) -> anyhow::Result<(Job, Authorization)> {
-    let mut rows = connection.query(
-        "SELECT state, reason, revision, nonce_hash, snapshot_json, created_at_ms, expires_at_ms,
-            confirmed_at_ms, cancelled_at_ms, epoch, expires_after_ms,
-            CASE WHEN length(CAST(export_ids_json AS BLOB)) <= 16384 THEN export_ids_json END
-         FROM recording_maintenance_intents WHERE id = ?1 AND actor = ?2",
-        turso::params![id, actor],
-    ).await?;
+    let mut rows = connection
+        .prepare_cached(
+            "SELECT state, reason, revision, nonce_hash, snapshot_json, created_at_ms, expires_at_ms,
+                confirmed_at_ms, cancelled_at_ms, epoch, expires_after_ms,
+                CASE WHEN length(CAST(export_ids_json AS BLOB)) <= 16384 THEN export_ids_json END
+             FROM recording_maintenance_intents WHERE id = ?1 AND actor = ?2",
+        )
+        .await?
+        .query(turso::params![id, actor])
+        .await?;
     let row = rows.next().await?.ok_or(Failure::NotFound)?;
     let serialized: String = row.get(4)?;
     anyhow::ensure!(serialized.len() <= MAX_SNAPSHOT_BYTES, Failure::Invalid);
@@ -684,10 +709,13 @@ async fn confirm(
     check_evidence(connection, &job.snapshot).await?;
     check_quota(connection, false, MAX_JOBS).await?;
     ledger::enqueue(connection, &job, deadline).await?;
-    connection.execute(
-        "UPDATE recording_maintenance_intents SET state = 'queued', confirmed_at_ms = ?1 WHERE id = ?2",
-        turso::params![now.utc_ms, id],
-    ).await?;
+    connection
+        .prepare_cached(
+            "UPDATE recording_maintenance_intents SET state = 'queued', confirmed_at_ms = ?1 WHERE id = ?2",
+        )
+        .await?
+        .execute(turso::params![now.utc_ms, id])
+        .await?;
     Ok(load(connection, actor, id, deadline).await?.0)
 }
 

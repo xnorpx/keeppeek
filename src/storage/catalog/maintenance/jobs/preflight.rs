@@ -204,10 +204,9 @@ async fn read_inputs(
     anyhow::ensure!(job.state == State::Queued, Failure::InvalidState);
     job.snapshot.scope.validate()?;
     let mut revisions = connection
-        .query(
-            "SELECT revision FROM recording_catalog_state WHERE id = 1",
-            (),
-        )
+        .prepare_cached("SELECT revision FROM recording_catalog_state WHERE id = 1")
+        .await?
+        .query(())
         .await?;
     let revision = revisions
         .next()
@@ -255,7 +254,7 @@ async fn current_rows(connection: &turso::Connection, job: &Job) -> anyhow::Resu
         } => (source_id, stream_id),
     };
     Ok(connection
-        .query(
+        .prepare_cached(
             "SELECT objects.ordinal, files.id IS NOT NULL,
             files.source_id = ?4 AND files.logical_stream_id = ?5,
             files.started_at_ms, files.ended_at_ms, files.file_bytes,
@@ -265,15 +264,16 @@ async fn current_rows(connection: &turso::Connection, job: &Job) -> anyhow::Resu
          FROM recording_maintenance_objects AS objects
          LEFT JOIN recording_files AS files ON files.id = objects.recording_id
          WHERE objects.job_id = ?1 ORDER BY objects.ordinal LIMIT ?2",
-            turso::params![
-                job.id.as_str(),
-                i64::try_from(MAX_RECORDINGS + 1)?,
-                i64::try_from(PATH_BYTES_MAX)?,
-                source_id.as_str(),
-                stream_id.as_str(),
-                i64::try_from(IDENTITY_BYTES_MAX)?
-            ],
         )
+        .await?
+        .query(turso::params![
+            job.id.as_str(),
+            i64::try_from(MAX_RECORDINGS + 1)?,
+            i64::try_from(PATH_BYTES_MAX)?,
+            source_id.as_str(),
+            stream_id.as_str(),
+            i64::try_from(IDENTITY_BYTES_MAX)?
+        ])
         .await?)
 }
 
