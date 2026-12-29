@@ -217,44 +217,19 @@ impl Handle {
     pub(crate) fn cancel(&self, job_id: &str) -> anyhow::Result<Job> {
         ObjectId::parse(job_id)?;
         self.catalog.archive(Request::Cancel(job_id.into()))?;
-        if let Some(active) = self
-            .shared
-            .active
-            .lock()
-            .map_err(|_| anyhow::anyhow!("archive cancellation unavailable"))?
-            .as_ref()
-            && active.id == job_id
-        {
-            active.cancelled.store(true, Ordering::Release);
-        }
+        let _ = self.shared.signal_active_cancel(job_id)?;
         self.scan()?;
         self.get(job_id)
     }
 
     pub fn scan(&self) -> anyhow::Result<()> {
-        match self.sender.try_send(Command::Wake) {
-            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
-            Err(TrySendError::Disconnected(_)) => {
-                anyhow::bail!("archive worker stopped; job remains journaled")
-            }
-        }
+        send_wake(&self.sender)
     }
 
     pub fn request_probe(&self) -> anyhow::Result<()> {
         self.settings.validate()?;
-        let mut health = self
-            .shared
-            .health
-            .lock()
-            .map_err(|_| anyhow::anyhow!("archive health is unavailable"))?;
-        anyhow::ensure!(!health.probe_pending, "archive probe is already pending");
-        self.sender
-            .try_send(Command::Probe {
-                deadline: Instant::now() + PROBE_TIMEOUT,
-            })
-            .map_err(|_| anyhow::anyhow!("archive worker is busy or unavailable"))?;
-        health.probe_pending = true;
-        Ok(())
+        self.shared
+            .try_begin_probe(&self.sender, Instant::now() + PROBE_TIMEOUT)
     }
 
     pub fn health(&self) -> Health {
@@ -279,6 +254,128 @@ impl Handle {
     }
 }
 
+impl Shared {
+    const fn new_initial() -> Self {
+        Self {
+            stopped: AtomicBool::new(false),
+            health: Mutex::new(Health {
+                available: false,
+                message: Some("Archive target is preparing"),
+                probe_pending: false,
+            }),
+            active: Mutex::new(None),
+        }
+    }
+
+    fn signal_active_cancel(&self, job_id: &str) -> anyhow::Result<bool> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("archive cancellation unavailable"))?;
+        if let Some(active) = active.as_ref()
+            && active.id == job_id
+        {
+            active.cancelled.store(true, Ordering::Release);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn try_begin_probe(
+        &self,
+        sender: &SyncSender<Command>,
+        deadline: Instant,
+    ) -> anyhow::Result<()> {
+        let mut health = self
+            .health
+            .lock()
+            .map_err(|_| anyhow::anyhow!("archive health is unavailable"))?;
+        anyhow::ensure!(!health.probe_pending, "archive probe is already pending");
+        sender
+            .try_send(Command::Probe { deadline })
+            .map_err(|_| anyhow::anyhow!("archive worker is busy or unavailable"))?;
+        health.probe_pending = true;
+        Ok(())
+    }
+
+    fn finish_probe(&self, succeeded: bool, scan: &mut Scan, now: Instant) {
+        if !succeeded {
+            if let Ok(mut health) = self.health.lock() {
+                health.available = false;
+                health.message = Some("Archive probe failed; check the target and retry");
+            }
+        } else {
+            // Revisit earlier outage failures even if another transfer restored health.
+            scan.next_periodic = now;
+        }
+        if let Ok(mut health) = self.health.lock() {
+            health.probe_pending = false;
+        }
+        scan.wake_at(now);
+    }
+}
+
+fn send_wake(sender: &SyncSender<Command>) -> anyhow::Result<()> {
+    match sender.try_send(Command::Wake) {
+        Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+        Err(TrySendError::Disconnected(_)) => {
+            anyhow::bail!("archive worker stopped; job remains journaled")
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FailureAction {
+    DeletionFailure {
+        operation: String,
+        unprotected_primary: bool,
+    },
+    LegacyCheckTarget,
+    CleanupFailed,
+    Fail,
+    ActionFailed,
+}
+
+fn classify_failure(job: &Job, unprotected_primary: bool) -> FailureAction {
+    if let Some(work) = job.pending_deletion() {
+        return FailureAction::DeletionFailure {
+            operation: work.operation.clone(),
+            unprotected_primary,
+        };
+    }
+    if job.state == "ready"
+        && job.action.is_empty()
+        && job.kind != "probe"
+        && job.verified_ms.is_none()
+    {
+        FailureAction::LegacyCheckTarget
+    } else if job.cancelled {
+        FailureAction::CleanupFailed
+    } else if job.action.is_empty() {
+        FailureAction::Fail
+    } else {
+        FailureAction::ActionFailed
+    }
+}
+
+fn should_process_job(job: &Job, maximum_attempts: u32, include_failed: bool) -> bool {
+    let attempts = job.pending_deletion().map_or_else(
+        || {
+            if job.action.is_empty() {
+                job.attempts
+            } else {
+                job.action_attempts
+            }
+        },
+        |intent| intent.attempts,
+    );
+    let probe_cleanup = job.kind == "probe" && matches!(job.state.as_str(), "ready" | "deleted");
+    let failed = job.state == "failed"
+        || ((!job.action.is_empty() || job.cancelled || job.pending_deletion().is_some())
+            && job.error.is_some());
+    (attempts < maximum_attempts || probe_cleanup || job.cancelled) && (!failed || include_failed)
+}
+
 impl Worker {
     #[cfg(test)]
     pub fn start(settings: Settings, catalog: RecordingCatalogHandle) -> anyhow::Result<Self> {
@@ -300,15 +397,7 @@ impl Worker {
         saved_configuration: Option<(std::path::PathBuf, Arc<Mutex<()>>)>,
     ) -> anyhow::Result<Self> {
         let settings = Arc::new(settings);
-        let shared = Arc::new(Shared {
-            stopped: AtomicBool::new(false),
-            health: Mutex::new(Health {
-                available: false,
-                message: Some("Archive target is preparing"),
-                probe_pending: false,
-            }),
-            active: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new_initial());
         let (sender, receiver) = mpsc::sync_channel(1);
         let context = Context {
             settings: settings.clone(),
@@ -401,38 +490,38 @@ impl Context {
             let unprotected_primary = result.as_ref().is_err_and(|error| {
                 error.is::<crate::storage::volumes::root::ArchiveSurvivorUnprotected>()
             });
-            let request = if let Some(work) = job.pending_deletion() {
-                use crate::storage::catalog::archive::deletion::Request as Deletion;
-                Request::Deletion(Deletion::RecordFailure {
-                    job: job.id.clone(),
-                    operation: work.operation.clone(),
+            let request = match classify_failure(&job, unprotected_primary) {
+                FailureAction::DeletionFailure {
+                    operation,
                     unprotected_primary,
-                })
-            } else if job.state == "ready"
-                && job.action.is_empty()
-                && job.kind != "probe"
-                && job.verified_ms.is_none()
-            {
-                if FilesystemArchiveTarget::open(&job.binding.root, &job.binding.identity).is_err()
-                {
-                    self.health(
-                        false,
-                        Some("Archive target is unavailable; check its configuration"),
-                    );
-                    return result;
+                } => {
+                    use crate::storage::catalog::archive::deletion::Request as Deletion;
+                    Request::Deletion(Deletion::RecordFailure {
+                        job: job.id.clone(),
+                        operation,
+                        unprotected_primary,
+                    })
                 }
-                // The target is reachable and this row now has durable backoff. Other
-                // unverified copies may proceed on the next bounded scheduling pass.
-                self.catalog.archive(Request::Deletion(
-                    crate::storage::catalog::archive::deletion::Request::LegacyFailed(job.id),
-                ))?;
-                return Ok(());
-            } else if job.cancelled {
-                Request::CleanupFailed(job.id.clone())
-            } else if job.action.is_empty() {
-                Request::Fail(job.id.clone())
-            } else {
-                Request::ActionFailed { id: job.id.clone() }
+                FailureAction::LegacyCheckTarget => {
+                    if FilesystemArchiveTarget::open(&job.binding.root, &job.binding.identity)
+                        .is_err()
+                    {
+                        self.health(
+                            false,
+                            Some("Archive target is unavailable; check its configuration"),
+                        );
+                        return result;
+                    }
+                    // The target is reachable and this row now has durable backoff. Other
+                    // unverified copies may proceed on the next bounded scheduling pass.
+                    self.catalog.archive(Request::Deletion(
+                        crate::storage::catalog::archive::deletion::Request::LegacyFailed(job.id),
+                    ))?;
+                    return Ok(());
+                }
+                FailureAction::CleanupFailed => Request::CleanupFailed(job.id.clone()),
+                FailureAction::Fail => Request::Fail(job.id.clone()),
+                FailureAction::ActionFailed => Request::ActionFailed { id: job.id.clone() },
             };
             if self.catalog.archive(request).is_err() {
                 tracing::warn!(
@@ -642,26 +731,18 @@ fn dispatch(context: &Context, scan: &mut Scan, command: Command) {
     match command {
         Command::Wake => scan.wake(),
         Command::Probe { deadline } => {
-            let result = context.probe(deadline);
-            if result.is_err() {
-                context.health(
-                    false,
-                    Some("Archive probe failed; check the target and retry"),
-                );
-            } else {
-                // Revisit earlier outage failures even if another transfer restored health.
-                scan.next_periodic = Instant::now();
-            }
-            if let Ok(mut health) = context.shared.health.lock() {
-                health.probe_pending = false;
-            }
-            scan.wake();
+            let succeeded = context.probe(deadline).is_ok();
+            context.shared.finish_probe(succeeded, scan, Instant::now());
         }
     }
 }
 
 impl Scan {
     fn new() -> Self {
+        Self::new_at(Instant::now())
+    }
+
+    fn new_at(now: Instant) -> Self {
         Self {
             after: String::new(),
             candidates_after: String::new(),
@@ -672,7 +753,7 @@ impl Scan {
             include_failed: false,
             rescan: false,
             bound: false,
-            next_periodic: Instant::now() + SCAN_INTERVAL,
+            next_periodic: now + SCAN_INTERVAL,
         }
     }
 
@@ -681,6 +762,10 @@ impl Scan {
     }
 
     fn begin(&mut self, periodic: bool) {
+        self.begin_at(periodic, Instant::now());
+    }
+
+    fn begin_at(&mut self, periodic: bool, now: Instant) {
         self.after.clear();
         self.candidates_after.clear();
         self.pending.clear();
@@ -691,26 +776,34 @@ impl Scan {
         self.rescan = false;
         self.bound = false;
         if periodic {
-            self.next_periodic = Instant::now() + SCAN_INTERVAL;
+            self.next_periodic = now + SCAN_INTERVAL;
         }
     }
 
     fn wake(&mut self) {
+        self.wake_at(Instant::now());
+    }
+
+    fn wake_at(&mut self, now: Instant) {
         if self.active() {
             self.rescan = true;
         } else {
-            self.begin(Instant::now() >= self.next_periodic);
+            self.begin_at(now >= self.next_periodic, now);
         }
     }
 
     fn defer(&mut self) {
+        self.defer_at(Instant::now());
+    }
+
+    fn defer_at(&mut self, now: Instant) {
         self.pending.clear();
         self.jobs_active = false;
         self.candidates_active = false;
         self.rescan = false;
         self.bound = false;
         self.legacy_active = false;
-        self.next_periodic = Instant::now() + SCAN_INTERVAL;
+        self.next_periodic = now + SCAN_INTERVAL;
     }
 
     fn turn(&mut self, context: &Context) -> anyhow::Result<bool> {
@@ -731,21 +824,7 @@ impl Scan {
             self.bound = true;
         }
         if let Some(job) = self.pending.pop_front() {
-            let attempts = if let Some(intent) = job.pending_deletion() {
-                intent.attempts
-            } else if job.action.is_empty() {
-                job.attempts
-            } else {
-                job.action_attempts
-            };
-            let probe_cleanup =
-                job.kind == "probe" && matches!(job.state.as_str(), "ready" | "deleted");
-            let failed = job.state == "failed"
-                || ((!job.action.is_empty() || job.cancelled || job.pending_deletion().is_some())
-                    && job.error.is_some());
-            if (attempts < context.settings.maximum_attempts || probe_cleanup || job.cancelled)
-                && (!failed || self.include_failed)
-            {
+            if should_process_job(&job, context.settings.maximum_attempts, self.include_failed) {
                 let retiring = job.pending_deletion().is_some();
                 let result = context.process(
                     job,
@@ -857,5 +936,305 @@ impl Scan {
             self.after.clear();
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod state_machine_tests {
+    use super::*;
+    use crate::storage::{catalog::archive::deletion::WorkItem, volumes::root::Identity};
+    use std::path::PathBuf;
+
+    fn stub_job() -> Job {
+        let identity = Identity {
+            filesystem: "fs-1".into(),
+            directory: "dir-1".into(),
+        };
+        Job {
+            id: "00000000-0000-0000-0000-000000000001".into(),
+            recording_id: "rec-1".into(),
+            kind: "recording".into(),
+            binding: Binding {
+                id: "local-archive".into(),
+                root: PathBuf::from("archive"),
+                identity: identity.clone(),
+            },
+            object_id: "00000000-0000-0000-0000-000000000002".into(),
+            source_path: "primary/rec-1.mp4".into(),
+            source_root: PathBuf::from("primary"),
+            source_root_identity: identity,
+            source_relative_key: "rec-1.mp4".into(),
+            source_identity: "id-1".into(),
+            source_operation: "op-1".into(),
+            bytes: 128,
+            digest: [0_u8; 32],
+            chunk_hashes: Vec::new(),
+            stage: None,
+            version: None,
+            state: "queued".into(),
+            attempts: 0,
+            cancelled: false,
+            local_evicted: 0,
+            error: None,
+            action: String::new(),
+            action_attempts: 0,
+            source_retirement_operation: None,
+            restore_operation: None,
+            restore_stage: None,
+            probe_acknowledged: false,
+            cleanup_version: None,
+            cleanup_digest: None,
+            cleanup_key: None,
+            cleanup_complete: false,
+            cleanup_acknowledged: false,
+            export_job_id: None,
+            export_metadata: None,
+            deletion: None,
+            verified_ms: None,
+        }
+    }
+
+    #[test]
+    fn probe_request_pending_and_completion_transitions() {
+        let shared = Shared::new_initial();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let t0 = Instant::now();
+        let deadline = t0 + PROBE_TIMEOUT;
+
+        shared.try_begin_probe(&sender, deadline).unwrap();
+        assert!(shared.health.lock().unwrap().probe_pending);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Command::Probe { deadline: observed }) if observed == deadline
+        ));
+
+        // Second probe while pending fails without enqueueing another command.
+        let duplicate = shared.try_begin_probe(&sender, deadline).unwrap_err();
+        assert!(duplicate.to_string().contains("already pending"));
+        assert!(receiver.try_recv().is_err());
+
+        // Failure transitions health unavailable, clears probe_pending, and wakes an idle scan.
+        let mut scan = Scan::new_at(t0);
+        scan.defer_at(t0);
+        shared.finish_probe(false, &mut scan, t0 + Duration::from_secs(5));
+        {
+            let health = shared.health.lock().unwrap();
+            assert!(!health.available);
+            assert!(!health.probe_pending);
+            assert_eq!(
+                health.message,
+                Some("Archive probe failed; check the target and retry")
+            );
+        }
+        assert!(scan.active());
+        assert!(!scan.include_failed);
+
+        // Full channel rejects probe without leaking probe_pending = true.
+        send_wake(&sender).unwrap();
+        assert!(shared.try_begin_probe(&sender, deadline).is_err());
+        assert!(!shared.health.lock().unwrap().probe_pending);
+        assert!(matches!(receiver.try_recv(), Ok(Command::Wake)));
+
+        // Successful probe clears probe_pending and triggers periodic retry scan.
+        scan.defer_at(t0 + Duration::from_secs(10));
+        shared.try_begin_probe(&sender, deadline).unwrap();
+        let _ = receiver.try_recv().unwrap();
+        let t_ok = t0 + Duration::from_secs(11);
+        shared.finish_probe(true, &mut scan, t_ok);
+        assert!(!shared.health.lock().unwrap().probe_pending);
+        assert!(scan.active());
+        assert!(scan.include_failed);
+        assert_eq!(scan.next_periodic, t_ok + SCAN_INTERVAL);
+
+        // Disconnected worker rejects probe cleanly and reports stopped on wake.
+        drop(receiver);
+        assert!(shared.try_begin_probe(&sender, deadline).is_err());
+        assert!(!shared.health.lock().unwrap().probe_pending);
+        assert!(send_wake(&sender).is_err());
+    }
+
+    #[test]
+    fn active_job_cancellation_and_work_deadline_transitions() {
+        let shared = Shared::new_initial();
+        assert!(!shared.signal_active_cancel("job-1").unwrap());
+
+        let job_cancelled = Arc::new(AtomicBool::new(false));
+        *shared.active.lock().unwrap() = Some(Active {
+            id: "job-1".into(),
+            cancelled: Arc::clone(&job_cancelled),
+        });
+        assert!(!shared.signal_active_cancel("job-other").unwrap());
+        assert!(!job_cancelled.load(Ordering::Acquire));
+        assert!(shared.signal_active_cancel("job-1").unwrap());
+        assert!(job_cancelled.load(Ordering::Acquire));
+
+        let future = Instant::now() + Duration::from_secs(60);
+        let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+
+        let active_work = Work {
+            deadline: future,
+            cancelled: &|| false,
+        };
+        assert!(active_work.check().is_ok());
+
+        let cancelled_work = Work {
+            deadline: future,
+            cancelled: &|| {
+                shared.stopped.load(Ordering::Acquire) || job_cancelled.load(Ordering::Acquire)
+            },
+        };
+        assert!(
+            cancelled_work
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled")
+        );
+
+        job_cancelled.store(false, Ordering::Release);
+        assert!(cancelled_work.check().is_ok());
+        shared.stopped.store(true, Ordering::Release);
+        assert!(
+            cancelled_work
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled")
+        );
+
+        let expired_work = Work {
+            deadline: past,
+            cancelled: &|| false,
+        };
+        assert!(
+            expired_work
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("timed out")
+        );
+    }
+
+    #[test]
+    fn scan_state_machine_wake_defer_and_periodic_rollover_transitions() {
+        let t0 = Instant::now();
+        let mut scan = Scan::new_at(t0);
+        assert!(scan.active());
+        assert!(!scan.include_failed);
+        assert_eq!(scan.next_periodic, t0 + SCAN_INTERVAL);
+
+        // Wake while active records rescan without discarding in-progress cursors.
+        scan.after = "cursor-1".into();
+        scan.candidates_after = "cand-1".into();
+        scan.wake_at(t0 + Duration::from_secs(1));
+        assert!(scan.rescan);
+        assert_eq!(scan.after, "cursor-1");
+        assert_eq!(scan.candidates_after, "cand-1");
+
+        // Defer clears pending work and schedules the next periodic scan.
+        scan.pending.push_back(stub_job());
+        scan.bound = true;
+        let t1 = t0 + Duration::from_secs(5);
+        scan.defer_at(t1);
+        assert!(!scan.active());
+        assert!(scan.pending.is_empty());
+        assert!(!scan.bound);
+        assert!(!scan.rescan);
+        assert_eq!(scan.next_periodic, t1 + SCAN_INTERVAL);
+
+        // Wake before next_periodic runs a non-periodic pass and preserves next_periodic.
+        let t2 = t1 + Duration::from_secs(10);
+        scan.wake_at(t2);
+        assert!(scan.active());
+        assert!(!scan.include_failed);
+        assert!(scan.after.is_empty());
+        assert!(scan.candidates_after.is_empty());
+        assert_eq!(scan.next_periodic, t1 + SCAN_INTERVAL);
+
+        // Wake at or after next_periodic runs a periodic pass including failures.
+        scan.defer_at(t2);
+        let t3 = t2 + SCAN_INTERVAL;
+        scan.wake_at(t3);
+        assert!(scan.active());
+        assert!(scan.include_failed);
+        assert_eq!(scan.next_periodic, t3 + SCAN_INTERVAL);
+    }
+
+    #[test]
+    fn job_scheduling_eligibility_and_failure_classification_transitions() {
+        let mut job = stub_job();
+        assert!(should_process_job(&job, 3, false));
+        job.attempts = 3;
+        assert!(!should_process_job(&job, 3, true));
+
+        // Failed transfers wait for periodic scan and respect maximum_attempts.
+        job.state = "failed".into();
+        job.attempts = 2;
+        assert!(!should_process_job(&job, 3, false));
+        assert!(should_process_job(&job, 3, true));
+        assert_eq!(classify_failure(&job, false), FailureAction::Fail);
+
+        // Action jobs track action_attempts and fail on error presence.
+        let mut action_job = stub_job();
+        action_job.state = "ready".into();
+        action_job.action = "evict".into();
+        action_job.attempts = 3;
+        action_job.action_attempts = 1;
+        assert!(should_process_job(&action_job, 3, false));
+        action_job.error = Some("reader active".into());
+        assert!(!should_process_job(&action_job, 3, false));
+        assert!(should_process_job(&action_job, 3, true));
+        action_job.action_attempts = 3;
+        assert!(!should_process_job(&action_job, 3, true));
+        assert_eq!(
+            classify_failure(&action_job, false),
+            FailureAction::ActionFailed
+        );
+
+        // Probe cleanup and cancelled jobs bypass attempt exhaustion.
+        let mut probe_job = stub_job();
+        probe_job.kind = "probe".into();
+        probe_job.state = "ready".into();
+        probe_job.attempts = 10;
+        assert!(should_process_job(&probe_job, 3, false));
+
+        let mut cancelled_job = stub_job();
+        cancelled_job.attempts = 10;
+        cancelled_job.cancelled = true;
+        assert!(should_process_job(&cancelled_job, 3, false));
+        cancelled_job.error = Some("cleanup failed".into());
+        assert!(!should_process_job(&cancelled_job, 3, false));
+        assert!(should_process_job(&cancelled_job, 3, true));
+        assert_eq!(
+            classify_failure(&cancelled_job, false),
+            FailureAction::CleanupFailed
+        );
+
+        // Pending deletions use deletion intent attempts and preserve unprotected_primary flag.
+        let mut deletion_job = stub_job();
+        deletion_job.state = "ready".into();
+        deletion_job.attempts = 10;
+        deletion_job.deletion = Some(WorkItem {
+            operation: "del-op".into(),
+            phase: "queued".into(),
+            attempts: 1,
+        });
+        assert!(should_process_job(&deletion_job, 3, false));
+        assert_eq!(
+            classify_failure(&deletion_job, true),
+            FailureAction::DeletionFailure {
+                operation: "del-op".into(),
+                unprotected_primary: true,
+            }
+        );
+
+        // Unverified legacy ready copy routes to LegacyCheckTarget.
+        let mut legacy_job = stub_job();
+        legacy_job.state = "ready".into();
+        legacy_job.verified_ms = None;
+        assert_eq!(
+            classify_failure(&legacy_job, false),
+            FailureAction::LegacyCheckTarget
+        );
     }
 }

@@ -711,4 +711,244 @@ mod tests {
         assert!(pacing.suppressed_buckets.len() <= MAX_SUPPRESSION_BUCKETS);
         assert_eq!(pacing.suppressed_counts(base + 100_000), (10_000, 10_000));
     }
+
+    #[test]
+    fn sliding_window_hourly_rollover_recovers_slots_one_by_one_without_sleep() {
+        let mut pacing = LocalPacingState::default();
+        let base = 20_000_000_i64;
+        let step = i64::try_from(NVR_SOURCE_SPACING_MS).unwrap();
+        for index in 0..NVR_HOURLY_LIMIT {
+            let ts = base + i64::try_from(index).unwrap() * step;
+            assert_eq!(
+                pacing.check_production_attempt(ts, false),
+                PaceDecision::Allowed
+            );
+            pacing.consume_gcra_attempt(ts);
+            pacing.record_production_accepted(ts);
+        }
+
+        let before_rollover = base + ROLLING_HOUR_MS - 1;
+        assert_eq!(pacing.accepted_counts(before_rollover), (120, 120));
+        assert_eq!(
+            pacing.derive_state(true, true, before_rollover),
+            CloudState::Throttled
+        );
+        assert_eq!(
+            pacing.next_eligible_at_ms(before_rollover),
+            Some(base + ROLLING_HOUR_MS)
+        );
+        for is_retry in [false, true] {
+            assert_eq!(
+                pacing.check_production_attempt(before_rollover, is_retry),
+                PaceDecision::Delayed {
+                    next_eligible_at_ms: base + ROLLING_HOUR_MS,
+                    reason: CloudFailureCode::LocalLimit,
+                }
+            );
+        }
+
+        let first_unlock = base + ROLLING_HOUR_MS;
+        assert_eq!(pacing.accepted_counts(first_unlock), (119, 120));
+        assert_eq!(
+            pacing.derive_state(true, true, first_unlock),
+            CloudState::Ready
+        );
+        assert_eq!(
+            pacing.check_production_attempt(first_unlock, false),
+            PaceDecision::Allowed
+        );
+        pacing.consume_gcra_attempt(first_unlock);
+        pacing.record_production_accepted(first_unlock);
+
+        let second_unlock = base + step + ROLLING_HOUR_MS;
+        assert_eq!(
+            pacing.check_production_attempt(second_unlock - 1, true),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: second_unlock,
+                reason: CloudFailureCode::LocalLimit,
+            }
+        );
+        assert_eq!(
+            pacing.check_production_attempt(second_unlock, false),
+            PaceDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn sliding_window_daily_cap_dominates_hourly_availability_and_rolls_over_at_exact_boundary() {
+        let mut pacing = LocalPacingState::default();
+        let base = 30_000_000_i64;
+        let step = i64::try_from(NVR_SOURCE_SPACING_MS).unwrap();
+        let mut last_ts = base;
+        for index in 0..NVR_DAILY_LIMIT {
+            last_ts = base + i64::try_from(index).unwrap() * step;
+            assert_eq!(
+                pacing.check_production_attempt(last_ts, false),
+                PaceDecision::Allowed
+            );
+            pacing.consume_gcra_attempt(last_ts);
+            pacing.record_production_accepted(last_ts);
+        }
+
+        // One hour after the 500th event, hourly usage is 0 while daily cap remains full.
+        let after_hour = last_ts + ROLLING_HOUR_MS;
+        assert_eq!(pacing.accepted_counts(after_hour), (0, 500));
+        assert_eq!(
+            pacing.derive_state(true, true, after_hour),
+            CloudState::Throttled
+        );
+        let first_day_unlock = base + ROLLING_DAY_MS;
+        assert_eq!(
+            pacing.next_eligible_at_ms(after_hour),
+            Some(first_day_unlock)
+        );
+        for is_retry in [false, true] {
+            assert_eq!(
+                pacing.check_production_attempt(first_day_unlock - 1, is_retry),
+                PaceDecision::Delayed {
+                    next_eligible_at_ms: first_day_unlock,
+                    reason: CloudFailureCode::LocalLimit,
+                }
+            );
+        }
+
+        assert_eq!(
+            pacing.check_production_attempt(first_day_unlock, false),
+            PaceDecision::Allowed
+        );
+        assert_eq!(pacing.accepted_counts(first_day_unlock), (0, 499));
+        assert_eq!(
+            pacing.derive_state(true, true, first_day_unlock),
+            CloudState::Ready
+        );
+        pacing.consume_gcra_attempt(first_day_unlock);
+        pacing.record_production_accepted(first_day_unlock);
+
+        let second_day_unlock = base + step + ROLLING_DAY_MS;
+        assert_eq!(
+            pacing.check_production_attempt(second_day_unlock - 1, false),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: second_day_unlock,
+                reason: CloudFailureCode::LocalLimit,
+            }
+        );
+        assert_eq!(
+            pacing.check_production_attempt(second_day_unlock, false),
+            PaceDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn combined_hourly_and_daily_caps_report_later_unlock_boundary() {
+        let mut both = LocalPacingState::default();
+        let step = i64::try_from(NVR_SOURCE_SPACING_MS).unwrap();
+        let day_start = 40_000_000_i64;
+        for index in 0..(NVR_DAILY_LIMIT - NVR_HOURLY_LIMIT) {
+            both.record_production_accepted(day_start + i64::try_from(index).unwrap() * step);
+        }
+        let burst_start = day_start + ROLLING_DAY_MS - ROLLING_HOUR_MS + 10_000;
+        for index in 0..NVR_HOURLY_LIMIT {
+            both.record_production_accepted(burst_start + i64::try_from(index).unwrap() * 1_000);
+        }
+        let check_at = burst_start + i64::try_from(NVR_HOURLY_LIMIT).unwrap() * 1_000;
+        let expected_unlock = (burst_start + ROLLING_HOUR_MS).max(day_start + ROLLING_DAY_MS);
+        assert_eq!(expected_unlock, burst_start + ROLLING_HOUR_MS);
+        assert_eq!(
+            both.check_production_attempt(check_at, true),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: expected_unlock,
+                reason: CloudFailureCode::LocalLimit,
+            }
+        );
+    }
+
+    #[test]
+    fn service_retry_after_and_retry_spacing_precedence_recover_at_exact_expiry() {
+        let mut pacing = LocalPacingState::default();
+        let base = 60_000_000_i64;
+        pacing.consume_gcra_attempt(base);
+        pacing.record_production_accepted(base);
+
+        // Retries skip 30-second inter-intent spacing while new intents wait.
+        assert_eq!(
+            pacing.check_production_attempt(base + 1_000, false),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: base + 30_000,
+                reason: CloudFailureCode::LocalLimit,
+            }
+        );
+        assert_eq!(
+            pacing.check_production_attempt(base + 1_000, true),
+            PaceDecision::Allowed
+        );
+
+        // Service Retry-After overrides local limits and survives clock rollback.
+        pacing.service_retry_after_until_ms = Some(base + 90_000);
+        pacing.backoff_until_ms = Some(base + 120_000);
+        pacing.last_failure = CloudFailureCode::ServiceLimit;
+        assert_eq!(
+            pacing.check_production_attempt(base + 10_000, true),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: base + 90_000,
+                reason: CloudFailureCode::ServiceLimit,
+            }
+        );
+        assert_eq!(
+            pacing.check_production_attempt(base - 60_000, true),
+            PaceDecision::Delayed {
+                next_eligible_at_ms: base + 90_000,
+                reason: CloudFailureCode::ServiceLimit,
+            }
+        );
+
+        assert_eq!(
+            pacing.check_production_attempt(base + 90_000, false),
+            PaceDecision::Allowed
+        );
+        assert_eq!(pacing.service_retry_after_until_ms, None);
+        pacing.record_production_accepted(base + 90_000);
+        assert_eq!(pacing.backoff_until_ms, None);
+        assert_eq!(pacing.last_failure, CloudFailureCode::None);
+    }
+
+    #[test]
+    fn derive_state_enforces_precedence_and_zero_sleep_recovery() {
+        let base = 70_000_000_i64;
+        let mut pacing = LocalPacingState {
+            service_retry_after_until_ms: Some(base + 90_000),
+            backoff_until_ms: Some(base + 120_000),
+            credential_rejected: true,
+            ..LocalPacingState::default()
+        };
+
+        assert_eq!(
+            pacing.derive_state(true, false, base + 10_000),
+            CloudState::Unpaired
+        );
+        assert_eq!(
+            pacing.derive_state(false, true, base + 10_000),
+            CloudState::Disabled
+        );
+        assert_eq!(
+            pacing.derive_state(true, true, base + 10_000),
+            CloudState::Unavailable
+        );
+        pacing.credential_rejected = false;
+        assert_eq!(
+            pacing.derive_state(true, true, base + 89_999),
+            CloudState::Throttled
+        );
+        assert_eq!(
+            pacing.derive_state(true, true, base + 90_000),
+            CloudState::BackingOff
+        );
+        assert_eq!(
+            pacing.derive_state(true, true, base + 119_999),
+            CloudState::BackingOff
+        );
+        assert_eq!(
+            pacing.derive_state(true, true, base + 120_000),
+            CloudState::Ready
+        );
+    }
 }
