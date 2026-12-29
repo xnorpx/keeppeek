@@ -632,7 +632,7 @@ jobs:
             --test tui_terminal
             --test tui_recording_continuity
           )
-          durable_filter='package(=keeppeek) & kind(lib) & test(/server::state_store_durable::/) & not (test(/server::state_store_durable::qualification::/) | test(/server::state_store_durable::tests::continuous_churn_reuses_disk_without_restart/) | test(/server::state_store_durable::tests::churn_holds_a_steady_disk_ceiling_and_reclaims_quota/))'
+          durable_filter='package(=keeppeek) & kind(lib) & test(/server::state_store_durable::/)'
           targeted_filter='(package(=keeppeek) & kind(lib) & (test(/runtime_profile_/) | test(/volume_roots_reject_windows_devices_and_ambiguous_paths/) | test(/acknowledged_retirement_cleans_receipts_and_retries_without_media_deletion/))) | (package(=keeppeek) & kind(test) & binary(=tui_terminal)) | (package(=keeppeek-supervisor) & kind(lib)) | (package(=test-camera) & kind(test) & binary(=tui_recording_continuity))'
           cargo nextest run "${targets[@]}" --test-threads=2 -E "$durable_filter" 2>&1 | tee rust-test-results.log
           cargo nextest run "${targets[@]}" -E "$targeted_filter" 2>&1 | tee -a rust-test-results.log
