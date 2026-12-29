@@ -2,14 +2,14 @@
 //!
 //! Binds channel, component, version, CI build sequence, commit SHA, storage schema, platform,
 //! binary name, size, SHA-256, and validity window.
-//! Verifies the domain-separated v2 Ed25519 signature with `aws-lc-rs`.
+//! Verifies the domain-separated v2 Ed25519 signature with `ed25519-dalek`.
 
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -323,7 +323,7 @@ pub enum ManifestError {
     UnknownSigningKey(String),
     /// Hex encoding for key, seed, digest, or signature was malformed.
     InvalidHex { field: &'static str },
-    /// `aws-lc-rs` rejected the Ed25519 signing seed.
+    /// Ed25519 signing seed is invalid.
     InvalidSigningSeed,
     /// Ed25519 signature verification failed.
     InvalidSignature,
@@ -420,31 +420,27 @@ pub fn current_platform() -> String {
 /// Derives a raw 32-byte Ed25519 public key from a 32-byte seed.
 ///
 /// # Errors
-/// Returns [`ManifestError::InvalidSigningSeed`] if `aws-lc-rs` rejects the seed.
+/// Returns [`ManifestError::InvalidSigningSeed`] if key derivation fails.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> Result<[u8; 32], ManifestError> {
-    let key_pair =
-        Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| ManifestError::InvalidSigningSeed)?;
-    let raw = key_pair.public_key().as_ref();
-    raw.try_into()
-        .map_err(|_| ManifestError::InvalidSigningSeed)
+    let signing_key = SigningKey::from_bytes(seed);
+    Ok(signing_key.verifying_key().to_bytes())
 }
 
 /// Signs `payload` with a 32-byte Ed25519 seed using the Manifest v2 transcript.
 ///
 /// # Errors
-/// Returns [`ManifestError`] when `payload` fails validation or `aws-lc-rs` rejects `seed`.
+/// Returns [`ManifestError`] when `payload` fails validation.
 pub fn sign_manifest(
     payload: ReleaseManifestPayload,
     seed: &[u8; 32],
 ) -> Result<SignedReleaseManifest, ManifestError> {
     validate_payload_structure(&payload)?;
-    let key_pair =
-        Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| ManifestError::InvalidSigningSeed)?;
+    let signing_key = SigningKey::from_bytes(seed);
     let transcript = canonical_transcript(&payload);
-    let signature = key_pair.sign(&transcript);
+    let signature = signing_key.sign(&transcript);
     Ok(SignedReleaseManifest {
         payload,
-        signature_hex: encode_hex(signature.as_ref()),
+        signature_hex: encode_hex(&signature.to_bytes()),
     })
 }
 
@@ -525,9 +521,11 @@ pub fn verify_manifest_signature(
         .ok_or_else(|| ManifestError::UnknownSigningKey(payload.signing_key_id.clone()))?;
     let sig_bytes = decode_hex_fixed::<64>(&manifest.signature_hex, "signature_hex")?;
     let transcript = canonical_transcript(payload);
-    let verifier = UnparsedPublicKey::new(&ED25519, &trusted.public_key_bytes);
+    let verifier = VerifyingKey::from_bytes(&trusted.public_key_bytes)
+        .map_err(|_| ManifestError::InvalidSignature)?;
+    let signature = Signature::from_bytes(&sig_bytes);
     verifier
-        .verify(&transcript, &sig_bytes)
+        .verify_strict(&transcript, &signature)
         .map_err(|_| ManifestError::InvalidSignature)
 }
 

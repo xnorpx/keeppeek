@@ -2,13 +2,11 @@ use crate::{
     operational_events::OperationalEvent,
     storage::{RecordingCatalogHandle, catalog::EventPublicationIdentity, metadata::TimelineEvent},
 };
-use image::{DynamicImage, ImageFormat, codecs::jpeg::JpegEncoder};
 use reo_proto::MAX_SNAPSHOT_BYTES;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
-    io::Cursor,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -19,6 +17,7 @@ const JPEG_QUALITY: u8 = 82;
 const PUBLISHED_IMAGE_DIMENSION_MAX: u32 = 8_192;
 const PUBLISHED_IMAGE_ALLOCATION_MAX: u64 = 64 * 1024 * 1024;
 
+pub(crate) mod jpeg;
 mod native;
 mod placement;
 
@@ -124,6 +123,13 @@ impl EventStore {
         self.catalog.insert_event(event)
     }
 
+    pub fn insert_preserving_attachments(
+        &self,
+        event: TimelineEvent,
+    ) -> anyhow::Result<TimelineEvent> {
+        self.catalog.insert_event_preserving_attachments(event)
+    }
+
     pub fn close(&self, id: &str, end_time_ms: i64) -> anyhow::Result<()> {
         self.catalog.close_event(id, end_time_ms)
     }
@@ -203,7 +209,14 @@ impl EventStore {
             anyhow::bail!("event does not belong to camera");
         }
 
-        let decoded = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg)?;
+        let decoded = jpeg::decode_bounded_jpeg(
+            jpeg,
+            jpeg::JpegDecodeLimits {
+                max_width: PUBLISHED_IMAGE_DIMENSION_MAX,
+                max_height: PUBLISHED_IMAGE_DIMENSION_MAX,
+                max_alloc_bytes: PUBLISHED_IMAGE_ALLOCATION_MAX,
+            },
+        )?;
         let thumbnail = decoded.thumbnail(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
         let encoded = encode_jpeg(&thumbnail)?;
         if self.commit_named_snapshot(event, &encoded)? {
@@ -583,21 +596,20 @@ impl EventStore {
     }
 }
 
-fn encode_jpeg(image: &DynamicImage) -> anyhow::Result<Vec<u8>> {
-    let mut encoded = Vec::new();
-    JpegEncoder::new_with_quality(&mut encoded, JPEG_QUALITY).encode_image(image)?;
-    Ok(encoded)
+fn encode_jpeg(image: &jpeg::RgbFrame) -> anyhow::Result<Vec<u8>> {
+    Ok(jpeg::encode_jpeg(image, JPEG_QUALITY)?)
 }
 
 pub(crate) fn jpeg_dimensions(jpeg: &[u8]) -> anyhow::Result<(u32, u32)> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(PUBLISHED_IMAGE_DIMENSION_MAX);
-    limits.max_image_height = Some(PUBLISHED_IMAGE_DIMENSION_MAX);
-    limits.max_alloc = Some(PUBLISHED_IMAGE_ALLOCATION_MAX);
-    reader.limits(limits);
-    let decoded = reader.decode()?;
-    Ok((decoded.width(), decoded.height()))
+    let decoded = jpeg::decode_bounded_jpeg(
+        jpeg,
+        jpeg::JpegDecodeLimits {
+            max_width: PUBLISHED_IMAGE_DIMENSION_MAX,
+            max_height: PUBLISHED_IMAGE_DIMENSION_MAX,
+            max_alloc_bytes: PUBLISHED_IMAGE_ALLOCATION_MAX,
+        },
+    )?;
+    Ok(decoded.dimensions())
 }
 
 fn validate_published_jpeg(jpeg: &[u8]) -> anyhow::Result<()> {
@@ -655,7 +667,7 @@ mod tests {
     use crate::storage::{RecordingCatalog, metadata::EventSource};
 
     fn jpeg_with_declared_dimensions(width: u16, height: u16) -> Vec<u8> {
-        let mut jpeg = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
+        let mut jpeg = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
         let sof = jpeg
             .windows(2)
             .position(|marker| marker == [0xff, 0xc0])
@@ -667,7 +679,7 @@ mod tests {
 
     #[test]
     fn published_jpeg_validation_bounds_dimensions_and_decoded_allocation() {
-        let valid = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
+        let valid = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
         validate_published_jpeg(&valid).unwrap();
 
         for jpeg in [
@@ -676,8 +688,8 @@ mod tests {
         ] {
             let error = validate_published_jpeg(&jpeg).unwrap_err();
             assert!(matches!(
-                error.downcast_ref::<image::ImageError>(),
-                Some(image::ImageError::Limits(_))
+                error.downcast_ref::<jpeg::JpegError>(),
+                Some(jpeg::JpegError::Limits(_))
             ));
         }
     }
@@ -692,8 +704,8 @@ mod tests {
         let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
         let events = catalog.handle();
         let store = EventStore::new(events.clone(), &thumbnail_root, 0).unwrap();
-        let first = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
-        let second = encode_jpeg(&DynamicImage::new_rgb8(24, 16)).unwrap();
+        let first = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
+        let second = encode_jpeg(&jpeg::RgbFrame::solid(24, 16, [0, 0, 0])).unwrap();
         for (revision, jpeg) in [(1, &first), (2, &second)] {
             store
                 .commit_published_image(
@@ -726,6 +738,9 @@ mod tests {
                         icon_key: "person".to_owned(),
                         rejected_icon_key: None,
                         thumbnail_filename: None,
+                        object: None,
+                        related_objects: Vec::new(),
+                        scene: None,
                     },
                     jpeg,
                 )
@@ -780,10 +795,13 @@ mod tests {
                 icon_key: "motion".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
 
-        let source = DynamicImage::new_rgb8(1_280, 720);
+        let source = jpeg::RgbFrame::solid(1_280, 720, [0, 0, 0]);
         let jpeg = encode_jpeg(&source).unwrap();
         store
             .save_thumbnail("front-door", "event-1", &jpeg)
@@ -866,11 +884,14 @@ mod tests {
                     icon_key: "motion".to_owned(),
                     rejected_icon_key: None,
                     thumbnail_filename: None,
+                    object: None,
+                    related_objects: Vec::new(),
+                    scene: None,
                 })
                 .unwrap();
         }
         let store = EventStore::new(events.clone(), &thumbnail_root, 0).unwrap();
-        let jpeg = encode_jpeg(&DynamicImage::new_rgb8(1_280, 720)).unwrap();
+        let jpeg = encode_jpeg(&jpeg::RgbFrame::solid(1_280, 720, [0, 0, 0])).unwrap();
         store
             .save_thumbnail("front-door", "event-1", &jpeg)
             .unwrap();
@@ -918,7 +939,7 @@ mod tests {
         let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
         let events = catalog.handle();
         let store = EventStore::new(events.clone(), &thumbnail_root, 0).unwrap();
-        let jpeg = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
+        let jpeg = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
         for (id, start_time_ms) in [("published-1", 1_000), ("published-2", 2_000)] {
             store
                 .commit_published_image(
@@ -951,6 +972,9 @@ mod tests {
                         icon_key: "person".to_owned(),
                         rejected_icon_key: None,
                         thumbnail_filename: None,
+                        object: None,
+                        related_objects: Vec::new(),
+                        scene: None,
                     },
                     &jpeg,
                 )
@@ -1010,6 +1034,9 @@ mod tests {
             icon_key: "person".to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 
@@ -1023,7 +1050,7 @@ mod tests {
         let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
         let events = catalog.handle();
         let store = EventStore::new(events.clone(), &thumbnail_root, 0).unwrap();
-        let jpeg = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
+        let jpeg = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
         store
             .commit_published_image(
                 "publication-retained",
@@ -1065,7 +1092,7 @@ mod tests {
         let thumbnail_root = root.join("thumbnails");
         let catalog = RecordingCatalog::open(&root.join("recordings.db")).unwrap();
         let store = EventStore::new(catalog.handle(), &thumbnail_root, 0).unwrap();
-        let jpeg = encode_jpeg(&DynamicImage::new_rgb8(16, 16)).unwrap();
+        let jpeg = encode_jpeg(&jpeg::RgbFrame::solid(16, 16, [0, 0, 0])).unwrap();
         store
             .commit_published_image("publication-owned", image_event("owned", &jpeg), &jpeg)
             .unwrap();

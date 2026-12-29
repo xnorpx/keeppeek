@@ -1146,8 +1146,8 @@ fn active_trailing_segment_covered(
     }
     catalog
         .and_then(|coverage| coverage.selected_last_end_ms)
-        .map_or_else(
-            || window_duration_ms <= active_segment_window_ms,
+        .map_or(
+            window_duration_ms <= active_segment_window_ms,
             |last_end_ms| {
                 u64::try_from(window.end_ms.saturating_sub(last_end_ms)).unwrap_or(u64::MAX)
                     <= active_segment_window_ms

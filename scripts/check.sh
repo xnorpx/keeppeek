@@ -45,6 +45,9 @@ echo "Running Godzilla async/tokio gate..."
 "$python_cmd" scripts/godzilla.py
 
 echo "Building and Testing Rust..."
+if [ "$(uname -s)" = "Darwin" ] && [ -z "${CARGO_PROFILE_DEV_OPT_LEVEL:-}" ]; then
+        export CARGO_PROFILE_DEV_OPT_LEVEL=1
+fi
 cargo build --locked --all
 if [ "$(uname -s)" = "Darwin" ]; then
         cargo nextest run --locked --all --features macos-test-aws-crypto

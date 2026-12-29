@@ -176,7 +176,7 @@ async fn execute_comparison(
     let event_count_delta =
         i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX });
     let event_count_delta_percent = (prev_events > 0)
-        .then(|| ((current_events as f64 - prev_events as f64) * 100.0) / prev_events as f64);
+        .then_some(((current_events as f64 - prev_events as f64) * 100.0) / prev_events as f64);
     Ok(ActivityComparisonSummary {
         mode: query.comparison,
         start_time_ms: prev_start_ms,

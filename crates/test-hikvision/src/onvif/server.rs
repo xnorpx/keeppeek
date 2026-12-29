@@ -1,5 +1,5 @@
-use std::io;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::io::{self, Cursor};
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -7,9 +7,16 @@ use std::time::{Duration, Instant};
 use super::{Builder, CONNECTIONS_MAX, FakeOnvif, IO_TIMEOUT, Shared, State, wire};
 
 pub(super) fn start(mut config: Builder) -> anyhow::Result<FakeOnvif> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let listener = TcpListener::bind((config.bind_ip, config.bind_port))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
+    let snapshot_jpeg = if config.device_media.is_some() {
+        let mut jpeg = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(320, 180).write_to(&mut jpeg, image::ImageFormat::Jpeg)?;
+        jpeg.into_inner()
+    } else {
+        Vec::new()
+    };
     let state = State {
         notifications: std::mem::take(&mut config.notifications).into(),
         ..State::default()
@@ -20,6 +27,7 @@ pub(super) fn start(mut config: Builder) -> anyhow::Result<FakeOnvif> {
         config,
         address,
         started: Instant::now(),
+        snapshot_jpeg,
     });
     let worker = Arc::clone(&shared);
     let handle = std::thread::Builder::new()

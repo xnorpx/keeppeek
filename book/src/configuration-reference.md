@@ -22,7 +22,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 | Root fields                                 | `Config`                                 | HTTP listener and initial access key               | Operator                                 | Restart                                          | [Root settings](#root-settings)                                                 |
 | `[server]`                                  | `ServerConfig`                           | Optional site timezone override                    | Operator                                 | Restart                                          | [Server settings](#server-settings)                                             |
 | `[access]`                                  | `AccessConfig`                           | Network trust, rate limits, session bounds         | Operator                                 | Restart                                          | [Access policy](#access-policy)                                                 |
-| `[direct_card]`                             | `DirectCardConfig`                       | Exact browser-origin allowlist                     | Operator                                 | Restart                                          | [Direct card origins](#direct-card-origins)                                     |
+| `[direct_card]`                             | `DirectCardConfig`                       | Exact browser-origin allowlist                     | Operator                                 | Live (file reload)                               | [Direct card origins](#direct-card-origins)                                     |
 | `[mcp]`                                     | `McpConfig`                              | Opt-in MCP server, writes, debug, and governance   | Operator (server `enabled_at_unix_secs`) | Live (UI/WebRTC or MCP disable) / Restart (file) | [MCP server](#mcp-server)                                                       |
 | `[sharing]`                                 | `sharing::SharingConfig`                 | Isolated guest review deployment policy            | Operator (server revision)               | Live (UI/API) / Restart (file)                   | [Guest review deployment policy](#guest-review-deployment-policy)               |
 | `[external_auth]`                           | `access::external::Config`               | OIDC and identity-proxy login policy               | Operator                                 | Live (plan/apply) / Restart (file)               | [External authentication configuration](#external-authentication-configuration) |
@@ -191,7 +191,9 @@ Default `local_networks`: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168
 
 ### Direct card origins
 
-**Type:** `DirectCardConfig` | **Section:** `[direct_card]` | **Ownership:** Operator | **Apply:** Restart
+**Type:** `DirectCardConfig` | **Section:** `[direct_card]` | **Ownership:** Operator | **Apply:** Live (file reload)
+
+KeepPeek reloads `[direct_card].allowed_origins` from `config.toml` automatically within about 1 second. If a file edit is invalid, KeepPeek keeps the previous valid allowlist and logs a warning.
 
 | Field             | Type          | Default | Limits and notes                                                                                                                                                           |
 | ----------------- | ------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -752,18 +754,22 @@ Telemetry installation UUIDs, proof tokens, send schedules, and pending deletion
 
 Configures bounded Keeppeek Service mobile push signaling behind capability `keeppeek.cloud-notifications.v1`.
 
-| Field                    | Type              | Default | Limits and notes                                                                                                                                                                     |
-| ------------------------ | ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `revision`               | `u64`             | `0`     | Optimistic concurrency revision incremented on each mutation.                                                                                                                        |
-| `enabled`                | `bool`            | `false` | Enables Keeppeek Service signal emission when paired.                                                                                                                                |
-| `image_previews_enabled` | `bool`            | `false` | Authoritative NVR gate allowing paired mobile clients to resolve still-image previews. Requires `enabled = true` and complete pairing.                                               |
-| `service_origin`         | Optional `String` | Absent  | Canonical HTTPS origin (`1..=512` B). No credentials, path, query, or fragment.                                                                                                      |
-| `nvr_id`                 | Optional `String` | Absent  | Service-assigned 16-byte opaque NVR UUID/hex ID.                                                                                                                                     |
-| `signing_key_version`    | Optional `u32`    | Absent  | Nonzero (`>= 1`) Ed25519 signing key version (Ed25519 mode only, mutually exclusive with `relay_token`).                                                                             |
-| `signing_key`            | Optional `String` | Absent  | Complete `{secret:KEY}` only (`<= 128`-byte key name, no `\|url`) holding a 32-byte Ed25519 seed (base64, URL-safe base64, or 64-char hex). Mutually exclusive with `relay_token`.   |
-| `relay_token`            | Optional `String` | Absent  | Complete `{secret:KEY}` only (`<= 128`-byte key name, no `\|url`) holding a bearer token (`1..=2048` B, no ASCII whitespace/controls) for media-free JSON (`<= 256` B) wake signals. |
+| Field                         | Type                       | Default | Limits and notes                                                                                                                                                                                                 |
+| ----------------------------- | -------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision`                    | `u64`                      | `0`     | Optimistic concurrency revision incremented on each mutation.                                                                                                                                                    |
+| `enabled`                     | `bool`                     | `false` | Enables Keeppeek Service signal emission when paired.                                                                                                                                                            |
+| `image_previews_enabled`      | `bool`                     | `false` | Authoritative NVR gate allowing paired mobile clients to resolve still-image previews. Requires `enabled = true` and complete pairing.                                                                           |
+| `nvr_id`                      | Optional `String`          | Absent  | Stable 16-byte opaque NVR UUID/hex ID. May exist alone while unpaired so clients can request a bound token.                                                                                                      |
+| `signing_key_version`         | Optional `u32`             | Absent  | Nonzero (`>= 1`) Ed25519 signing key version (Ed25519 mode only, mutually exclusive with `relay_token`).                                                                                                         |
+| `signing_key`                 | Optional `String`          | Absent  | Complete `{secret:KEY}` only (`<= 128`-byte key name, no `\|url`) holding a 32-byte Ed25519 seed (base64, URL-safe base64, or 64-char hex). Mutually exclusive with `relay_token`.                               |
+| `relay_token`                 | Optional `String`          | Absent  | Complete `{secret:KEY}` only (`<= 128`-byte key name, no `\|url`) holding a bearer token (`1..=2048` B, no ASCII whitespace/controls) for relay wake signals.                                                    |
+| `relay_token_expires_at`      | Optional `i64`             | Absent  | Positive Unix seconds metadata for bearer relay token expiry. KeepPeek enforces the earlier of this value and the JWT `exp` claim. Mutually exclusive with Ed25519 fields.                                       |
+| `encrypted_details_enabled`   | `bool`                     | `false` | Enables end-to-end encrypted camera name and event label on v2 push notifications. Requires `enabled = true` and complete pairing. When both encrypted flags are `false`, KeepPeek sends regular v1 wake events. |
+| `encrypted_snapshots_enabled` | `bool`                     | `false` | Enables end-to-end encrypted JPEG thumbnails on v2 push notifications. Requires `enabled = true` and complete pairing.                                                                                           |
+| `e2ee_private_key`            | Optional `String`          | Absent  | Complete `{secret:KEY}` only (`<= 128`-byte key name, no `\|url`) holding a URL-safe base64 X25519 private key for push encryption.                                                                              |
+| `e2ee_recipients`             | `Vec<E2eeRecipientConfig>` | `[]`    | Up to `8` paired device public keys (`key_id` and `public_key`). `key_id` must match the first 8 bytes of `SHA-256(public_key)` in lowercase hex.                                                                |
 
-Pairing must be either **all absent** (unpaired) or `service_origin` + `nvr_id` plus **either** `(signing_key_version, signing_key)` **or** `relay_token`. Settings responses, status, logs, and Prometheus metrics never expose `service_origin`, `nvr_id`, signing keys, or relay tokens. Durable runtime state (aliases, newest-only pending and claimed intents, rolling `120`/hour and `500`/day limits, `3`/hour test limits, monotonic clock floor) lives in `cloud-notifications.db` under `storage.long_term_path`.
+Production builds always send outbound signals to the hardcoded HTTPS origin `https://keeppeek.app`. The configuration rejects `service_origin`. Pairing must be either unpaired (all auth fields absent, with optional `nvr_id` and `e2ee_private_key`) or `nvr_id` plus **either** `(signing_key_version, signing_key)` **or** `relay_token` (with optional `relay_token_expires_at`). Enabling `encrypted_details_enabled` or `encrypted_snapshots_enabled` requires `enabled = true` and bearer `relay_token` pairing. Settings responses, logs, and Prometheus metrics never expose signing keys, relay tokens, or `e2ee_private_key`. Status responses expose `nvr_id` and `relay_token_expires_at` only to Administrators on the control channel or to authenticated users (User or Administrator role) on `GET /cloud-notifications/status`. Durable runtime state (aliases, newest-only pending and claimed intents, rolling `120`/hour and `500`/day limits, `3`/hour test limits, monotonic clock floor) lives in `cloud-notifications.db` under `storage.long_term_path`.
 
 ## Operational events
 
@@ -806,7 +812,7 @@ Controls site defaults and derived rollup bounds for bounded event activity summ
 
 ## MQTT event forwarding
 
-**Type:** `EventForwarderConfig` (`mqtt: MqttForwarderConfig`) | **Section:** `[event_forwarder.mqtt]` | **Ownership:** Operator (server-owned `revision`) | **Apply:** Live (UI/API) / Restart (file) | **Source:** [src/event_forwarder/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/event_forwarder/config.rs)
+**Type:** `EventForwarderConfig` (`mqtt: MqttForwarderConfig`) | **Section:** `[event_forwarder.mqtt]` | **Ownership:** Operator (server-owned `revision`) | **Apply:** Live (UI/API) / Restart (file) | **Source:** [crates/keeppeek-event-forwarder/src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs)
 
 | Field           | Type               | Default                   | Limits and notes                                                                                             |
 | --------------- | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -828,6 +834,20 @@ Controls site defaults and derived rollup bounds for bounded event activity summ
 | `retry_max_ms`  | `u64`              | `30000`                   | `<= 3600000` ms (1 hour).                                                                                    |
 
 Outbox and deduplication state live in memory and reset on restart. Startup deletes the retired `mqtt-forwarder.db` without replay. See [Notifications and integrations](./notifications-and-integrations.md).
+
+### Home Assistant MQTT Discovery
+
+**Type:** `HomeAssistantDiscoveryConfig` | **Section:** `[event_forwarder.mqtt.home_assistant]` | **Ownership:** Operator | **Apply:** Restart (file) | **Source:** [crates/keeppeek-event-forwarder/src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-event-forwarder/src/config.rs)
+
+Enable this section to publish retained Home Assistant MQTT Discovery configs for the NVR hub and each camera (up to `512` cameras). KeepPeek omits this section when all fields match their defaults. Saving MQTT broker settings in **Settings → Integrations** preserves this section.
+
+| Field               | Type     | Default           | Limits and notes                                                                                                |
+| ------------------- | -------- | ----------------- | --------------------------------------------------------------------------------------------------------------- |
+| `enabled`           | `bool`   | `false`           | Publishes retained discovery payloads on connect. Clears them when a camera leaves or discovery turns off live. |
+| `discovery_prefix`  | `String` | `"homeassistant"` | `1..=128` B. No leading, trailing, or empty `/`, control characters, NUL, `+`, or `#`.                          |
+| `event_expiry_secs` | `u32`    | `30`              | `5..=3600` s. Sets `off_delay` on detection binary sensors. Health sensors clear on recovery events.            |
+
+Each KeepPeek instance publishes one diagnostic `connectivity` binary sensor (`forwarder_connected`) on the status topic. Each camera publishes six detection binary sensors (`motion`, `person`, `vehicle`, `animal`, `package`, `doorbell_press`). It also publishes two diagnostic `problem` binary sensors (`camera_offline`, `recording_interrupted`) linked to the NVR device through `via_device`. Saving MQTT broker settings in **Settings → Integrations** keeps on-disk `[event_forwarder.mqtt.home_assistant]` edits and applies them live.
 
 ## Apple HomeKit export
 

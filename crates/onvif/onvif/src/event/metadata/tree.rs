@@ -1,7 +1,7 @@
 //! Restore qualified attributes that xmltree otherwise reduces to local names.
 
+use crate::xml_tree::{Element, XMLNode};
 use ::xml::reader::{ParserConfig, XmlEvent};
-use xmltree::{Element, XMLNode};
 
 use super::{ProtocolError, SCHEMA, STRING_SIZE_BYTES_MAX, XML_SIZE_BYTES_MAX, xml};
 

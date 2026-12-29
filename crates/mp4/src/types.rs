@@ -1,7 +1,7 @@
 use crate::{mp4box::*, *};
 pub use bytes::Bytes;
 pub use num_rational::Ratio;
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -181,15 +181,22 @@ impl fmt::Display for TrackType {
     }
 }
 
-impl TryFrom<&str> for TrackType {
-    type Error = Error;
-    fn try_from(handler: &str) -> Result<Self> {
+impl FromStr for TrackType {
+    type Err = Error;
+    fn from_str(handler: &str) -> Result<Self> {
         match handler {
             HANDLER_TYPE_VIDEO => Ok(Self::Video),
             HANDLER_TYPE_AUDIO => Ok(Self::Audio),
             HANDLER_TYPE_SUBTITLE => Ok(Self::Subtitle),
             _ => Err(Error::InvalidData("unsupported handler type")),
         }
+    }
+}
+
+impl TryFrom<&str> for TrackType {
+    type Error = Error;
+    fn try_from(handler: &str) -> Result<Self> {
+        Self::from_str(handler)
     }
 }
 
@@ -237,9 +244,9 @@ impl fmt::Display for MediaType {
     }
 }
 
-impl TryFrom<&str> for MediaType {
-    type Error = Error;
-    fn try_from(media: &str) -> Result<Self> {
+impl FromStr for MediaType {
+    type Err = Error;
+    fn from_str(media: &str) -> Result<Self> {
         match media {
             MEDIA_TYPE_H264 => Ok(Self::H264),
             MEDIA_TYPE_H265 => Ok(Self::H265),
@@ -248,6 +255,13 @@ impl TryFrom<&str> for MediaType {
             MEDIA_TYPE_TTXT => Ok(Self::TTXT),
             _ => Err(Error::InvalidData("unsupported media type")),
         }
+    }
+}
+
+impl TryFrom<&str> for MediaType {
+    type Error = Error;
+    fn try_from(media: &str) -> Result<Self> {
+        Self::from_str(media)
     }
 }
 

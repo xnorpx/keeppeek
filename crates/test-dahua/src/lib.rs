@@ -209,11 +209,16 @@ pub struct AudioUpload {
     pub cleanly_closed: bool,
 }
 
-/// Configures a loopback-only [`FakeDahua`] server.
+const LIVE_EVENTS_MAX: usize = 256;
+
+/// Configures a [`FakeDahua`] server.
 #[derive(Clone)]
 pub struct Builder {
     profile: DeviceProfile,
     bind_ip: Ipv4Addr,
+    bind_port: u16,
+    allow_non_loopback: bool,
+    continuous: bool,
     username: String,
     password: String,
     explicit_credentials: bool,
@@ -233,9 +238,27 @@ impl Builder {
         self
     }
 
-    /// Sets the IPv4 loopback address to bind (`127.0.0.1` by default).
+    /// Sets the IPv4 address to bind (`127.0.0.1` by default).
     pub const fn bind_ip(mut self, bind_ip: Ipv4Addr) -> Self {
         self.bind_ip = bind_ip;
+        self
+    }
+
+    /// Sets the TCP port to bind (`0` for an OS-assigned ephemeral port).
+    pub const fn bind_port(mut self, port: u16) -> Self {
+        self.bind_port = port;
+        self
+    }
+
+    /// Allows binding non-loopback addresses for containerized fake cameras.
+    pub const fn allow_non_loopback(mut self, allow: bool) -> Self {
+        self.allow_non_loopback = allow;
+        self
+    }
+
+    /// Enables bounded ring-buffer history and live `/cgi-bin/eventManager.cgi` streaming.
+    pub const fn continuous(mut self, enabled: bool) -> Self {
+        self.continuous = enabled;
         self
     }
 
@@ -325,7 +348,7 @@ impl Builder {
     /// Rejects non-loopback addresses, invalid credentials, or oversized initial scripts.
     pub fn start(self) -> anyhow::Result<FakeDahua> {
         self.validate()?;
-        let listener = TcpListener::bind((self.bind_ip, 0))?;
+        let listener = TcpListener::bind((self.bind_ip, self.bind_port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let snapshot_jpeg = endpoints::generate_snapshot_jpeg(320, 180)?;
@@ -337,6 +360,7 @@ impl Builder {
             password: self.password,
             auth_mode: self.auth_mode,
             lockout_after: self.lockout_after,
+            continuous: self.continuous,
             state: Mutex::new(State {
                 scripts: self.scripts,
                 event_scripts: self.event_scripts,
@@ -360,6 +384,8 @@ impl Builder {
                 reboot_count: 0,
                 door_open_count: 0,
                 snapshot_jpeg,
+                live_events: VecDeque::new(),
+                next_live_event_seq: 0,
             }),
         });
         let worker = Arc::clone(&shared);
@@ -375,7 +401,7 @@ impl Builder {
 
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.bind_ip.is_loopback(),
+            self.allow_non_loopback || self.bind_ip.is_loopback(),
             "fake-dahua only binds to loopback IPv4 addresses"
         );
         anyhow::ensure!(
@@ -435,6 +461,9 @@ impl FakeDahua {
         Builder {
             profile: DeviceProfile::ipc(),
             bind_ip: Ipv4Addr::LOCALHOST,
+            bind_port: 0,
+            allow_non_loopback: false,
+            continuous: false,
             username: "test".to_owned(),
             password: "test".to_owned(),
             explicit_credentials: false,
@@ -645,6 +674,20 @@ impl FakeDahua {
     pub fn set_redirect(&self, location: Option<String>) {
         self.shared.state.lock().unwrap().redirect_location = location;
     }
+
+    /// Publishes one live event part to active continuous `eventManager.cgi` subscribers.
+    pub fn publish_event(&self, part: &EventPart) {
+        let rendered = part.render_default_bytes();
+        let mut state = self.shared.state.lock().unwrap();
+        state.next_live_event_seq = state.next_live_event_seq.saturating_add(1);
+        let seq = state.next_live_event_seq;
+        if state.live_events.len() >= LIVE_EVENTS_MAX {
+            state.live_events.pop_front();
+        }
+        state.live_events.push_back((seq, rendered));
+        drop(state);
+        self.shared.changed.notify_all();
+    }
 }
 
 impl fmt::Debug for FakeDahua {
@@ -676,6 +719,7 @@ pub(crate) struct Shared {
     pub(crate) password: String,
     pub(crate) auth_mode: AuthMode,
     pub(crate) lockout_after: Option<u32>,
+    pub(crate) continuous: bool,
     pub(crate) state: Mutex<State>,
 }
 
@@ -715,6 +759,8 @@ pub(crate) struct State {
     pub(crate) reboot_count: u64,
     pub(crate) door_open_count: u64,
     pub(crate) snapshot_jpeg: Vec<u8>,
+    pub(crate) live_events: VecDeque<(u64, Vec<u8>)>,
+    pub(crate) next_live_event_seq: u64,
 }
 
 fn serve(listener: TcpListener, shared: &Arc<Shared>) {

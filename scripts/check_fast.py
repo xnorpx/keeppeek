@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import os
 import re
@@ -13,14 +14,29 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-import tomllib
-
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 UI_ROOT = REPOSITORY_ROOT / "ui"
+PREBUILT_UI_DIR_ENV = "KEEPPEEK_PREBUILT_UI_DIR"
+UI_BUILD_DIR_ENV = "KEEPPEEK_UI_BUILD_DIR"
+UI_BUILD_STAMP_FILE = "ui-inputs.sha256"
+MAX_UI_TREE_DEPTH = 32
+UI_REQUIRED_INPUTS: tuple[str, ...] = (
+    "schemas",
+    "ui/src",
+    "ui/.bun-version",
+    "ui/bunfig.toml",
+    "ui/components.json",
+    "ui/package.json",
+    "ui/tsconfig.json",
+    "ui/vite.config.ts",
+)
+UI_OPTIONAL_INPUTS: tuple[str, ...] = ("ui/static",)
+UI_PARALLEL_MAX_WORKERS = 3
 
 # ponytail: Skip multi-second Turso churn, qualification, storage soak, and heavyweight MCP/profile
 # lifecycle unit tests in fast local runs so core Rust + UI coverage stays under ~60s; full
@@ -127,6 +143,7 @@ def _run_step(
     command: list[str],
     cwd: Path,
     temp_dir: Path | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> StepResult:
     started_at = time.perf_counter()
     env = {**os.environ, "CARGO_TERM_COLOR": "never"}
@@ -135,6 +152,8 @@ def _run_step(
         env["TEMP"] = temp_str
         env["TMP"] = temp_str
         env["TMPDIR"] = temp_str
+    if extra_env is not None:
+        env.update(extra_env)
     process = subprocess.Popen(
         command,
         cwd=cwd,
@@ -271,11 +290,129 @@ def _changed_browser_specs(changed_files: list[str]) -> list[str]:
     return sorted(set(specs))
 
 
-def _run_rust_lane(
+def _collect_ui_input_files(
+    path: Path,
+    required: bool,
+    depth: int,
+    output: list[tuple[str, Path]],
+) -> None:
+    if depth > MAX_UI_TREE_DEPTH:
+        raise RuntimeError(f"UI input directory exceeds max depth {MAX_UI_TREE_DEPTH}: {path}")
+    if not path.exists():
+        if not required:
+            return
+        raise RuntimeError(f"Required UI build input is missing: {path}")
+    if path.is_file():
+        rel_key = path.relative_to(REPOSITORY_ROOT).as_posix()
+        output.append((rel_key, path))
+        return
+    for entry in path.iterdir():
+        _collect_ui_input_files(entry, required, depth + 1, output)
+
+
+def _compute_ui_inputs_fingerprint() -> str:
+    # Match `build_support/ui_build.rs::compute_ui_inputs_fingerprint` so cached Cargo UI stamps reuse cleanly.
+    files: list[tuple[str, Path]] = []
+    for rel_input in UI_REQUIRED_INPUTS:
+        _collect_ui_input_files(REPOSITORY_ROOT / rel_input, True, 0, files)
+    for rel_input in UI_OPTIONAL_INPUTS:
+        _collect_ui_input_files(REPOSITORY_ROOT / rel_input, False, 0, files)
+    files.sort(key=lambda item: item[0])
+
+    hasher = hashlib.sha256()
+    for rel_key, abs_path in files:
+        key_bytes = rel_key.encode("utf-8")
+        content = abs_path.read_bytes()
+        hasher.update(len(key_bytes).to_bytes(8, "big"))
+        hasher.update(key_bytes)
+        hasher.update(len(content).to_bytes(8, "big"))
+        hasher.update(content)
+    return hasher.hexdigest()
+
+
+def _find_cached_ui_build(fingerprint: str) -> Path | None:
+    cargo_ui_root = UI_ROOT / ".cargo-ui"
+    if not cargo_ui_root.is_dir():
+        return None
+    shared_dir = cargo_ui_root / "shared"
+    candidates = [shared_dir] + sorted(
+        entry for entry in cargo_ui_root.iterdir() if entry.is_dir() and entry != shared_dir
+    )
+    for candidate in candidates:
+        stamp_path = candidate / UI_BUILD_STAMP_FILE
+        build_dir = candidate / "build"
+        if not (build_dir / "index.html").is_file() or not stamp_path.is_file():
+            continue
+        try:
+            if stamp_path.read_text(encoding="utf-8").strip() == fingerprint:
+                return build_dir
+        except OSError:
+            continue
+    return None
+
+
+def _build_shared_ui(
+    bun_exe: str,
+    lane: str,
+    fingerprint: str,
+    temp_dir: Path,
+) -> tuple[StepResult, Path | None]:
+    shared_root = UI_ROOT / ".cargo-ui" / "shared"
+    shared_build_dir = shared_root / "build"
+    shared_root.mkdir(parents=True, exist_ok=True)
+    step = _run_step(
+        "UI build (shared prebuilt)",
+        lane,
+        [bun_exe, "run", "build"],
+        UI_ROOT,
+        temp_dir,
+        {UI_BUILD_DIR_ENV: str(shared_build_dir)},
+    )
+    if step.status != "ok" or not (shared_build_dir / "index.html").is_file():
+        return step, None
+    (shared_root / UI_BUILD_STAMP_FILE).write_text(fingerprint, encoding="utf-8")
+    return step, shared_build_dir
+
+
+class _SharedUiCoordinator:
+    def __init__(self, prebuilt_dir: Path | None, fingerprint: str, needs_build: bool) -> None:
+        self.fingerprint = fingerprint
+        self.needs_build = needs_build
+        self._prebuilt_dir = prebuilt_dir
+        self._ready = threading.Event()
+        if not needs_build:
+            self._ready.set()
+
+    def publish(self, prebuilt_dir: Path | None) -> None:
+        self._prebuilt_dir = prebuilt_dir
+        self._ready.set()
+
+    def wait_prebuilt_dir(self) -> Path | None:
+        self._ready.wait()
+        return self._prebuilt_dir
+
+
+def _resolve_shared_ui_coordinator(
+    needs_rust: bool,
+    needs_ui: bool,
+) -> _SharedUiCoordinator:
+    if not needs_rust:
+        return _SharedUiCoordinator(None, "", False)
+    configured = os.environ.get(PREBUILT_UI_DIR_ENV, "").strip()
+    if configured:
+        return _SharedUiCoordinator(Path(configured), "", False)
+    fingerprint = _compute_ui_inputs_fingerprint()
+    cached = _find_cached_ui_build(fingerprint)
+    if cached is not None:
+        return _SharedUiCoordinator(cached, fingerprint, False)
+    return _SharedUiCoordinator(None, fingerprint, needs_ui)
+
+
+def _run_rust_static_phase(
     cargo_exe: str,
     bun_exe: str,
-    changed_files: list[str],
     temp_dir: Path,
+    shared_ui: _SharedUiCoordinator,
 ) -> list[StepResult]:
     results: list[StepResult] = []
     static_jobs: list[tuple[str, list[str]]] = [
@@ -296,16 +433,50 @@ def _run_rust_lane(
         ),
         ("TOML fmt (taplo)", [bun_exe, "x", "@taplo/cli", "fmt", "--check"]),
     ]
-    with ThreadPoolExecutor(max_workers=len(static_jobs)) as pool:
+    needs_local_ui_build = (
+        not shared_ui.needs_build
+        and shared_ui.wait_prebuilt_dir() is None
+        and bool(shared_ui.fingerprint)
+    )
+    worker_count = len(static_jobs) + (1 if needs_local_ui_build else 0)
+    local_ui_future = None
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
         futures = [
             pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT, temp_dir)
             for name, cmd in static_jobs
         ]
+        if needs_local_ui_build:
+            local_ui_future = pool.submit(
+                _build_shared_ui, bun_exe, "Rust", shared_ui.fingerprint, temp_dir
+            )
         for future in futures:
             results.append(future.result())
+        if local_ui_future is not None:
+            ui_step, built_dir = local_ui_future.result()
+            results.append(ui_step)
+            shared_ui.publish(built_dir)
+    return results
 
+
+def _run_rust_lane(
+    cargo_exe: str,
+    bun_exe: str,
+    changed_files: list[str],
+    temp_dir: Path,
+    shared_ui: _SharedUiCoordinator,
+) -> list[StepResult]:
+    results = _run_rust_static_phase(cargo_exe, bun_exe, temp_dir, shared_ui)
     if any(step.status == "fail" for step in results):
         return results
+
+    prebuilt_dir = shared_ui.wait_prebuilt_dir()
+    if prebuilt_dir is None:
+        return results
+    # ponytail: Share one verified UI build across clippy (`dev` + `test` OUT_DIRs) and `cargo test`
+    # via KEEPPEEK_PREBUILT_UI_DIR so Cargo never spawns duplicate `bun run build` runs or races `.svelte-kit`.
+    cargo_env = {PREBUILT_UI_DIR_ENV: str(prebuilt_dir)}
+    if sys.platform == "darwin" and "CARGO_PROFILE_DEV_OPT_LEVEL" not in os.environ:
+        cargo_env["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
 
     clippy = _run_step(
         "Rust Clippy (--all --all-targets)",
@@ -313,6 +484,7 @@ def _run_rust_lane(
         [cargo_exe, "clippy", "--locked", "--all", "--all-targets", "--", "-D", "warnings"],
         REPOSITORY_ROOT,
         temp_dir,
+        cargo_env,
     )
     results.append(clippy)
     if clippy.status == "fail":
@@ -340,6 +512,7 @@ def _run_rust_lane(
         ],
         REPOSITORY_ROOT,
         temp_dir,
+        cargo_env,
     )
     results.append(rust_tests)
 
@@ -351,68 +524,114 @@ def _run_rust_lane(
                 [cargo_exe, "test", "--locked", "-p", crate_name, "--lib", "--", "-q"],
                 REPOSITORY_ROOT,
                 temp_dir,
+                cargo_env,
             )
         )
     return results
+
+
+def _prepare_ui_lane(
+    bun_exe: str,
+    temp_dir: Path,
+    shared_ui: _SharedUiCoordinator,
+) -> StepResult:
+    built_dir: Path | None = None
+    try:
+        if shared_ui.needs_build:
+            step, built_dir = _build_shared_ui(bun_exe, "UI", shared_ui.fingerprint, temp_dir)
+            return step
+        return _run_step(
+            "UI sync (svelte-kit)",
+            "UI",
+            [bun_exe, "x", "svelte-kit", "sync"],
+            UI_ROOT,
+            temp_dir,
+        )
+    finally:
+        if shared_ui.needs_build:
+            shared_ui.publish(built_dir)
+
+
+def _run_browser_vitest_if_changed(
+    bun_exe: str,
+    changed_files: list[str],
+    temp_dir: Path,
+) -> StepResult:
+    browser_specs = _changed_browser_specs(changed_files)
+    if not browser_specs:
+        return _skip_step("UI browser Vitest", "UI", "no changed *.svelte/browser.spec.ts")
+    return _run_step(
+        f"UI browser Vitest changed ({len(browser_specs)} file(s))",
+        "UI",
+        [
+            bun_exe,
+            "x",
+            "vitest",
+            "run",
+            "--project",
+            "client",
+            "--project",
+            "visual",
+            *browser_specs,
+        ],
+        UI_ROOT,
+        temp_dir,
+    )
 
 
 def _run_ui_lane(
     bun_exe: str,
     changed_files: list[str],
     temp_dir: Path,
+    shared_ui: _SharedUiCoordinator,
 ) -> list[StepResult]:
-    results: list[StepResult] = []
-    # Run sequential UI steps so svelte-kit sync inside `check` and `test:unit:bun` never race on .svelte-kit.
-    for name, cmd in [
-        ("UI lint (oxlint)", [bun_exe, "run", "lint"]),
-        ("UI svelte-check", [bun_exe, "run", "check"]),
-    ]:
-        results.append(_run_step(name, "UI", cmd, UI_ROOT, temp_dir))
+    prep_step = _prepare_ui_lane(bun_exe, temp_dir, shared_ui)
+    results: list[StepResult] = [prep_step]
+    if prep_step.status == "fail":
+        return results
 
+    # Sync `.svelte-kit` once upfront so read-only lint, typecheck, and unit tests run in parallel safely.
     prettier_paths = _changed_prettier_paths(changed_files)
+    parallel_jobs: list[tuple[str, list[str]]] = [
+        ("UI lint (oxlint)", [bun_exe, "run", "lint"]),
+        (
+            "UI svelte-check",
+            [
+                bun_exe,
+                "x",
+                "svelte-check",
+                "--tsconfig",
+                "./tsconfig.json",
+                "--fail-on-warnings",
+                "--tsgo",
+            ],
+        ),
+    ]
     if prettier_paths:
-        results.append(
-            _run_step(
+        parallel_jobs.append(
+            (
                 f"Prettier changed ({len(prettier_paths)} file(s))",
-                "UI",
                 [bun_exe, "x", "prettier", "--check", "--ignore-unknown", *prettier_paths],
-                UI_ROOT,
-                temp_dir,
             )
         )
-    else:
+    parallel_jobs.extend(
+        [
+            ("UI unit tests (Bun)", [bun_exe, "scripts/run-bun-tests.ts"]),
+            ("UI unit tests (Vitest compat)", [bun_exe, "run", "test:unit:vitest-compat"]),
+        ]
+    )
+
+    with ThreadPoolExecutor(max_workers=UI_PARALLEL_MAX_WORKERS) as pool:
+        futures = [
+            pool.submit(_run_step, name, "UI", cmd, UI_ROOT, temp_dir)
+            for name, cmd in parallel_jobs
+        ]
+        for future in futures:
+            results.append(future.result())
+
+    if not prettier_paths:
         results.append(_skip_step("Prettier changed", "UI", "no changed UI/markdown files"))
-
-    for name, cmd in [
-        ("UI unit tests (Bun)", [bun_exe, "run", "test:unit:bun"]),
-        ("UI unit tests (Vitest compat)", [bun_exe, "run", "test:unit:vitest-compat"]),
-    ]:
-        results.append(_run_step(name, "UI", cmd, UI_ROOT, temp_dir))
-
-    browser_specs = _changed_browser_specs(changed_files)
-    if browser_specs:
-        results.append(
-            _run_step(
-                f"UI browser Vitest changed ({len(browser_specs)} file(s))",
-                "UI",
-                [
-                    bun_exe,
-                    "x",
-                    "vitest",
-                    "run",
-                    "--project",
-                    "client",
-                    "--project",
-                    "visual",
-                    *browser_specs,
-                ],
-                UI_ROOT,
-                temp_dir,
-            )
-        )
-    else:
-        results.append(_skip_step("UI browser Vitest", "UI", "no changed *.svelte/browser.spec.ts"))
-
+    results.append(_run_browser_vitest_if_changed(bun_exe, changed_files, temp_dir))
     return results
 
 
@@ -436,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     git_exe = shutil.which("git")
 
     changed_files = _changed_repo_files(git_exe)
+    shared_ui = _resolve_shared_ui_coordinator(not args.ui_only, not args.rust_only)
     started_at = time.perf_counter()
     all_results: list[StepResult] = []
     # ponytail: Scope child TEMP/TMP per run so repeated test runs never accumulate gigabytes of temp files.
@@ -443,15 +663,19 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.rust_only:
-            all_results.extend(_run_rust_lane(cargo_exe, bun_exe, changed_files, run_temp_dir))
+            all_results.extend(
+                _run_rust_lane(cargo_exe, bun_exe, changed_files, run_temp_dir, shared_ui)
+            )
         elif args.ui_only:
-            all_results.extend(_run_ui_lane(bun_exe, changed_files, run_temp_dir))
+            all_results.extend(_run_ui_lane(bun_exe, changed_files, run_temp_dir, shared_ui))
         else:
             with ThreadPoolExecutor(max_workers=2) as lanes:
                 rust_future = lanes.submit(
-                    _run_rust_lane, cargo_exe, bun_exe, changed_files, run_temp_dir
+                    _run_rust_lane, cargo_exe, bun_exe, changed_files, run_temp_dir, shared_ui
                 )
-                ui_future = lanes.submit(_run_ui_lane, bun_exe, changed_files, run_temp_dir)
+                ui_future = lanes.submit(
+                    _run_ui_lane, bun_exe, changed_files, run_temp_dir, shared_ui
+                )
                 all_results.extend(rust_future.result())
                 all_results.extend(ui_future.result())
     except KeyboardInterrupt:

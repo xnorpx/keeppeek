@@ -7,6 +7,7 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import CameraConfigurationEditor from '$lib/components/CameraConfigurationEditor.svelte';
 	import CameraCatalogEvidence from '$lib/components/CameraCatalogEvidence.svelte';
+	import CameraDiscussionExportDialog from '$lib/components/CameraDiscussionExportDialog.svelte';
 	import CameraOverview from '$lib/components/CameraOverview.svelte';
 	import DoorbellSettingsPanel from '$lib/components/DoorbellSettingsPanel.svelte';
 	import RecordedAudioSettings from '$lib/components/RecordedAudioSettings.svelte';
@@ -55,6 +56,7 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
 	import ExternalLinkIcon from '@lucide/svelte/icons/external-link';
+	import FileTextIcon from '@lucide/svelte/icons/file-text';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PencilIcon from '@lucide/svelte/icons/pencil';
 	import PlayIcon from '@lucide/svelte/icons/play';
@@ -88,6 +90,7 @@
 	let configurationError = $state<string | null>(null);
 	let configurationStatus = $state<string | null>(null);
 	let editingConfiguration = $state(false);
+	let exportDiscussionOpen = $state(false);
 	let editingPrivacy = $state(false);
 	let savingConfiguration = $state(false);
 	let savingRecordedAudio = $state(false);
@@ -422,6 +425,7 @@
 		privacyError = null;
 		recentEvents = [];
 		editingConfiguration = false;
+		exportDiscussionOpen = false;
 		editingPrivacy = false;
 		editingManufacturer = false;
 		confirmRemoveOpen = false;
@@ -982,7 +986,7 @@
 		{/if}
 	</header>
 
-	{#if camera && (cameraUiHref || catalogUrl || isBatteryCamera)}
+	{#if camera}
 		<div class="-mt-4 hidden flex-wrap items-center gap-3 text-xs text-muted-foreground md:flex">
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
 			{#if cameraUiHref}
@@ -1009,6 +1013,15 @@
 				</a>
 			{/if}
 			<!-- eslint-enable svelte/no-navigation-without-resolve -->
+			<button
+				type="button"
+				data-camera-discussion-export-trigger
+				class="inline-flex h-8 items-center gap-2 rounded-md border px-3 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				onclick={() => (exportDiscussionOpen = true)}
+			>
+				<FileTextIcon class="size-3.5" />
+				Export for discussion
+			</button>
 			{#if isBatteryCamera && privacyStatus?.active !== true}
 				<button
 					type="button"
@@ -1158,6 +1171,28 @@
 								</button>
 							{/if}
 						</div>
+						<div class="mt-4 rounded-sm border border-hairline bg-raised p-3">
+							<div class="flex flex-wrap items-center justify-between gap-3">
+								<div class="min-w-0 flex-1">
+									<h3 class="text-sm font-semibold text-foreground">
+										Share camera info for Hardware discussion
+									</h3>
+									<p class="mt-0.5 text-xs text-text-muted">
+										Export a sanitized compatibility report and config snippet with private IPs and
+										secrets removed.
+									</p>
+								</div>
+								<Button
+									variant="outline"
+									size="sm"
+									class="max-md:min-h-11"
+									onclick={() => (exportDiscussionOpen = true)}
+								>
+									<FileTextIcon class="size-3.5" />
+									Export camera info
+								</Button>
+							</div>
+						</div>
 						{@render removeCameraCard()}
 					{:else}
 						<div class="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm">
@@ -1175,7 +1210,7 @@
 					{/if}
 				</div>
 			{:else}
-				{@const resolvedDetails = details}
+				{const resolvedDetails = $derived(details)}
 				{#if isBatteryCamera && privacyStatus?.active !== true && mobileMode === 'live'}
 					<div
 						data-mobile-camera-battery
@@ -1541,20 +1576,22 @@
 				{/if}
 				<div class="mt-4 grid gap-2 border-t border-hairline pt-4 lg:grid-cols-4 sm:grid-cols-2">
 					{#each alignCameraDetections(cameraDetails.motion_detection, cameraDetails.camera.event_types) as item (item.detection_type)}
-						{@const label = detectionLabel(item.detection_type)}
-						{@const busy = Boolean(updatingDetections[item.detection_type])}
-						{@const itemError = detectionErrors[item.detection_type] ?? item.error}
-						{@const statusText = !item.supported
-							? 'Not available'
-							: !item.controllable
-								? 'Events only'
-								: busy
-									? 'Updating'
-									: item.enabled === true
-										? 'Enabled'
-										: item.enabled === false
-											? 'Disabled'
-											: 'Available'}
+						{const label = $derived(detectionLabel(item.detection_type))}
+						{const busy = $derived(Boolean(updatingDetections[item.detection_type]))}
+						{const itemError = $derived(detectionErrors[item.detection_type] ?? item.error)}
+						{const statusText = $derived(
+							!item.supported
+								? 'Not available'
+								: !item.controllable
+									? 'Events only'
+									: busy
+										? 'Updating'
+										: item.enabled === true
+											? 'Enabled'
+											: item.enabled === false
+												? 'Disabled'
+												: 'Available'
+						)}
 						<div
 							data-detection-type={item.detection_type}
 							data-detection-supported={item.supported}
@@ -1882,6 +1919,28 @@
 						Capabilities were not reported by this camera.
 					</p>
 				{/if}
+				<div class="mt-4 rounded-sm border border-hairline bg-raised p-3">
+					<div class="flex flex-wrap items-center justify-between gap-3">
+						<div class="min-w-0 flex-1">
+							<h3 class="text-sm font-semibold text-foreground">
+								Share camera info for Hardware discussion
+							</h3>
+							<p class="mt-0.5 text-xs text-text-muted">
+								Export a sanitized compatibility report and config snippet with private IPs and
+								secrets removed.
+							</p>
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							class="max-md:min-h-11"
+							onclick={() => (exportDiscussionOpen = true)}
+						>
+							<FileTextIcon class="size-3.5" />
+							Export camera info
+						</Button>
+					</div>
+				</div>
 				{@render removeCameraCard()}
 			</section>
 		{/snippet}
@@ -1914,6 +1973,15 @@
 		</div>
 	{/if}
 {/snippet}
+
+{#if exportDiscussionOpen && camera}
+	<CameraDiscussionExportDialog
+		{camera}
+		health={liveHealth}
+		settings={cameraSettings}
+		onclose={() => (exportDiscussionOpen = false)}
+	/>
+{/if}
 
 {#if administrator && confirmRemoveOpen && cameraSettings}
 	<RemoveCameraDialog

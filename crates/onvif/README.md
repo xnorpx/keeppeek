@@ -4,9 +4,8 @@ ONVIF-rs is a Rust client library implementation of the ONVIF specification.
 
 ## Features
 
-- [x] all ONVIF types are generated from official schema
-- [ ] all ONVIF operations are generated from official schema
-- [x] operations are synchronous and do not require an async runtime
+- [x] compact `quick-xml` ONVIF types and operations for device management, media, PTZ, events, and discovery
+- [x] synchronous operations that require no async runtime
 - [x] device discovery on the local network using _WS-discovery_ which is mandatory for all ONVIF devices
 - [x] authentication using _WS-Security UsernameToken_ which is mandatory for all ONVIF devices
 - [x] zero unsafe
@@ -22,7 +21,7 @@ onvif = { git = "https://github.com/lumeohq/onvif-rs" }
 
 ## Runtime and TLS
 
-The SOAP client uses blocking `ureq` requests. Generated service operations and
+The SOAP client uses blocking `ureq` requests. Service operations and
 `DiscoveryBuilder::discover()` are synchronous, so callers do not need Tokio or
 another async runtime.
 
@@ -67,8 +66,7 @@ cargo run --example event
 
 ## Dependencies
 
-- XSD -> Rust code generation: [xsd-parser-rs](https://github.com/lumeohq/xsd-parser-rs)
-- XML (de)serialization: [yaserde](https://github.com/media-io/yaserde)
+- XML serialization and bounded parsing: `quick-xml` (`schema`) and `xml` (`onvif`)
 
 ## Contributing
 

@@ -198,7 +198,7 @@
 	<div class="space-y-3" aria-label="Archive jobs">
 		{#if !jobs.length}<p class="text-sm text-text-muted">No archive jobs on this page.</p>{/if}
 		{#each jobs as job (job.jobId)}
-			{@const queuedDeletion = job.state === 'ready' && job.action === 'delete'}
+			{const queuedDeletion = $derived(job.state === 'ready' && job.action === 'delete')}
 			<article
 				class="min-w-0 space-y-2 rounded-sm border border-hairline p-3 text-sm"
 				aria-label={`Archive job ${job.jobId}`}

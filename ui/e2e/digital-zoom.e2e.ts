@@ -189,12 +189,15 @@ test('event-image inspection leaves the source and evidence links unchanged and 
 	page
 }) => {
 	await page.setViewportSize({ width: 1024, height: 768 });
-	await mockEvents(page);
+	const requests = await mockEvents(page);
 	await page.goto(`/events?date=${eventDate}`);
+	await expect(page.locator('[data-event-card]')).toHaveCount(5);
+	const searchesBeforeSelect = requests.eventSearchQueries.length;
 	await page.locator('[data-event-card="front-door:person-high"]').click();
 	const detail = page.getByRole('complementary', { name: 'Event detail' });
 	const image = detail.locator('[data-event-preview-image]');
 	await expect(image).toBeVisible();
+	expect(requests.eventSearchQueries).toHaveLength(searchesBeforeSelect);
 	const source = await image.getAttribute('src');
 	const evidence = await detail
 		.getByRole('link', { name: 'Open at this moment', exact: true })

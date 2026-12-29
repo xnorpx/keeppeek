@@ -27,22 +27,23 @@ pub struct LegacyTlsServer {
 }
 
 impl LegacyTlsServer {
-    pub fn start(bind_ip: Ipv4Addr, shared: Arc<Shared>) -> anyhow::Result<Self> {
-        let certified =
-            rcgen::generate_simple_self_signed(["localhost".to_owned(), "127.0.0.1".to_owned()])?;
-        let cert_der = certified.cert.der().to_vec();
-        let cert_pem = certified.cert.pem();
+    pub fn start(bind_ip: Ipv4Addr, port: u16, shared: Arc<Shared>) -> anyhow::Result<Self> {
+        let mut sans = vec!["localhost".to_owned(), "127.0.0.1".to_owned()];
+        if !bind_ip.is_unspecified() && !bind_ip.is_loopback() {
+            sans.push(bind_ip.to_string());
+        }
+        let (cert, signing_key) = crate::cert::generate_self_signed_p256(sans)?;
+        let cert_der = cert.der().to_vec();
+        let cert_pem = cert.pem();
         let sha256_hex = sha256_hex_upper(&cert_der);
-        let key_der = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        let key_der = PrivatePkcs8KeyDer::from(signing_key.pkcs8_der().to_vec());
         let tls_config = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(vec![certified.cert.der().clone()], key_der.into())?,
+            ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+                .with_safe_default_protocol_versions()?
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.der().clone()], key_der.into())?,
         );
-        let listener = TcpListener::bind((bind_ip, 0))?;
+        let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let handle = std::thread::Builder::new()

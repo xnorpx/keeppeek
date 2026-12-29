@@ -21,8 +21,8 @@ pub struct KlapServer {
 }
 
 impl KlapServer {
-    pub fn start(bind_ip: Ipv4Addr, shared: Arc<Shared>) -> anyhow::Result<Self> {
-        let listener = TcpListener::bind((bind_ip, 0))?;
+    pub fn start(bind_ip: Ipv4Addr, port: u16, shared: Arc<Shared>) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind((bind_ip, port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let handle = std::thread::Builder::new()

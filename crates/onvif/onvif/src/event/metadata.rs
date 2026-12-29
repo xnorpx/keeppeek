@@ -8,8 +8,8 @@ mod tree;
 
 use std::fmt;
 
+use crate::xml_tree::{Element, XMLNode};
 use chrono::{DateTime, Utc};
-use xmltree::{Element, XMLNode};
 
 use super::ONVIF_SCHEMA_NAMESPACE as SCHEMA;
 use super::{Notification, ProtocolError, parse_notifications_with_time, xml};

@@ -814,6 +814,9 @@ mod tests {
                     icon_key: "event".to_owned(),
                     rejected_icon_key: None,
                     thumbnail_filename: has_thumbnail.then(|| "event-alice.jpg".to_owned()),
+                    object: None,
+                    related_objects: Vec::new(),
+                    scene: None,
                 })
                 .unwrap();
         }
@@ -838,6 +841,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
 
@@ -993,6 +999,9 @@ mod tests {
                 icon_key: "motion".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         let mut camera_origin_query = EventMetadataQuery::new("main", 0, 40_000);
@@ -1094,6 +1103,9 @@ mod tests {
                 icon_key: "event".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         search
@@ -1231,6 +1243,9 @@ mod tests {
                     icon_key: "event".to_owned(),
                     rejected_icon_key: None,
                     thumbnail_filename: None,
+                    object: None,
+                    related_objects: Vec::new(),
+                    scene: None,
                 })
                 .unwrap();
             search

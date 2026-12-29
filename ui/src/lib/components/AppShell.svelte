@@ -907,8 +907,8 @@
 
 				<nav class="flex w-full flex-col items-center gap-2.5" aria-label="Primary navigation">
 					{#each navigation as item, index (item.href)}
-						{@const active = matchesRoute(item.paths, page.url.pathname)}
-						{@const railIndex = index + 1}
+						{const active = $derived(matchesRoute(item.paths, page.url.pathname))}
+						{const railIndex = $derived(index + 1)}
 						<Tooltip.Root>
 							<Tooltip.Trigger>
 								{#snippet child({ props })}

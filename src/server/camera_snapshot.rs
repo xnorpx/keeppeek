@@ -33,6 +33,10 @@ const BACKGROUND_FAILURE_COOLDOWN_BASE: Duration = Duration::from_secs(15);
 const BACKGROUND_FAILURE_COOLDOWN_MAX: Duration = Duration::from_secs(300);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(12);
 const HOMEKIT_CAPTURE_TIMEOUT: Duration = Duration::from_secs(10);
+const CLOUD_PUSH_SNAPSHOT_MAX_DIMENSION: u32 = 480;
+const CLOUD_PUSH_EVENT_CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLOUD_PUSH_WIRED_CACHE_FRESH_WINDOW: Duration = Duration::from_secs(2);
+const CLOUD_PUSH_BATTERY_CACHE_FRESH_WINDOW: Duration = Duration::from_secs(10);
 const IN_FLIGHT_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 const REFRESHER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const HOMEKIT_SNAPSHOT_MIN_WIDTH: u32 = 64;
@@ -58,6 +62,14 @@ const _: () = {
     assert!(WIRED_RPC_CACHE_FRESH_WINDOW.as_secs() <= 15);
     assert!(
         BACKGROUND_FAILURE_COOLDOWN_BASE.as_secs() <= BACKGROUND_FAILURE_COOLDOWN_MAX.as_secs()
+    );
+    assert!(CLOUD_PUSH_SNAPSHOT_MAX_DIMENSION <= MAX_DASHBOARD_MAX_DIMENSION);
+    assert!(CLOUD_PUSH_EVENT_CAPTURE_TIMEOUT.as_secs() > 0);
+    assert!(
+        CLOUD_PUSH_WIRED_CACHE_FRESH_WINDOW.as_secs() <= WIRED_RPC_CACHE_FRESH_WINDOW.as_secs()
+    );
+    assert!(
+        CLOUD_PUSH_BATTERY_CACHE_FRESH_WINDOW.as_secs() <= BATTERY_RPC_CACHE_FRESH_WINDOW.as_secs()
     );
 };
 
@@ -552,6 +564,111 @@ pub(super) fn capture_camera_jpeg_for_homekit(
         height: processed.height,
         cached: false,
     })
+}
+
+/// Captures a bounded, privacy-checked JPEG snapshot for an authorized camera.
+///
+/// Battery cameras use warm cache or recent event thumbnails only so test alerts never wake them.
+pub(super) fn capture_camera_jpeg_for_push_test(
+    state: &ServerState,
+    camera: &CameraEntry,
+    max_dimension: u32,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    if camera.sleep_when_idle {
+        let permit = verify_privacy_or_evict(state, camera).ok()?;
+        let now = Instant::now();
+        if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
+            &camera.info.id,
+            max_dimension,
+            max_bytes,
+            now,
+            BATTERY_RPC_CACHE_FRESH_WINDOW,
+            true,
+        ) {
+            return permit.deliver(|| cached.payload);
+        }
+        let frame = mcp_snapshot::capture_latest_event_frame(state, &camera.info.id).ok()?;
+        let (processed, _) =
+            encode_for_control(&frame.jpeg_bytes, max_dimension, max_bytes).ok()?;
+        return permit.deliver(|| processed.jpeg_bytes);
+    }
+    let now = Instant::now();
+    let deadline = now + timeout;
+    let (snapshot, _cached, permit) =
+        get_or_capture(state, camera, max_dimension, max_bytes, now, deadline).ok()?;
+    permit.deliver(|| snapshot.payload)
+}
+
+fn read_stored_event_thumbnail(
+    events: &crate::storage::EventStore,
+    event_id: &str,
+    camera_id: &str,
+) -> Option<Vec<u8>> {
+    let event = events.event_by_id(event_id).ok()??;
+    if event.camera_id != camera_id {
+        return None;
+    }
+    if let Some(descriptor) = event.canonical_attachment()
+        && let Ok(Some((path, lease))) = events.leased_attachment_path(&event, &descriptor.id)
+    {
+        // Keep the volume lease alive while encoding the thumbnail bytes.
+        let encoded = crate::notifications::cloud_e2ee::encode_bounded_jpeg_thumbnail(&path).ok();
+        drop(lease);
+        if encoded.is_some() {
+            return encoded;
+        }
+    }
+    let path = events.thumbnail_path(camera_id, event_id).ok()??;
+    crate::notifications::cloud_e2ee::encode_bounded_jpeg_thumbnail(&path).ok()
+}
+
+/// Captures a bounded, privacy-checked JPEG snapshot for a real cloud push event.
+///
+/// Battery cameras use the exact event thumbnail or a short warm cache and never wake.
+pub(super) fn capture_event_jpeg_for_cloud_push(
+    state: &ServerState,
+    event_id: &str,
+    camera_id: &str,
+) -> Option<Vec<u8>> {
+    let camera = state.camera(camera_id)?;
+    let permit = verify_privacy_or_evict(state, &camera).ok()?;
+    if let Some(events) = state.events.as_ref()
+        && let Some(jpeg) = read_stored_event_thumbnail(events, event_id, camera_id)
+    {
+        return permit.deliver(|| jpeg);
+    }
+    let max_bytes = crate::notifications::cloud_e2ee::MAX_SNAPSHOT_JPEG_BYTES;
+    let now = Instant::now();
+    let fresh_window = if camera.sleep_when_idle {
+        CLOUD_PUSH_BATTERY_CACHE_FRESH_WINDOW
+    } else {
+        CLOUD_PUSH_WIRED_CACHE_FRESH_WINDOW
+    };
+    if let Some(cached) = state.camera_snapshots.get_fresh_within_budget(
+        &camera.info.id,
+        CLOUD_PUSH_SNAPSHOT_MAX_DIMENSION,
+        max_bytes,
+        now,
+        fresh_window,
+        camera.sleep_when_idle,
+    ) {
+        return permit.deliver(|| cached.payload);
+    }
+    if camera.sleep_when_idle {
+        return None;
+    }
+    let deadline = now + CLOUD_PUSH_EVENT_CAPTURE_TIMEOUT;
+    let frame =
+        mcp_snapshot::capture_live_frame(state, &camera, deadline, state.shutdown_token()).ok()?;
+    let (processed, _) = encode_for_control(
+        &frame.jpeg_bytes,
+        CLOUD_PUSH_SNAPSHOT_MAX_DIMENSION,
+        max_bytes,
+    )
+    .ok()?;
+    permit.deliver(|| processed.jpeg_bytes)
 }
 
 pub(super) fn spawn_battery_snapshot_refresher(
@@ -1633,6 +1750,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         events
@@ -1687,6 +1807,9 @@ mod tests {
             icon_key: "person".to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         });
         assert!(
             state
@@ -1814,6 +1937,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         events
@@ -1904,5 +2030,80 @@ mod tests {
             .expect_err("active privacy must deny HomeKit snapshot");
         assert_eq!(denied._http_status, 403);
         assert!(!state.camera_snapshots.has_cached_entry(&camera.info.id));
+    }
+
+    #[test]
+    fn cloud_push_event_snapshot_uses_event_store_skips_stale_battery_and_denies_privacy() {
+        use crate::storage::metadata::{EventSource, TimelineEvent};
+
+        let state = super::super::tests::media_test_state();
+        let mut camera = state.camera_entries().remove(0);
+        camera.sleep_when_idle = true;
+        state.upsert_camera(camera.clone());
+
+        let dir = std::env::temp_dir().join(format!("snap-cloud-push-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = crate::storage::RecordingCatalog::open(&dir.join("catalog.db")).unwrap();
+        let events = crate::storage::events::EventStore::new(
+            catalog.handle(),
+            &dir.join("thumbs"),
+            1024 * 1024,
+        )
+        .unwrap();
+        let now_ms = i64::try_from(unix_time_ms()).unwrap();
+        let raw = sample_jpeg(640, 360);
+        events
+            .insert(TimelineEvent {
+                id: "evt-current".to_owned(),
+                revision: 1,
+                camera_id: camera.info.id.clone(),
+                stream: Some("main".to_owned()),
+                source: EventSource::Camera,
+                kind: "person".to_owned(),
+                start_time_ms: now_ms - 1_000,
+                end_time_ms: None,
+                confidence: None,
+                bbox: None,
+                bbox_attachment_id: None,
+                zone: None,
+                text: None,
+                payload: None,
+                attachments: Vec::new(),
+                canonical_attachment_id: None,
+                icon_key: "person".to_owned(),
+                rejected_icon_key: None,
+                thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
+            })
+            .unwrap();
+        events
+            .save_thumbnail(&camera.info.id, "evt-current", &raw)
+            .unwrap();
+        let state = state.with_event_store(events);
+
+        let captured =
+            capture_event_jpeg_for_cloud_push(&state, "evt-current", &camera.info.id).unwrap();
+        assert!(!captured.is_empty());
+        assert!(captured.len() <= crate::notifications::cloud_e2ee::MAX_SNAPSHOT_JPEG_BYTES);
+        assert!(
+            capture_event_jpeg_for_cloud_push(&state, "evt-other", &camera.info.id).is_none(),
+            "battery camera must not fall back to another event's thumbnail"
+        );
+
+        state.camera_snapshots.seed_from_jpeg(&camera.info.id, &raw);
+        state
+            .privacy
+            .replace_profile_overrides([(camera.info.id.clone(), true)].into())
+            .unwrap();
+        assert!(
+            capture_event_jpeg_for_cloud_push(&state, "evt-current", &camera.info.id).is_none()
+        );
+        assert!(!state.camera_snapshots.has_cached_entry(&camera.info.id));
+
+        drop(state);
+        catalog.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

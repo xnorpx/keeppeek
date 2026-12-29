@@ -13,6 +13,7 @@ class HeaderExtensions:
     transmission_offset: int | None
     transport_sequence_number: int | None
     dependency_descriptor: Any
+    motion: Any
 
 class HeaderExtensionsMap:
     def __init__(self) -> None: ...

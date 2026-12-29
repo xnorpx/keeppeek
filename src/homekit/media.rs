@@ -14,7 +14,6 @@ use crate::{
     },
 };
 use audio_transcode::{AudioTranscoder, InputAudioConfig, InputCodec, OutputAudioConfig};
-use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounded};
 use hap_video::{
     legacy_rtp::{
@@ -29,6 +28,7 @@ use hap_video::{
     rtp::{H264Packetizer, OpusRtpPacketizer, build_rtcp_sr, parse_rtcp_packet},
     srtp::{SrtcpSession, SrtpSession},
 };
+use rand::{TryRng as _, rngs::SysRng};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     io::ErrorKind,
@@ -132,8 +132,8 @@ pub(crate) fn select_video_source(
         }
     };
 
-    chosen.map_or_else(
-        || StreamSelection {
+    chosen.map_or(
+        StreamSelection {
             stream: match preference {
                 HomeKitStreamPreference::Sub => StreamKind::Sub,
                 HomeKitStreamPreference::Main => StreamKind::Main,
@@ -1730,12 +1730,13 @@ fn bind_routed_udp_socket(local_ip: IpAddr) -> anyhow::Result<(UdpSocket, u16)> 
 }
 
 fn random_srtp_parameters() -> anyhow::Result<LegacySrtpParameters> {
-    let rng = SystemRandom::new();
     let mut master_key = [0_u8; 16];
     let mut master_salt = [0_u8; 14];
-    rng.fill(&mut master_key)
+    SysRng
+        .try_fill_bytes(&mut master_key)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for SRTP master key"))?;
-    rng.fill(&mut master_salt)
+    SysRng
+        .try_fill_bytes(&mut master_salt)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for SRTP master salt"))?;
     Ok(LegacySrtpParameters {
         master_key,
@@ -1744,18 +1745,18 @@ fn random_srtp_parameters() -> anyhow::Result<LegacySrtpParameters> {
 }
 
 fn random_nonzero_u32() -> anyhow::Result<u32> {
-    let rng = SystemRandom::new();
     let mut bytes = [0_u8; 4];
-    rng.fill(&mut bytes)
+    SysRng
+        .try_fill_bytes(&mut bytes)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for SSRC"))?;
     let value = u32::from_be_bytes(bytes);
     Ok(if value == 0 { 1 } else { value })
 }
 
 fn random_u16() -> anyhow::Result<u16> {
-    let rng = SystemRandom::new();
     let mut bytes = [0_u8; 2];
-    rng.fill(&mut bytes)
+    SysRng
+        .try_fill_bytes(&mut bytes)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for RTP sequence"))?;
     Ok(u16::from_be_bytes(bytes))
 }

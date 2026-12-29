@@ -25,6 +25,117 @@ DD_EXTENSION_URI = (
     "https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension"
 )
 DD_EXTENSION_ID = 12
+MOTION_EXTENSION_URI = "https://keeppeek.app/rtp-ext/motion-v1"
+MOTION_EXTENSION_ID = 9
+MOTION_EXTENSION_BYTES = 4
+MOTION_NONE = 0
+MOTION_GENERIC = 1
+MOTION_COCO_OFFSET = 2
+MOTION_VEHICLE = 82
+MOTION_ANIMAL = 83
+MOTION_PACKAGE = 84
+MOTION_FACE = 85
+MOTION_DOORBELL_PRESS = 86
+MOTION_LINE_CROSSING = 87
+MOTION_INTRUSION = 88
+MOTION_TAMPER = 89
+MOTION_OTHER = 0xFFFF_FFFF
+COCO80_LABELS: tuple[str, ...] = (
+    "person",
+    "bicycle",
+    "car",
+    "motorcycle",
+    "airplane",
+    "bus",
+    "train",
+    "truck",
+    "boat",
+    "traffic light",
+    "fire hydrant",
+    "stop sign",
+    "parking meter",
+    "bench",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe",
+    "backpack",
+    "umbrella",
+    "handbag",
+    "tie",
+    "suitcase",
+    "frisbee",
+    "skis",
+    "snowboard",
+    "sports ball",
+    "kite",
+    "baseball bat",
+    "baseball glove",
+    "skateboard",
+    "surfboard",
+    "tennis racket",
+    "bottle",
+    "wine glass",
+    "cup",
+    "fork",
+    "knife",
+    "spoon",
+    "bowl",
+    "banana",
+    "apple",
+    "sandwich",
+    "orange",
+    "broccoli",
+    "carrot",
+    "hot dog",
+    "pizza",
+    "donut",
+    "cake",
+    "chair",
+    "couch",
+    "potted plant",
+    "bed",
+    "dining table",
+    "toilet",
+    "tv",
+    "laptop",
+    "mouse",
+    "remote",
+    "keyboard",
+    "cell phone",
+    "microwave",
+    "oven",
+    "toaster",
+    "sink",
+    "refrigerator",
+    "book",
+    "clock",
+    "vase",
+    "scissors",
+    "teddy bear",
+    "hair drier",
+    "toothbrush",
+)
+_MOTION_SPECIAL_LABELS: dict[int, str] = {
+    MOTION_GENERIC: "motion",
+    MOTION_VEHICLE: "vehicle",
+    MOTION_ANIMAL: "animal",
+    MOTION_PACKAGE: "package",
+    MOTION_FACE: "face",
+    MOTION_DOORBELL_PRESS: "doorbell_press",
+    MOTION_LINE_CROSSING: "line_crossing",
+    MOTION_INTRUSION: "intrusion",
+    MOTION_TAMPER: "tamper",
+    MOTION_OTHER: "other",
+}
+_MOTION_ATTR = "motion"
+_MOTION_ID_ATTR = "_motion_id"
 H265_PAYLOAD_TYPE = 103
 H265_RTX_PAYLOAD_TYPE = 104
 MAX_RTP_FRAME_BYTES = 8 * 1024 * 1024
@@ -42,6 +153,50 @@ class DependencyDescriptor:
     end_of_frame: bool
     is_keyframe: bool
     frame_number: int
+
+
+@dataclass(frozen=True)
+class MotionExtension:
+    code: int
+
+
+def motion_label(code: int) -> str | None:
+    """Return the canonical label for a `u32` `motion` RTP extension code."""
+    if code == MOTION_NONE:
+        return None
+    if MOTION_COCO_OFFSET <= code < MOTION_COCO_OFFSET + len(COCO80_LABELS):
+        return COCO80_LABELS[code - MOTION_COCO_OFFSET]
+    return _MOTION_SPECIAL_LABELS.get(code)
+
+
+def motion_code_from_label(label: str) -> int | None:
+    """Resolve an object or event label onto its `u32` `motion` wire code."""
+    normalized = label.strip().lower().replace("_", " ")
+    if normalized in {"", "none"}:
+        return MOTION_NONE
+    if normalized in {"motion", "generic"}:
+        return MOTION_GENERIC
+    if normalized == "hair dryer":
+        return MOTION_COCO_OFFSET + 78
+    for code, name in _MOTION_SPECIAL_LABELS.items():
+        if name.replace("_", " ") == normalized:
+            return code
+    try:
+        return MOTION_COCO_OFFSET + COCO80_LABELS.index(normalized)
+    except ValueError:
+        return None
+
+
+def parse_motion_extension(payload: bytes) -> MotionExtension | None:
+    """Parse KeepPeek's 4-byte big-endian `u32` `motion` RTP header extension."""
+    if len(payload) != MOTION_EXTENSION_BYTES:
+        return None
+    return MotionExtension(code=int.from_bytes(payload, "big"))
+
+
+def serialize_motion_extension(motion: MotionExtension) -> bytes:
+    """Serialize KeepPeek's 4-byte big-endian `u32` `motion` RTP header extension."""
+    return (motion.code & 0xFFFF_FFFF).to_bytes(MOTION_EXTENSION_BYTES, "big")
 
 
 def serialize_dd_extension(dd: DependencyDescriptor) -> bytes:
@@ -69,6 +224,8 @@ def patch_aiortc_dependency_descriptor() -> None:
 
     if not hasattr(HeaderExtensions, _DD_ATTR):
         setattr(HeaderExtensions, _DD_ATTR, None)
+    if not hasattr(HeaderExtensions, _MOTION_ATTR):
+        setattr(HeaderExtensions, _MOTION_ATTR, None)
 
     original_configure = HeaderExtensionsMap.configure
     original_get = HeaderExtensionsMap.get
@@ -82,34 +239,56 @@ def patch_aiortc_dependency_descriptor() -> None:
         )
         if dd_id is not None:
             setattr(self, _DD_ID_ATTR, dd_id)
+        motion_id = next(
+            (ext.id for ext in parameters.headerExtensions if ext.uri == MOTION_EXTENSION_URI),
+            getattr(self, _MOTION_ID_ATTR, None),
+        )
+        if motion_id is not None:
+            setattr(self, _MOTION_ID_ATTR, motion_id)
 
     def get_with_dd(
         self: HeaderExtensionsMap, extension_profile: int, extension_value: bytes
     ) -> HeaderExtensions:
         values = original_get(self, extension_profile, extension_value)
         dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
+        motion_id = cast(int | None, getattr(self, _MOTION_ID_ATTR, None))
         dd: DependencyDescriptor | None = None
-        if dd_id is not None:
+        motion: MotionExtension | None = None
+        if dd_id is not None or motion_id is not None:
             for x_id, x_value in unpack_header_extensions(extension_profile, extension_value):
-                if x_id == dd_id:
+                if dd_id is not None and x_id == dd_id:
                     dd = parse_dd_extension(x_value)
-                    break
+                elif motion_id is not None and x_id == motion_id:
+                    motion = parse_motion_extension(x_value)
         setattr(values, _DD_ATTR, dd)
+        setattr(values, _MOTION_ATTR, motion)
         return values
 
     def set_with_dd(self: HeaderExtensionsMap, values: HeaderExtensions) -> tuple[int, bytes]:
         extension_profile, extension_value = original_set(self, values)
         dd_id = cast(int | None, getattr(self, _DD_ID_ATTR, None))
         dd = getattr(values, _DD_ATTR, None)
-        if dd_id is None or dd is None:
+        motion_id = cast(int | None, getattr(self, _MOTION_ID_ATTR, None))
+        motion = getattr(values, _MOTION_ATTR, None)
+        if (dd_id is None or dd is None) and (motion_id is None or motion is None):
             return extension_profile, extension_value
         extensions = (
             unpack_header_extensions(extension_profile, extension_value) if extension_value else []
         )
-        raw = (
-            dd if isinstance(dd, bytes) else serialize_dd_extension(cast(DependencyDescriptor, dd))
-        )
-        extensions.append((dd_id, raw))
+        if dd_id is not None and dd is not None:
+            raw_dd = (
+                dd
+                if isinstance(dd, bytes)
+                else serialize_dd_extension(cast(DependencyDescriptor, dd))
+            )
+            extensions.append((dd_id, raw_dd))
+        if motion_id is not None and motion is not None:
+            raw_motion = (
+                motion
+                if isinstance(motion, bytes)
+                else serialize_motion_extension(cast(MotionExtension, motion))
+            )
+            extensions.append((motion_id, raw_motion))
         return pack_header_extensions(extensions)
 
     HeaderExtensionsMap.configure = configure_with_dd  # type: ignore[method-assign]
@@ -207,6 +386,12 @@ def register_aiortc_video_extensions() -> None:
         if ext_id in used_ids:
             ext_id = next(candidate for candidate in range(1, 15) if candidate not in used_ids)
         video_exts.append(RTCRtpHeaderExtensionParameters(id=ext_id, uri=DD_EXTENSION_URI))
+    if not any(ext.uri == MOTION_EXTENSION_URI for ext in video_exts):
+        used_ids = {ext.id for ext in video_exts}
+        ext_id = MOTION_EXTENSION_ID
+        if ext_id in used_ids:
+            ext_id = next(candidate for candidate in range(1, 15) if candidate not in used_ids)
+        video_exts.append(RTCRtpHeaderExtensionParameters(id=ext_id, uri=MOTION_EXTENSION_URI))
 
 
 def parse_dd_extension(payload: bytes) -> DependencyDescriptor | None:

@@ -110,14 +110,39 @@ pub fn set_secret_entry_with_lock(
     key: &str,
     value: &str,
 ) -> anyhow::Result<()> {
-    validate_secret_key(key)?;
-    validate_secret_value(value)?;
     let _guard = lock_mutex(config_lock);
-    let mut entries = read_secret_entries_locked(secrets_path)?;
-    if !entries.contains_key(key) && entries.len() >= SECRET_ENTRIES_MAX {
-        anyhow::bail!("secrets file cannot contain more than {SECRET_ENTRIES_MAX} entries");
+    set_secret_entry_locked(secrets_path, key, value)
+}
+
+/// Inserts or updates `key` in `secrets_path` while the caller holds the config update lock.
+pub(crate) fn set_secret_entry_locked(
+    secrets_path: &Path,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<()> {
+    set_secret_entries_locked(secrets_path, &[(key, value)])
+}
+
+/// Inserts or updates multiple entries in `secrets_path` in one atomic write while the caller holds
+/// the config update lock.
+pub(crate) fn set_secret_entries_locked(
+    secrets_path: &Path,
+    updates: &[(&str, &str)],
+) -> anyhow::Result<()> {
+    if updates.is_empty() {
+        return Ok(());
     }
-    entries.insert(key.to_owned(), Zeroizing::new(value.to_owned()));
+    for &(key, value) in updates {
+        validate_secret_key(key)?;
+        validate_secret_value(value)?;
+    }
+    let mut entries = read_secret_entries_locked(secrets_path)?;
+    for &(key, value) in updates {
+        if !entries.contains_key(key) && entries.len() >= SECRET_ENTRIES_MAX {
+            anyhow::bail!("secrets file cannot contain more than {SECRET_ENTRIES_MAX} entries");
+        }
+        entries.insert(key.to_owned(), Zeroizing::new(value.to_owned()));
+    }
     write_secret_entries_locked(secrets_path, &entries)
 }
 
@@ -169,8 +194,13 @@ pub fn remove_secret_entry_with_lock(
     config_lock: &Mutex<()>,
     key: &str,
 ) -> anyhow::Result<bool> {
-    validate_secret_key(key)?;
     let _guard = lock_mutex(config_lock);
+    remove_secret_entry_locked(secrets_path, key)
+}
+
+/// Removes `key` from `secrets_path` while the caller holds the config update lock.
+pub(crate) fn remove_secret_entry_locked(secrets_path: &Path, key: &str) -> anyhow::Result<bool> {
+    validate_secret_key(key)?;
     if !secrets_path.exists() {
         return Ok(false);
     }
@@ -387,6 +417,17 @@ fn write_and_sync_temp_file(temp_path: &Path, bytes: &[u8]) -> std::io::Result<(
 }
 
 #[cfg(windows)]
+fn windows_io_error(error: windows::core::Error) -> std::io::Error {
+    let hresult = u32::from_ne_bytes(error.code().0.to_ne_bytes());
+    if hresult & 0xFFFF_0000 == 0x8007_0000 {
+        let win32 = i32::try_from(hresult & 0xFFFF).expect("masked Win32 code fits i32");
+        std::io::Error::from_raw_os_error(win32)
+    } else {
+        std::io::Error::other(error)
+    }
+}
+
+#[cfg(windows)]
 fn replace_file_atomically(temp_path: &Path, target: &Path, _parent: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::{
@@ -395,6 +436,9 @@ fn replace_file_atomically(temp_path: &Path, target: &Path, _parent: &Path) -> s
         },
         core::PCWSTR,
     };
+
+    const MAX_ATTEMPTS: usize = 5;
+    const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
 
     let source: Vec<u16> = temp_path
         .as_os_str()
@@ -406,15 +450,31 @@ fn replace_file_atomically(temp_path: &Path, target: &Path, _parent: &Path) -> s
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    // SAFETY: Both buffers are NUL-terminated UTF-16 paths that stay live across the call.
-    unsafe {
-        MoveFileExW(
-            PCWSTR(source.as_ptr()),
-            PCWSTR(destination.as_ptr()),
-            MOVE_FILE_FLAGS(MOVEFILE_REPLACE_EXISTING.0 | MOVEFILE_WRITE_THROUGH.0),
-        )
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        // SAFETY: Both buffers are NUL-terminated UTF-16 paths that stay live across the call.
+        let result = unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(destination.as_ptr()),
+                MOVE_FILE_FLAGS(MOVEFILE_REPLACE_EXISTING.0 | MOVEFILE_WRITE_THROUGH.0),
+            )
+        };
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let io_error = windows_io_error(error);
+                // Defender or indexers can briefly lock a fresh temp file on Windows.
+                let transient = matches!(io_error.raw_os_error(), Some(5 | 32 | 33));
+                if transient && attempt < MAX_ATTEMPTS {
+                    std::thread::sleep(RETRY_DELAY);
+                    continue;
+                }
+                return Err(io_error);
+            }
+        }
     }
-    .map_err(std::io::Error::other)
 }
 
 #[cfg(not(windows))]
@@ -559,5 +619,23 @@ mod tests {
         set_secret_entry(&path, "SECOND_KEY", "a-much-longer-secret-value").unwrap();
         let second = secrets_file_fingerprint(&path).unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn set_secret_entries_locked_updates_multiple_keys_atomically() {
+        let dir = TempDir::new("keeppeek-secrets-batch");
+        let path = dir.0.join("secrets.toml");
+
+        set_secret_entries_locked(&path, &[("FIRST_KEY", "one"), ("SECOND_KEY", "two")]).unwrap();
+        assert_eq!(
+            list_secret_keys(&path).unwrap(),
+            vec!["FIRST_KEY".to_owned(), "SECOND_KEY".to_owned()]
+        );
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            set_secret_entries_locked(&path, &[("THIRD_KEY", "three"), ("bad-key", "nope")])
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

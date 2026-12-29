@@ -25,173 +25,6 @@ const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
 const FAILURES_MAX: u8 = 3;
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod service_cache_tests {
-    use super::*;
-    use crate::camera_events::registry::Registry;
-    use crate::cameras::configured_cameras;
-    use std::collections::HashMap;
-    use std::sync::mpsc;
-    use test_hikvision::{Reply, onvif::FakeOnvif};
-
-    fn producer(
-        fake: &FakeOnvif,
-        service: Option<onvif::event::Service>,
-    ) -> (Producer, mpsc::Receiver<Input>) {
-        let mut config: CameraConfig = toml::from_str(
-            "ip='127.0.0.1'\nusername='test'\npassword='test'\n[events]\nmode='onvif-pullpoint'\nsnapshots=false\n",
-        )
-        .unwrap();
-        config.onvif_port = Some(fake.address().port());
-        let mut camera = configured_cameras(&HashMap::from([("cameras".to_owned(), vec![config])]))
-            .remove(&fake.address().ip())
-            .unwrap();
-        camera.event_service = service;
-        let shutdown = Shutdown::new();
-        let (sent, received) = mpsc::sync_channel(32);
-        let slot = Registry::default()
-            .install(
-                camera.config.ip,
-                sent,
-                shutdown.clone(),
-                camera.config.events.clone(),
-            )
-            .unwrap();
-        (Producer::new(&camera, slot, shutdown), received)
-    }
-
-    fn calls(fake: &FakeOnvif, operation: &str) -> usize {
-        fake.requests()
-            .iter()
-            .filter(|request| {
-                request.authenticated()
-                    && request
-                        .header("content-type")
-                        .is_some_and(|value| value.contains(operation))
-            })
-            .count()
-    }
-
-    #[test]
-    fn event_service_discovery_cache_survives_resource_unknown() {
-        let fake = FakeOnvif::builder().start().unwrap();
-        for _ in 0..3 {
-            fake.next_pull_response(Reply::http(500, "application/soap+xml", concat!(
-                "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope' ",
-                "xmlns:r='http://docs.oasis-open.org/wsrf/r-2'><s:Body><s:Fault>",
-                "<s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>r:ResourceUnknown</s:Value>",
-                "</s:Subcode></s:Code><s:Reason><s:Text xml:lang='en'>expired</s:Text></s:Reason>",
-                "</s:Fault></s:Body></s:Envelope>"
-            )))
-            .unwrap();
-        }
-        let (mut producer, _received) = producer(&fake, None);
-
-        let error = producer.subscribe().unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<ClientError>()
-                .is_some_and(|error| error.is_expired())
-        );
-        producer.shutdown.cancel();
-        producer.subscribe().unwrap();
-
-        assert_eq!(calls(&fake, "GetServices"), 1);
-        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
-        assert_eq!(calls(&fake, "GetEventProperties"), 1);
-        assert_eq!(fake.subscription_count(), 2);
-        assert_eq!(fake.unsubscribe_count(), 2);
-        assert_eq!(fake.active_subscriptions(), 0);
-    }
-
-    #[test]
-    fn event_service_discovery_uses_camera_cache_unless_overridden() {
-        let fake = FakeOnvif::builder().start().unwrap();
-        let device = Endpoint::new(format!("{}/onvif/device_service", fake.origin())).unwrap();
-        let mut client = Client::new(
-            device,
-            Credentials {
-                username: "test".to_owned(),
-                password: "test".to_owned(),
-            },
-        )
-        .unwrap();
-        let service = client.discover(REQUEST_TIMEOUT).unwrap().unwrap();
-        let (mut producer, _received) = producer(&fake, Some(service));
-        producer.shutdown.cancel();
-
-        producer.subscribe().unwrap();
-
-        assert_eq!(calls(&fake, "GetServices"), 1);
-        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
-        assert_eq!(calls(&fake, "GetEventProperties"), 1);
-        let override_fake = FakeOnvif::builder().start().unwrap();
-        producer.camera.events.event_service_url = Some(override_fake.events_endpoint());
-
-        producer.subscribe().unwrap();
-
-        assert_eq!(override_fake.subscription_count(), 1);
-        assert_eq!(override_fake.unsubscribe_count(), 1);
-        assert_eq!(calls(&override_fake, "GetServices"), 0);
-        assert_eq!(calls(&override_fake, "GetServiceCapabilities"), 1);
-        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
-    }
-
-    #[test]
-    fn pullpoint_discovery_enables_tapo_initialized_mode_only_for_tp_smart_event_topics() {
-        let standard_fake = FakeOnvif::builder().start().unwrap();
-        let (mut standard_producer, _rx1) = producer(&standard_fake, None);
-        standard_producer.shutdown.cancel();
-        standard_producer.subscribe().unwrap();
-        assert!(!standard_producer.slot.initialized_as_changed());
-
-        let tapo_fake = FakeOnvif::builder().start().unwrap();
-        let events_url = tapo_fake.events_endpoint();
-        tapo_fake
-            .next_response(Reply::http(
-                200,
-                "application/soap+xml; charset=utf-8",
-                format!(
-                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body><tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/events/wsdl</tds:Namespace><tds:XAddr>{events_url}</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service></tds:GetServicesResponse></s:Body></s:Envelope>"#
-                ),
-            ))
-            .unwrap();
-        tapo_fake
-            .next_response(Reply::http(
-                200,
-                "application/soap+xml; charset=utf-8",
-                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl"><s:Body><tev:GetServiceCapabilitiesResponse><tev:Capabilities WSSubscriptionPolicySupport="false" WSPullPointSupport="true" WSPausableSubscriptionManagerInterfaceSupport="false" MaxNotificationProducers="1" MaxPullPoints="1" PersistentNotificationStorage="false"/></tev:GetServiceCapabilitiesResponse></s:Body></s:Envelope>"#,
-            ))
-            .unwrap();
-        tapo_fake
-            .next_response(Reply::http(
-                200,
-                "application/soap+xml; charset=utf-8",
-                concat!(
-                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" "#,
-                    r#"xmlns:tev="http://www.onvif.org/ver10/events/wsdl" "#,
-                    r#"xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" "#,
-                    r#"xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" "#,
-                    r#"xmlns:tns1="http://www.onvif.org/ver10/topics" "#,
-                    r#"xmlns:tt="http://www.onvif.org/ver10/schema">"#,
-                    r#"<s:Body><tev:GetEventPropertiesResponse><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet>"#,
-                    r#"<wstop:TopicSet><tns1:RuleEngine>"#,
-                    r#"<tns1:PeopleDetector><tns1:People wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsPeople" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:People></tns1:PeopleDetector>"#,
-                    r#"<tns1:TPSmartEventDetector><tns1:TPSmartEvent wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsTPSmartEvent" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:TPSmartEvent></tns1:TPSmartEventDetector>"#,
-                    r#"</tns1:RuleEngine></wstop:TopicSet></tev:GetEventPropertiesResponse></s:Body></s:Envelope>"#,
-                ),
-            ))
-            .unwrap();
-        let (mut tapo_producer, _rx2) = producer(&tapo_fake, None);
-        tapo_producer.shutdown.cancel();
-        tapo_producer.subscribe().unwrap();
-        assert!(tapo_producer.slot.initialized_as_changed());
-    }
-}
-
 pub(super) struct Producer {
     camera: CameraConfig,
     endpoint: String,
@@ -800,4 +633,171 @@ pub(super) fn service_uses_tapo_initialized_events(service: &Service) -> bool {
             .iter()
             .any(|segment| segment.local_name == "TPSmartEventDetector")
     })
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod service_cache_tests {
+    use super::*;
+    use crate::camera_events::registry::Registry;
+    use crate::cameras::configured_cameras;
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use test_hikvision::{Reply, onvif::FakeOnvif};
+
+    fn producer(
+        fake: &FakeOnvif,
+        service: Option<onvif::event::Service>,
+    ) -> (Producer, mpsc::Receiver<Input>) {
+        let mut config: CameraConfig = toml::from_str(
+            "ip='127.0.0.1'\nusername='test'\npassword='test'\n[events]\nmode='onvif-pullpoint'\nsnapshots=false\n",
+        )
+        .unwrap();
+        config.onvif_port = Some(fake.address().port());
+        let mut camera = configured_cameras(&HashMap::from([("cameras".to_owned(), vec![config])]))
+            .remove(&fake.address().ip())
+            .unwrap();
+        camera.event_service = service;
+        let shutdown = Shutdown::new();
+        let (sent, received) = mpsc::sync_channel(32);
+        let slot = Registry::default()
+            .install(
+                camera.config.ip,
+                sent,
+                shutdown.clone(),
+                camera.config.events.clone(),
+            )
+            .unwrap();
+        (Producer::new(&camera, slot, shutdown), received)
+    }
+
+    fn calls(fake: &FakeOnvif, operation: &str) -> usize {
+        fake.requests()
+            .iter()
+            .filter(|request| {
+                request.authenticated()
+                    && request
+                        .header("content-type")
+                        .is_some_and(|value| value.contains(operation))
+            })
+            .count()
+    }
+
+    #[test]
+    fn event_service_discovery_cache_survives_resource_unknown() {
+        let fake = FakeOnvif::builder().start().unwrap();
+        for _ in 0..3 {
+            fake.next_pull_response(Reply::http(500, "application/soap+xml", concat!(
+                "<s:Envelope xmlns:s='http://www.w3.org/2003/05/soap-envelope' ",
+                "xmlns:r='http://docs.oasis-open.org/wsrf/r-2'><s:Body><s:Fault>",
+                "<s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>r:ResourceUnknown</s:Value>",
+                "</s:Subcode></s:Code><s:Reason><s:Text xml:lang='en'>expired</s:Text></s:Reason>",
+                "</s:Fault></s:Body></s:Envelope>"
+            )))
+            .unwrap();
+        }
+        let (mut producer, _received) = producer(&fake, None);
+
+        let error = producer.subscribe().unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<ClientError>()
+                .is_some_and(|error| error.is_expired())
+        );
+        producer.shutdown.cancel();
+        producer.subscribe().unwrap();
+
+        assert_eq!(calls(&fake, "GetServices"), 1);
+        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
+        assert_eq!(calls(&fake, "GetEventProperties"), 1);
+        assert_eq!(fake.subscription_count(), 2);
+        assert_eq!(fake.unsubscribe_count(), 2);
+        assert_eq!(fake.active_subscriptions(), 0);
+    }
+
+    #[test]
+    fn event_service_discovery_uses_camera_cache_unless_overridden() {
+        let fake = FakeOnvif::builder().start().unwrap();
+        let device = Endpoint::new(format!("{}/onvif/device_service", fake.origin())).unwrap();
+        let mut client = Client::new(
+            device,
+            Credentials {
+                username: "test".to_owned(),
+                password: "test".to_owned(),
+            },
+        )
+        .unwrap();
+        let service = client.discover(REQUEST_TIMEOUT).unwrap().unwrap();
+        let (mut producer, _received) = producer(&fake, Some(service));
+        producer.shutdown.cancel();
+
+        producer.subscribe().unwrap();
+
+        assert_eq!(calls(&fake, "GetServices"), 1);
+        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
+        assert_eq!(calls(&fake, "GetEventProperties"), 1);
+        let override_fake = FakeOnvif::builder().start().unwrap();
+        producer.camera.events.event_service_url = Some(override_fake.events_endpoint());
+
+        producer.subscribe().unwrap();
+
+        assert_eq!(override_fake.subscription_count(), 1);
+        assert_eq!(override_fake.unsubscribe_count(), 1);
+        assert_eq!(calls(&override_fake, "GetServices"), 0);
+        assert_eq!(calls(&override_fake, "GetServiceCapabilities"), 1);
+        assert_eq!(calls(&fake, "GetServiceCapabilities"), 1);
+    }
+
+    #[test]
+    fn pullpoint_discovery_enables_tapo_initialized_mode_only_for_tp_smart_event_topics() {
+        let standard_fake = FakeOnvif::builder().start().unwrap();
+        let (mut standard_producer, _rx1) = producer(&standard_fake, None);
+        standard_producer.shutdown.cancel();
+        standard_producer.subscribe().unwrap();
+        assert!(!standard_producer.slot.initialized_as_changed());
+
+        let tapo_fake = FakeOnvif::builder().start().unwrap();
+        let events_url = tapo_fake.events_endpoint();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                format!(
+                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><s:Body><tds:GetServicesResponse><tds:Service><tds:Namespace>http://www.onvif.org/ver10/events/wsdl</tds:Namespace><tds:XAddr>{events_url}</tds:XAddr><tds:Version><tt:Major>2</tt:Major><tt:Minor>0</tt:Minor></tds:Version></tds:Service></tds:GetServicesResponse></s:Body></s:Envelope>"#
+                ),
+            ))
+            .unwrap();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl"><s:Body><tev:GetServiceCapabilitiesResponse><tev:Capabilities WSSubscriptionPolicySupport="false" WSPullPointSupport="true" WSPausableSubscriptionManagerInterfaceSupport="false" MaxNotificationProducers="1" MaxPullPoints="1" PersistentNotificationStorage="false"/></tev:GetServiceCapabilitiesResponse></s:Body></s:Envelope>"#,
+            ))
+            .unwrap();
+        tapo_fake
+            .next_response(Reply::http(
+                200,
+                "application/soap+xml; charset=utf-8",
+                concat!(
+                    r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" "#,
+                    r#"xmlns:tev="http://www.onvif.org/ver10/events/wsdl" "#,
+                    r#"xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" "#,
+                    r#"xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" "#,
+                    r#"xmlns:tns1="http://www.onvif.org/ver10/topics" "#,
+                    r#"xmlns:tt="http://www.onvif.org/ver10/schema">"#,
+                    r#"<s:Body><tev:GetEventPropertiesResponse><wsnt:FixedTopicSet>true</wsnt:FixedTopicSet>"#,
+                    r#"<wstop:TopicSet><tns1:RuleEngine>"#,
+                    r#"<tns1:PeopleDetector><tns1:People wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsPeople" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:People></tns1:PeopleDetector>"#,
+                    r#"<tns1:TPSmartEventDetector><tns1:TPSmartEvent wstop:topic="true"><tt:MessageDescription IsProperty="true"><tt:Data><tt:SimpleItemDescription Name="IsTPSmartEvent" Type="xsd:boolean"/></tt:Data></tt:MessageDescription></tns1:TPSmartEvent></tns1:TPSmartEventDetector>"#,
+                    r#"</tns1:RuleEngine></wstop:TopicSet></tev:GetEventPropertiesResponse></s:Body></s:Envelope>"#,
+                ),
+            ))
+            .unwrap();
+        let (mut tapo_producer, _rx2) = producer(&tapo_fake, None);
+        tapo_producer.shutdown.cancel();
+        tapo_producer.subscribe().unwrap();
+        assert!(tapo_producer.slot.initialized_as_changed());
+    }
 }

@@ -171,6 +171,9 @@ import {
 	EventImageFilter as ProtoEventImageFilter,
 	EventMetadataSearchSchema,
 	EventOrigin,
+	PersonIdentityStatus,
+	type EventObject as ProtoEventObject,
+	type SceneDescription as ProtoSceneDescription,
 	EventSearchCommandSchema,
 	EventSearchField,
 	EventSearchMediaObjectSchema,
@@ -719,6 +722,17 @@ export type LiveEventNotification = {
 	subscriptionId: string;
 };
 
+export type LiveStreamMetadataUpdate = {
+	sourceId: string;
+	activeHints: string[];
+	audioPresent: boolean;
+	soundActivity: boolean;
+	audioLevelDbov: number;
+	updatedAtMs: number;
+};
+
+type LiveStreamMetadataListener = (update: LiveStreamMetadataUpdate) => void;
+
 type EventSubscriptionEntry = {
 	subscriptionId: string;
 	sourceIds: string[];
@@ -761,6 +775,7 @@ export class ControlClient {
 	#objectUrls = new Set<string>();
 	#capabilityIds: readonly string[] = [];
 	#capabilityListeners = new Set<CapabilityListener>();
+	#liveStreamMetadataListeners = new Set<LiveStreamMetadataListener>();
 	#accessKey: HttpCredential = null;
 	#previousSession: string | undefined;
 	readonly externalAuthentication = new ExternalAuthentication();
@@ -922,6 +937,11 @@ export class ControlClient {
 		this.#accessStateListeners.add(listener);
 		listener(this.#accessState);
 		return () => this.#accessStateListeners.delete(listener);
+	}
+
+	onLiveStreamMetadata(listener: LiveStreamMetadataListener): () => void {
+		this.#liveStreamMetadataListeners.add(listener);
+		return () => this.#liveStreamMetadataListeners.delete(listener);
 	}
 
 	subscribeEvents(options: {
@@ -4011,6 +4031,19 @@ export class ControlClient {
 				this.dispatchLiveEvent(envelope.message.value.event.value);
 				return;
 			}
+			if (envelope.message.value.event.case === 'liveStreamMetadata') {
+				const value = envelope.message.value.event.value;
+				const update: LiveStreamMetadataUpdate = {
+					sourceId: value.sourceId,
+					activeHints: [...value.activeHints],
+					audioPresent: value.audioPresent,
+					soundActivity: value.soundActivity,
+					audioLevelDbov: value.audioLevelDbov,
+					updatedAtMs: numeric(value.updatedAtMs)
+				};
+				for (const listener of this.#liveStreamMetadataListeners) listener(update);
+				return;
+			}
 			if (envelope.message.value.event.case === 'storedMediaState') {
 				const state = envelope.message.value.event.value;
 				this.#playbacks.get(state.storedMediaId)?.configure(state);
@@ -6288,8 +6321,114 @@ function recordingEvent(
 		image_availability: eventImageAvailability(
 			event.imageAvailability,
 			canonicalAttachment !== null
-		)
+		),
+		object: event.object ? recordingEventObject(event.object) : null,
+		related_objects: event.relatedObjects.map(recordingEventObject),
+		scene: event.scene ? recordingEventScene(event.scene) : null,
+		visual_questions: recordingEventVisualQuestions(event.payload),
+		carrier: eventPayloadString(event, 'carrier') || null,
+		carrying_package: eventPayloadBoolean(event, 'carrying_package') === true
 	};
+}
+
+function recordingEventObject(object: ProtoEventObject): NonNullable<RecordingEvent['object']> {
+	const details = object.details;
+	return {
+		class_name: object.className,
+		label: object.label ?? null,
+		confidence: object.confidence ?? null,
+		bbox: object.boundingBox
+			? [
+					object.boundingBox.x,
+					object.boundingBox.y,
+					object.boundingBox.width,
+					object.boundingBox.height
+				]
+			: null,
+		person:
+			details.case === 'person'
+				? {
+						identity_status:
+							details.value.identityStatus === PersonIdentityStatus.KNOWN
+								? 'known'
+								: details.value.identityStatus === PersonIdentityStatus.UNKNOWN
+									? 'unknown'
+									: 'not_evaluated',
+						person_id: details.value.personId ?? null,
+						name: details.value.name ?? null,
+						match_confidence: details.value.matchConfidence ?? null,
+						face_bbox: details.value.faceBox
+							? [
+									details.value.faceBox.x,
+									details.value.faceBox.y,
+									details.value.faceBox.width,
+									details.value.faceBox.height
+								]
+							: null
+					}
+				: null,
+		vehicle:
+			details.case === 'vehicle'
+				? {
+						license_plate: details.value.licensePlate ?? null,
+						color: details.value.color ?? null,
+						make: details.value.make ?? null,
+						model: details.value.model ?? null
+					}
+				: null,
+		animal:
+			details.case === 'animal'
+				? {
+						species: details.value.species ?? null,
+						name: details.value.name ?? null
+					}
+				: null,
+		package:
+			details.case === 'package'
+				? {
+						carrier: details.value.carrier ?? null,
+						state: details.value.state ?? null
+					}
+				: null
+	};
+}
+
+function recordingEventScene(scene: ProtoSceneDescription): NonNullable<RecordingEvent['scene']> {
+	return {
+		summary: scene.summary,
+		detail: scene.detail ?? null,
+		tags: [...new Set(scene.tags)],
+		model_id: scene.modelId ?? null,
+		generated_at_ms: scene.generatedAt ? timestampDate(scene.generatedAt).getTime() : null
+	};
+}
+
+function recordingEventVisualQuestions(
+	payload: unknown
+): NonNullable<RecordingEvent['visual_questions']> {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+	const list = (payload as Record<string, unknown>).visual_questions;
+	if (!Array.isArray(list)) return [];
+	const seen = new Set<string>();
+	const out: Array<NonNullable<RecordingEvent['visual_questions']>[number]> = [];
+	for (const entry of list) {
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		const f = entry as Record<string, unknown>;
+		const id = typeof f.id === 'string' && f.id.length > 0 ? f.id : null;
+		const question = typeof f.question === 'string' && f.question.length > 0 ? f.question : null;
+		const answer = typeof f.answer === 'string' && f.answer.length > 0 ? f.answer : null;
+		if (!id || !question || !answer || seen.has(id)) continue;
+		seen.add(id);
+		out.push({
+			id,
+			question,
+			answer,
+			confidence:
+				typeof f.confidence === 'number' && Number.isFinite(f.confidence) ? f.confidence : null,
+			matched: f.matched === true
+		});
+	}
+	return out;
 }
 
 function recordingEventAttachment(

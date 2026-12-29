@@ -1,6 +1,6 @@
 use super::super::tests::{claims, sign};
 use super::*;
-use oauth2::{AccessToken, CsrfToken};
+use crate::access::oauth2_pkce::{AccessToken, CsrfToken};
 
 fn verify(claims: Value) -> Result<Verified> {
     let (encoded, keys) = sign(claims);

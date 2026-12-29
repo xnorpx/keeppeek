@@ -58,6 +58,17 @@ impl EventPart {
         )
     }
 
+    /// Creates a `SmartMotionVehicle` Start or Stop event on zero-based channel `index`.
+    pub fn smart_motion_vehicle(index: u32, start: bool) -> Self {
+        let action = if start { "Start" } else { "Stop" };
+        Self::new(
+            "SmartMotionVehicle",
+            action,
+            index,
+            Some("{\n   \"Object\" : [ \"Vehicle\" ]\n}".to_owned()),
+        )
+    }
+
     /// Creates a VTO `Invite` doorbell event on zero-based channel `index`.
     pub fn vto_invite(index: u32) -> Self {
         Self::new(
@@ -105,6 +116,10 @@ impl EventPart {
     pub const fn include_content_length(mut self, include: bool) -> Self {
         self.include_content_length = include;
         self
+    }
+
+    pub(crate) fn render_default_bytes(&self) -> Vec<u8> {
+        self.render_bytes(DEFAULT_BOUNDARY)
     }
 
     fn render_bytes(&self, boundary: &str) -> Vec<u8> {

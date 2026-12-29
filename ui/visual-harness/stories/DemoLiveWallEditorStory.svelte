@@ -260,9 +260,9 @@
 					aria-label="Live camera wall"
 				>
 					{#each savedLayout.items as item, index (item.cameraId)}
-						{@const health = healthById.get(item.cameraId)}
-						{@const offline = health?.state === 'offline'}
-						{@const overLimit = !offline && index >= effectiveLimit}
+						{const health = $derived(healthById.get(item.cameraId))}
+						{const offline = $derived(health?.state === 'offline')}
+						{const overLimit = $derived(!offline && index >= effectiveLimit)}
 						<article
 							class="relative min-h-0 min-w-0 overflow-hidden bg-video {wallPreferences.cornerRadiusPx ===
 							0

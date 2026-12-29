@@ -667,7 +667,7 @@ fn validate_host_and_origin(
         return Ok(None);
     };
     // Require explicit allowlist membership so DNS-rebound browser origins cannot match Host.
-    if state.allowed_origins.contains(origin) {
+    if state.is_allowed_origin(origin) {
         Ok(Some(origin.to_owned()))
     } else {
         Err(api_status(

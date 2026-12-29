@@ -127,6 +127,14 @@ describe('Home Assistant connection ownership', () => {
 		await lease.release();
 	});
 
+	it('starts closing the shared session synchronously when the last consumer releases', async () => {
+		const { manager, sessions } = harness();
+		const lease = await manager.acquire(config(), vi.fn());
+		const closing = lease.release();
+		expect(sessions[0]!.close).toHaveBeenCalledTimes(1);
+		await closing;
+	});
+
 	it('waits for the previous session to close before reopening the same identity', async () => {
 		const { manager, factory, sessions } = harness();
 		let finishClose!: () => void;

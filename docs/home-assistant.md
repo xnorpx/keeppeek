@@ -12,9 +12,7 @@ flowchart LR
     K -->|Direct WebRTC video| B
 ```
 
-The package implements live video, shared connections, source selection, grid/single layouts,
-focus, and a visual editor. Audio, event ribbons, timeline playback, PTZ, and Home Assistant
-entity discovery are not implemented in this card. Use the KeepPeek application for those views.
+The package implements live video (`grid`, `single`, and `hero` layouts) with kiosk mode and adaptive focus quality. It includes H.265 preference, single-camera fullscreen, Picture-in-Picture, snapshots, live audio (RTP and AAC), and two-way talkback. It supports doorbell quick replies, chimes, hardware PTZ, presets, and digital pan and zoom. It also provides a collapsible event strip and continuous timeline scrubbing (`0.5×`–`8×`). It includes Home Assistant triggers, privacy rules, badges, actions, shared connections, and a sectioned visual editor. KeepPeek also supports opt-in Home Assistant MQTT Auto-Discovery under `[event_forwarder.mqtt.home_assistant]`.
 
 ## Installation
 
@@ -22,28 +20,28 @@ The release artifact is one self-contained ES module, `keeppeek.js`. It bundles 
 protobuf runtime, icons, and card CSS; it does not load third-party scripts or fonts at runtime.
 `keeppeek-card.json` records the version, SHA-256 checksum, and raw/compressed byte counts.
 
-### HACS
+### HACS / Home Assistant Marketplace
 
-1. Choose a KeepPeek release that contains both card artifacts. Releases created before the
-   card was added do not contain them.
-2. In HACS, add `https://github.com/xnorpx/keeppeek` as a custom **Dashboard** repository.
-3. Download that release and register `/hacsfiles/keeppeek/keeppeek.js` as a **JavaScript module**
-   dashboard resource if HACS does not register it automatically.
-4. Reload the dashboard and select **KeepPeek** in the card picker.
+1. In Home Assistant **Settings → Marketplace** (2026.11+) or **HACS**, add
+   `https://github.com/xnorpx/keeppeek-card` as a custom **Dashboard** repository (until listed in
+   the default catalog).
+2. Download the latest release (`keeppeek-card.js`). If Home Assistant does not auto-register the
+   resource, add `/local/community/keeppeek-card/keeppeek-card.js` (or
+   `/hacsfiles/keeppeek-card/keeppeek-card.js` on older HACS) as a **JavaScript module** resource.
+3. Reload the dashboard and select **KeepPeek** in the card picker.
 
-The root `hacs.json` selects `keeppeek.js` and hides the default-branch download because generated
-JavaScript is a release asset, not a committed file. HACS default-store inclusion is separate
-from custom-repository installation. A published release containing the artifact is required;
-building the module locally does not make HACS installation available.
+Canonical card source and container E2E tests live in `xnorpx/keeppeek`; `xnorpx/keeppeek-card`
+publishes verified HACS/Marketplace releases (`keeppeek-card.js` and `keeppeek-card.json`) built
+directly from `xnorpx/keeppeek`.
 
 ### Manual
 
-1. Download `keeppeek.js` from the intended release and verify its SHA-256 against that release's
-   `keeppeek-card.json`.
-2. Place the module in Home Assistant's `www/keeppeek.js` directory entry. If creating `www/`
-   for the first time, restart Home Assistant.
-3. Register `/local/keeppeek.js?v=VERSION` as a **JavaScript module** resource. Replace `VERSION`
-   with the downloaded card version.
+1. Download `keeppeek-card.js` from the intended release on `xnorpx/keeppeek-card` (or `keeppeek.js`
+   from `xnorpx/keeppeek`) and verify its SHA-256 against that release's `keeppeek-card.json`.
+2. Place the module in Home Assistant's `www/` directory. If creating `www/` for the first time,
+   restart Home Assistant.
+3. Register `/local/keeppeek-card.js?v=VERSION` (or `/local/keeppeek.js?v=VERSION`) as a
+   **JavaScript module** resource. Replace `VERSION` with the downloaded card version.
 4. Reload the dashboard and add the card.
 
 To build the artifacts from this checkout:
@@ -57,13 +55,20 @@ version when producing a version-specific local artifact. The existing release w
 the module for each recorder release and attaches it to the same draft or prerelease; the
 normal release approval process still applies.
 
-### Upgrade and Rollback
+### Upgrade, Versioning, and Rollback
 
-Use HACS to select the new version, or replace the manual module and change its `?v=` resource
-suffix. Reload every open dashboard tab to release the previous module's sessions. Keep the card
-and KeepPeek server on compatible releases because the protocol is pre-1.0. To roll back, select
-the previous HACS version or restore the previous module and its version suffix, then reload.
-Do not register multiple versions of the resource at once.
+The card sends `X-KeepPeek-Protocol-Version` and `X-KeepPeek-Card-Version` on `POST /create` (with
+a one-time headerless fallback for older pre-1.0 servers) and reads `X-KeepPeek-Server-Version`,
+`X-KeepPeek-Protocol-Version`, and `X-KeepPeek-Min-Protocol-Version` from KeepPeek's response.
+Breaking protocol mismatches return HTTP `426 Upgrade Required` and stop automatic retries with an
+upgrade/rollback message. While pre-1.0 (`0.x`), differing minor versions display a non-blocking
+notice rather than interrupting live video, and optional features such as recorded timeline
+playback remain gated on `ServerCapabilities.capability_ids`.
+
+Use Marketplace/HACS to select the new version, or replace the manual module and change its `?v=`
+resource suffix. Reload every open dashboard tab to release the previous module's sessions. To roll
+back, select the previous Marketplace/HACS version or restore the previous module and its version
+suffix, then reload. Do not register multiple versions of the resource at once.
 
 ## Configuration
 
@@ -98,11 +103,11 @@ uses the same direct connection manager and does not subscribe to video by itsel
 | `sources[].title`     | Camera name/ID | Optional nonblank title, at most 160 characters.                                                                                                            |
 | `sources[].quality`   | `auto`         | `auto`, `low`, or `high`, selected by KeepPeek's advertised variants.                                                                                       |
 | `title`               | `KeepPeek`     | Optional card title, at most 160 characters.                                                                                                                |
-| `layout`              | `grid`         | `grid` or `single`. Single mode provides a camera selector.                                                                                                 |
+| `layout`              | `grid`         | `grid`, `single`, or `hero`. Single mode shows one camera selector. Hero mode shows one large camera plus a clickable strip.                                |
 | `columns`             | `2`            | Integer from 1 to 4. The grid never allocates more columns than visible cameras and stacks below 440 pixels.                                                |
-| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, or `1:1`; video is contained, not cropped.                                                                                                   |
+| `aspect_ratio`        | `16:9`         | `16:9`, `4:3`, `1:1`, or `auto`.                                                                                                                            |
 | `show_name`           | `true`         | Show camera names below video.                                                                                                                              |
-| `view`                | `live`         | Only `live` is supported.                                                                                                                                   |
+| `view`                | `live`         | `live`, `timeline`, or `events`.                                                                                                                            |
 
 The visual editor emits standard `config-changed` events and preserves unrelated Home Assistant
 configuration, including `grid_options`. Its access-key input starts empty with a configured-state
@@ -122,8 +127,9 @@ allowed_origins = [
 ```
 
 An origin is scheme, host, and port, without a path or trailing slash. Include each origin from
-which users actually open their dashboards. Restart KeepPeek after editing its direct-card
-configuration, following the normal configuration workflow.
+which users actually open their dashboards. KeepPeek reloads `[direct_card].allowed_origins` from
+`config.toml` automatically within about 1 second without a restart. If a file edit is invalid,
+KeepPeek keeps the previous valid allowlist and logs a warning.
 
 The server allows `POST` and `OPTIONS` on `/create` and `/delete`, with `Authorization`,
 `Content-Type`, and `Content-Encoding`. It returns the exact allowed origin, never `*`.
@@ -164,6 +170,25 @@ Rotation, disable, revocation, expiry, and camera-access changes invalidate the 
 sessions according to the server policy. An authentication failure stops the card's automatic
 retries. Replace its key and reconnect. No raw server error body or exception is rendered.
 
+## MQTT Auto-Discovery (optional)
+
+Add `[event_forwarder.mqtt.home_assistant]` to `config.toml` to publish retained Home Assistant
+MQTT Discovery configs for the NVR hub (`forwarder_connected`) and each camera (`motion`, `person`,
+`vehicle`, `animal`, `package`, `doorbell_press`, `camera_offline`, and `recording_interrupted`):
+
+```toml
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "homeassistant"
+event_expiry_secs = 30
+```
+
+KeepPeek publishes discovery payloads on connect and republishes them after reconnects. It clears
+retained configs when you remove a camera or turn off discovery live. If you disable discovery in
+`config.toml` and restart, clear old retained discovery topics in your broker. Saving MQTT broker
+settings in **Settings -> Integrations** keeps on-disk `[event_forwarder.mqtt.home_assistant]` edits
+and applies them live.
+
 ## Connection Ownership
 
 A browser-local manager shares one direct session per canonical endpoint and `SHA-256(token)`.
@@ -171,11 +196,7 @@ It bounds a dashboard to eight connection identities, 64 consumers per identity,
 source/quality subscriptions per connection. Cards requesting the same source and quality share
 both the peer and its media subscription. Different credentials never share media.
 
-The initial offer allocates 16 receive-only video transceivers and the three negotiated data
-channels. KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for
-local ICE gathering. The complete offer is gzip-compressed; Fetch transparently decodes the
-gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs
-map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
+The initial offer allocates 16 receive-only video transceivers, 4 receive-only audio transceivers, and 1 send-only talkback audio transceiver. It also negotiates 5 data channels (`control-channel` id 0, `reliable-data` id 1, `unreliable-data` id 2, `stored-media` id 3, and `stored-media-scrub` id 4). KeepPeek is ICE Lite: there is no SDP rewriting, renegotiation, trickle ICE, or wait for local ICE gathering. The complete offer is gzip-compressed. Fetch transparently decodes the gzip-encoded HTTP response. Browser-assigned MIDs are opaque exact-string keys. Subscription IDs map to the exact MID returned by KeepPeek, never to an assumed index or source-name convention.
 
 Current `ServerCapabilities` snapshots are control-channel **notifications** and require no ACK.
 Each snapshot replaces the previous one. Removed camera sessions or variants release their

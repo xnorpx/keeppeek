@@ -2,7 +2,7 @@
 name = "tapo"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.98"
 license = "MIT"
 publish = false
 description = "Sans-I/O and blocking TP-Link Tapo local camera control, KLAP, and port 8800 media protocol"
@@ -16,16 +16,26 @@ default = ["ureq"]
 ureq = ["dep:ureq", "dep:rand"]
 
 [dependencies]
-aws-lc-rs = { workspace = true }
+aes = "0.8.4"
 base64 = "0.23.1"
 digest_auth = { workspace = true }
 httparse = { workspace = true }
 md-5 = "0.11.0"
 rand = { workspace = true, features = ["thread_rng"], optional = true }
+rsa = { version = "0.10.0", default-features = false, features = [
+  "encoding",
+  "pkcs1v15",
+  "sha1",
+] }
 rustls = { version = "=0.23.48", default-features = false, features = [
   "std",
   "tls12",
-  "aws_lc_rs",
+  "custom-provider",
+] }
+rustls_rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", default-features = false, features = [
+  "std",
+  "tls12",
+  "zeroize",
 ] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -38,9 +48,10 @@ webpki-root-certs = "1.0.12"
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = [
-  "aws_lc_rs",
-  "pem",
+p256 = { version = "0.14.0", default-features = false, features = [
+  "ecdsa",
+  "pkcs8",
+  "std",
 ] }
 test-tapo = { workspace = true }
 

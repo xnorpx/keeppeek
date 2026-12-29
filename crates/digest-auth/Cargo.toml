@@ -1,0 +1,16 @@
+[package]
+name = "digest_auth"
+version = "0.3.1"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "HTTP Digest Authentication (RFC 2069, 2617, 7616) upgraded to sha2/md-5 0.11 and rand 0.10"
+
+[features]
+default = []
+
+[dependencies]
+hex = "0.4"
+md5 = { package = "md-5", version = "0.11.0" }
+rand = "0.10.2"
+sha2 = "0.11.0"

@@ -47,7 +47,7 @@
 {#if paperFrame}
 	<div data-camera-wizard-streams class="flex h-[405px] w-[1140px] shrink-0 gap-5 px-7 py-6">
 		{#each streams as stream (stream.key)}
-			{@const evidence = evidenceFor(stream.role)}
+			{const evidence = $derived(evidenceFor(stream.role))}
 			<article
 				data-camera-wizard-stream={stream.role.toLowerCase()}
 				class="flex h-[357px] w-[532px] shrink-0 flex-col overflow-hidden rounded-md border border-hairline-strong bg-raised"
@@ -153,7 +153,7 @@
 		{/if}
 		<div class="grid gap-3 md:grid-cols-2">
 			{#each streams as stream (stream.key)}
-				{@const evidence = evidenceFor(stream.role)}
+				{const evidence = $derived(evidenceFor(stream.role))}
 				<label class="overflow-hidden rounded-md border border-hairline bg-raised">
 					<span
 						class="grid aspect-video place-items-center {evidence?.verified

@@ -58,7 +58,8 @@ message Request {
     CameraAccessCommand camera_access_command = 39;
     MqttIntegrationCommand mqtt_integration_command = 40;
     RetentionBookmarkCommand retention_bookmark_command = 41;
-    RemoteRelayCommand remote_relay_command = 42;
+    ReportWorkerMetrics report_worker_metrics = 42;
+    RemoteRelayCommand remote_relay_command = 43;
   }
   reserved 4, 7, 10, 11, 14, 19, 20;
   reserved "subscribe_data", "publication_command", "group_command", "publication_report", "recording_command", "live_session_command";
@@ -87,9 +88,19 @@ message Notification {
     CameraUpdated camera_updated = 11;
     TalkbackState talkback_state = 17;
     LogStreamEvent log_stream_event = 18;
+    LiveStreamMetadata live_stream_metadata = 19;
   }
   reserved 5, 8, 12, 13, 14, 15;
   reserved "publication_state", "group_state", "source_session_added", "source_session_removed", "group_member_changed", "publication_control";
+}
+
+message LiveStreamMetadata {
+  string source_id = 1;
+  repeated string active_hints = 2;
+  bool audio_present = 3;
+  bool sound_activity = 4;
+  uint32 audio_level_dbov = 5;
+  int64 updated_at_ms = 6;
 }
 
 message LogEntry {
@@ -2654,6 +2665,82 @@ message Event {
   // Attachment whose image coordinate space owns bounding_box.
   optional string bounding_box_attachment_id = 20;
   EventImageAvailability image_availability = 21;
+  // Primary detected object. PublishEvent revisions replace the full event snapshot, so callers must carry forward fields they keep.
+  optional EventObject object = 22;
+  // Additional detected objects associated with the event (at most 16).
+  repeated EventObject related_objects = 23;
+  // Optional vision-language scene description for the event snapshot.
+  optional SceneDescription scene = 24;
+}
+
+// Structured metadata for one detected object attached to an event.
+message EventObject {
+  // Detector class label (1 to 64 characters, trimmed, no control characters).
+  string class_name = 1;
+  // Display label such as a recognized person name (1 to 80 characters, at most 256 UTF-8 bytes).
+  optional string label = 2;
+  // Detection confidence in [0, 1].
+  optional double confidence = 3;
+  // Normalized object bounding box inside the event frame.
+  optional EventBoundingBox bounding_box = 4;
+  oneof details {
+    PersonDetails person = 10;
+    VehicleDetails vehicle = 11;
+    AnimalDetails animal = 12;
+    PackageDetails package = 13;
+  }
+}
+
+// Recognition status for a detected person.
+enum PersonIdentityStatus {
+  PERSON_IDENTITY_STATUS_UNSPECIFIED = 0;
+  PERSON_IDENTITY_STATUS_NOT_EVALUATED = 1;
+  PERSON_IDENTITY_STATUS_UNKNOWN = 2;
+  PERSON_IDENTITY_STATUS_KNOWN = 3;
+}
+
+// Person-specific identity metadata.
+// KNOWN requires person_id or name. UNKNOWN and NOT_EVALUATED omit identity fields and match_confidence.
+message PersonDetails {
+  PersonIdentityStatus identity_status = 1;
+  optional string person_id = 2;
+  optional string name = 3;
+  optional double match_confidence = 4;
+  optional EventBoundingBox face_box = 5;
+}
+
+// Vehicle-specific attributes.
+message VehicleDetails {
+  optional string license_plate = 1;
+  optional string color = 2;
+  optional string make = 3;
+  optional string model = 4;
+}
+
+// Animal-specific attributes.
+message AnimalDetails {
+  optional string species = 1;
+  optional string name = 2;
+}
+
+// Package-specific attributes.
+message PackageDetails {
+  optional string carrier = 1;
+  optional string state = 2;
+}
+
+// Concise scene caption generated for an event snapshot.
+message SceneDescription {
+  // One-sentence event summary (1 to 256 characters).
+  string summary = 1;
+  // Optional extended description (1 to 2048 characters).
+  optional string detail = 2;
+  // Optional deduplicated keyword tags (at most 16 entries, 1 to 64 characters each).
+  repeated string tags = 3;
+  // Optional model identifier (1 to 128 characters).
+  optional string model_id = 4;
+  // Optional caption generation timestamp.
+  optional google.protobuf.Timestamp generated_at = 5;
 }
 
 message EventAttachmentDescriptor {
@@ -4382,6 +4469,9 @@ enum EventPublicationErrorCode {
   EVENT_PUBLICATION_ERROR_CODE_STATE_INVALID = 8;
   EVENT_PUBLICATION_ERROR_CODE_STORAGE_UNAVAILABLE = 9;
   EVENT_PUBLICATION_ERROR_CODE_ATTACHMENT_COUNT_MISMATCH = 10;
+  // Returned with HTTP-style status 429 when a session or camera exceeds its
+  // image event publication rate limit.
+  EVENT_PUBLICATION_ERROR_CODE_RATE_LIMITED = 11;
 }
 
 message PublicationError {
@@ -6481,4 +6571,88 @@ message RemoteRelayResult {
     RemoteRelayPairingResult pairing = 3;
     RemoteRelayUnpairResult unpair = 4;
   }
+}
+
+// Replaces the worker's latest cumulative metrics snapshot (Administrator only).
+// Idle keepalive reports (`keepalive = true`) replace the stored snapshot too, so
+// callers must continue sending current cumulative totals. Callers should treat
+// transient `Rejected` (409) errors during concurrent session admission as retryable.
+message ReportWorkerMetrics {
+  string worker_id = 1;
+  optional string worker_version = 2;
+  bool keepalive = 3;
+  uint64 uptime_seconds = 4;
+  uint64 memory_bytes = 5;
+  uint32 active_sources = 6;
+  optional string compute_backend = 7;
+  uint64 frames_decoded_total = 8;
+  uint64 frames_inferred_total = 9;
+  uint64 frames_dropped_total = 10;
+  uint64 decode_time_microseconds_total = 11;
+  uint64 inference_time_microseconds_total = 12;
+  uint64 detections_total = 13;
+  uint64 events_published_total = 14;
+  uint64 events_rejected_total = 15;
+  uint64 faces_recognized_total = 16;
+  uint64 faces_unknown_total = 17;
+  uint64 scene_descriptions_total = 18;
+  uint64 scene_descriptions_skipped_known_total = 19;
+  uint64 scene_descriptions_failed_total = 20;
+  uint64 scene_description_time_microseconds_total = 21;
+  repeated WorkerSourceMetrics sources = 22;
+  uint64 gpu_handoff_time_microseconds_total = 23;
+  uint64 motion_time_microseconds_total = 24;
+  uint64 preprocessing_time_microseconds_total = 25;
+  uint64 result_readback_time_microseconds_total = 26;
+  uint64 postprocessing_time_microseconds_total = 27;
+  uint64 model_request_time_microseconds_total = 28;
+  uint32 scene_queue_depth = 29;
+  bool scene_in_flight = 30;
+  uint64 last_scene_description_time_microseconds = 31;
+  repeated WorkerModelMetrics models = 32;
+  uint64 jpeg_encode_time_microseconds_total = 33;
+}
+
+message WorkerSourceMetrics {
+  string source_id = 1;
+  uint64 frames_decoded_total = 2;
+  uint64 frames_inferred_total = 3;
+  uint64 frames_dropped_total = 4;
+  uint64 decode_time_microseconds_total = 5;
+  uint64 inference_time_microseconds_total = 6;
+  uint64 detections_total = 7;
+  uint32 active_tracks = 8;
+  uint64 faces_recognized_total = 9;
+  uint64 faces_unknown_total = 10;
+  string state = 11;
+  optional string variant_id = 12;
+  repeated string active_models = 13;
+  repeated string active_classes = 14;
+  uint64 gpu_handoff_time_microseconds_total = 15;
+  uint64 motion_time_microseconds_total = 16;
+  uint64 preprocessing_time_microseconds_total = 17;
+  uint64 result_readback_time_microseconds_total = 18;
+  uint64 postprocessing_time_microseconds_total = 19;
+  uint64 model_request_time_microseconds_total = 20;
+  uint64 last_decode_time_microseconds = 21;
+  uint64 last_inference_time_microseconds = 22;
+  uint64 last_gpu_handoff_time_microseconds = 23;
+  uint64 last_motion_time_microseconds = 24;
+  uint64 last_preprocessing_time_microseconds = 25;
+  uint64 last_result_readback_time_microseconds = 26;
+  uint64 last_postprocessing_time_microseconds = 27;
+  uint64 last_model_request_time_microseconds = 28;
+  uint64 latency_p50_microseconds = 29;
+  uint64 latency_p95_microseconds = 30;
+  float effective_fps = 31;
+  uint64 jpeg_encode_time_microseconds_total = 32;
+  uint64 last_jpeg_encode_time_microseconds = 33;
+}
+
+message WorkerModelMetrics {
+  string model_id = 1;
+  uint64 runs_total = 2;
+  uint64 items_total = 3;
+  uint64 inference_time_microseconds_total = 4;
+  uint64 last_inference_time_microseconds = 5;
 }

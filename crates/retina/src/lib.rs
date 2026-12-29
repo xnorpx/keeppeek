@@ -181,40 +181,6 @@ impl Debug for Timestamp {
     }
 }
 
-#[cfg(test)]
-mod timestamp_tests {
-    use super::{Timestamp, WallTime};
-    use std::{
-        num::NonZeroU32,
-        time::{Duration, SystemTime},
-    };
-
-    #[test]
-    fn elapsed_duration_uses_the_rtp_clock_rate() {
-        let clock_rate = NonZeroU32::new(90_000).unwrap();
-        let timestamp = Timestamp::new(93_000, clock_rate, 0).unwrap();
-        let before_start = Timestamp::new(89_999, clock_rate, 90_000).unwrap();
-
-        assert_eq!(
-            timestamp.elapsed_duration(),
-            Some(Duration::new(1, 33_333_333))
-        );
-        assert_eq!(before_start.elapsed_duration(), None);
-    }
-
-    #[test]
-    fn wall_time_round_trips_the_platform_clock_across_the_epoch() {
-        let epoch = SystemTime::UNIX_EPOCH;
-        let delta = Duration::new(1, 123_456_700);
-        for time in [epoch - delta, epoch, epoch + delta] {
-            assert_eq!(
-                SystemTime::from(WallTime::from_system_time(time).unwrap()),
-                time
-            );
-        }
-    }
-}
-
 /// The Unix epoch as an [`NtpTimestamp`].
 pub const UNIX_EPOCH: NtpTimestamp = NtpTimestamp((2_208_988_800) << 32);
 
@@ -242,11 +208,9 @@ impl std::fmt::Display for NtpTimestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let since_epoch = self.0.wrapping_sub(UNIX_EPOCH.0);
         let sec_since_epoch = (since_epoch >> 32) as u32;
-        let ns = i32::try_from(((since_epoch & 0xFFFF_FFFF) * 1_000_000_000) >> 32)
-            .expect("should be < 1_000_000_000");
-        let tm = jiff::Timestamp::new(i64::from(sec_since_epoch), ns)
-            .expect("u32 sec should be valid Timestamp");
-        std::fmt::Display::fmt(&tm, f)
+        let ns = u32::try_from(((since_epoch & 0xFFFF_FFFF) * 1_000_000_000) >> 32)
+            .expect("fractional nanoseconds must be < 1_000_000_000");
+        format_rfc3339_utc(i64::from(sec_since_epoch), ns, f)
     }
 }
 
@@ -257,35 +221,140 @@ impl std::fmt::Debug for NtpTimestamp {
     }
 }
 
+// -9999-01-01T00:00:00Z ..= 9999-12-31T23:59:59Z
+const MIN_WALL_SECS: i64 = -377_705_116_800;
+const MAX_WALL_SECS: i64 = 253_402_300_799;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InvalidWallTime;
+
+impl Display for InvalidWallTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("wall clock timestamp is outside the representable four-digit year range")
+    }
+}
+
+impl std::error::Error for InvalidWallTime {}
+
 /// A wall time taken from the local machine's realtime clock, used in error reporting.
 ///
 /// This allows formatting via `Debug` and `Display` and conversion to [`SystemTime`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct WallTime(jiff::Timestamp);
+pub struct WallTime {
+    secs: i64,
+    nanos: u32,
+}
 
 impl WallTime {
     #[inline]
     fn now() -> Self {
-        Self(jiff::Timestamp::now())
+        Self::from_system_time(SystemTime::now()).unwrap_or(Self { secs: 0, nanos: 0 })
     }
 
-    pub(crate) fn from_system_time(time: SystemTime) -> Result<Self, jiff::Error> {
-        jiff::Timestamp::try_from(time).map(Self)
+    pub(crate) fn from_system_time(time: SystemTime) -> Result<Self, InvalidWallTime> {
+        let (secs, nanos) = match time.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(since) => {
+                let secs = i64::try_from(since.as_secs()).map_err(|_| InvalidWallTime)?;
+                (secs, since.subsec_nanos())
+            }
+            Err(before_err) => {
+                let before = before_err.duration();
+                let whole = i64::try_from(before.as_secs()).map_err(|_| InvalidWallTime)?;
+                let sub = before.subsec_nanos();
+                if sub == 0 {
+                    (whole.checked_neg().ok_or(InvalidWallTime)?, 0)
+                } else {
+                    let secs = whole
+                        .checked_neg()
+                        .and_then(|neg| neg.checked_sub(1))
+                        .ok_or(InvalidWallTime)?;
+                    (secs, 1_000_000_000 - sub)
+                }
+            }
+        };
+        if !(MIN_WALL_SECS..=MAX_WALL_SECS).contains(&secs) {
+            return Err(InvalidWallTime);
+        }
+        Ok(Self { secs, nanos })
     }
 }
 
 impl Display for WallTime {
     #[inline]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        format_rfc3339_utc(self.secs, self.nanos, f)
     }
 }
 
 impl From<WallTime> for SystemTime {
     #[inline]
     fn from(wall_time: WallTime) -> Self {
-        Self::try_from(wall_time.0).expect("WallTime originates from a platform SystemTime")
+        if wall_time.secs >= 0 {
+            Self::UNIX_EPOCH
+                .checked_add(Duration::new(wall_time.secs as u64, wall_time.nanos))
+                .expect("WallTime originates from a platform SystemTime")
+        } else if wall_time.nanos == 0 {
+            Self::UNIX_EPOCH
+                .checked_sub(Duration::from_secs(wall_time.secs.unsigned_abs()))
+                .expect("WallTime originates from a platform SystemTime")
+        } else {
+            Self::UNIX_EPOCH
+                .checked_sub(Duration::new(
+                    wall_time.secs.unsigned_abs() - 1,
+                    1_000_000_000 - wall_time.nanos,
+                ))
+                .expect("WallTime originates from a platform SystemTime")
+        }
     }
+}
+
+// ponytail: Formats UTC civil timestamps directly via Hinnant's Euclidean calendar algorithm
+// instead of pulling a full timezone crate; add timezone tables only if non-UTC formatting is ever needed.
+fn format_rfc3339_utc(secs: i64, nanos: u32, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let days = secs.div_euclid(86_400);
+    let sec_of_day = secs.rem_euclid(86_400) as u32;
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = (year_of_era as i64) + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    if month <= 2 {
+        year += 1;
+    }
+    let hour = sec_of_day / 3_600;
+    let minute = (sec_of_day % 3_600) / 60;
+    let second = sec_of_day % 60;
+    if year < 0 {
+        write!(
+            f,
+            "-{:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}",
+            -year
+        )?;
+    } else {
+        write!(
+            f,
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}"
+        )?;
+    }
+    if nanos != 0 {
+        let mut frac = nanos;
+        let mut width = 9_usize;
+        while frac.is_multiple_of(10) && width > 1 {
+            frac /= 10;
+            width -= 1;
+        }
+        write!(f, ".{frac:0width$}")?;
+    }
+    f.write_str("Z")
 }
 
 /// RTSP connection context.
@@ -309,7 +378,7 @@ impl ConnectionContext {
         }
     }
 
-    pub(crate) fn unspecified_at(wall: SystemTime) -> Result<Self, jiff::Error> {
+    pub(crate) fn unspecified_at(wall: SystemTime) -> Result<Self, InvalidWallTime> {
         let addr = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
         Ok(Self {
             local_addr: addr,
@@ -358,7 +427,11 @@ impl RtspMessageContext {
         }
     }
 
-    pub(crate) fn at(pos: u64, received: Instant, wall: SystemTime) -> Result<Self, jiff::Error> {
+    pub(crate) fn at(
+        pos: u64,
+        received: Instant,
+        wall: SystemTime,
+    ) -> Result<Self, InvalidWallTime> {
         Ok(Self {
             pos,
             received_wall: WallTime::from_system_time(wall)?,
@@ -480,4 +553,54 @@ fn to_usize<V: Into<u32>>(v: V) -> usize {
         assert!(std::mem::size_of::<u32>() <= std::mem::size_of::<usize>());
     }
     v.into() as usize
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::{Timestamp, WallTime};
+    use std::{
+        num::NonZeroU32,
+        time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn elapsed_duration_uses_the_rtp_clock_rate() {
+        let clock_rate = NonZeroU32::new(90_000).unwrap();
+        let timestamp = Timestamp::new(93_000, clock_rate, 0).unwrap();
+        let before_start = Timestamp::new(89_999, clock_rate, 90_000).unwrap();
+
+        assert_eq!(
+            timestamp.elapsed_duration(),
+            Some(Duration::new(1, 33_333_333))
+        );
+        assert_eq!(before_start.elapsed_duration(), None);
+    }
+
+    #[test]
+    fn wall_time_round_trips_the_platform_clock_across_the_epoch() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        let delta = Duration::new(1, 123_456_700);
+        for time in [epoch - delta, epoch, epoch + delta] {
+            assert_eq!(
+                SystemTime::from(WallTime::from_system_time(time).unwrap()),
+                time
+            );
+        }
+        assert_eq!(
+            WallTime::from_system_time(epoch).unwrap().to_string(),
+            "1970-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            WallTime::from_system_time(epoch + delta)
+                .unwrap()
+                .to_string(),
+            "1970-01-01T00:00:01.1234567Z"
+        );
+        assert_eq!(
+            WallTime::from_system_time(epoch - delta)
+                .unwrap()
+                .to_string(),
+            "1969-12-31T23:59:58.8765433Z"
+        );
+    }
 }

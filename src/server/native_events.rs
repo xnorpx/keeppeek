@@ -210,5 +210,18 @@ pub(super) fn message(
             event.canonical_attachment_id.is_some(),
             image_available,
         ),
+        object: event
+            .object
+            .as_ref()
+            .map(super::event_publication::metadata_event_object_to_proto),
+        related_objects: event
+            .related_objects
+            .iter()
+            .map(super::event_publication::metadata_event_object_to_proto)
+            .collect(),
+        scene: event
+            .scene
+            .as_ref()
+            .map(super::event_publication::metadata_scene_to_proto),
     }
 }

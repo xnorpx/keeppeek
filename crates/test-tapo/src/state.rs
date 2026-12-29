@@ -261,6 +261,7 @@ impl Shared {
 }
 
 pub struct State {
+    pub continuous: bool,
     pub profile: DeviceProfile,
     pub device: DeviceMutableState,
     pub scripts: VecDeque<Reply>,
@@ -289,19 +290,31 @@ pub struct State {
 
 impl State {
     pub fn push_request(&mut self, request: CapturedRequest) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.requests.len() < REQUESTS_MAX,
-            "fake-tapo request history exhausted"
-        );
+        if self.continuous {
+            if self.requests.len() >= REQUESTS_MAX {
+                self.requests.remove(0);
+            }
+        } else {
+            anyhow::ensure!(
+                self.requests.len() < REQUESTS_MAX,
+                "fake-tapo request history exhausted"
+            );
+        }
         self.requests.push(request);
         Ok(())
     }
 
     pub fn push_mutation(&mut self, mutation: RecordedMutation) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.mutations.len() < MUTATIONS_MAX,
-            "fake-tapo mutation history exhausted"
-        );
+        if self.continuous {
+            if self.mutations.len() >= MUTATIONS_MAX {
+                self.mutations.remove(0);
+            }
+        } else {
+            anyhow::ensure!(
+                self.mutations.len() < MUTATIONS_MAX,
+                "fake-tapo mutation history exhausted"
+            );
+        }
         self.mutations.push(mutation);
         Ok(())
     }

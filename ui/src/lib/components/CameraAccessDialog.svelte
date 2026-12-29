@@ -161,9 +161,10 @@
 					<div class="grid grid-cols-[1fr_2fr] gap-2">
 						{#each [{ label: 'Everything', all: true }, { label: 'Selected groups and cameras', all: false }] as mode (mode.all)}
 							<label
-								class="flex min-h-10 items-center gap-2 rounded-[3px] border px-3 py-2 text-xs-plus leading-4"
-								class:border-primary={draft.allCameras === mode.all}
-								class:border-hairline-strong={draft.allCameras !== mode.all}
+								class={[
+									'flex min-h-10 items-center gap-2 rounded-[3px] border px-3 py-2 text-xs-plus leading-4',
+									draft.allCameras === mode.all ? 'border-primary' : 'border-hairline-strong'
+								]}
 							>
 								<input
 									type="radio"

@@ -184,6 +184,9 @@ pub(super) fn proto_operational_event(event: OperationalEvent) -> proto::Event {
         rejected_icon_key: None,
         bounding_box_attachment_id: None,
         image_availability: proto::EventImageAvailability::None as i32,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

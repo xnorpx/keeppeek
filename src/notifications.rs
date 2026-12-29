@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod cloud;
+pub mod cloud_e2ee;
 pub mod cloud_limits;
 pub mod cloud_protocol;
 pub mod cloud_state;

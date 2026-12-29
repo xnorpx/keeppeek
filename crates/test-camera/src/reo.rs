@@ -10,9 +10,10 @@ use reo_proto::{
     magic::{BC_CLASS_LEGACY, BC_CLASS_MODERN_EXT, HEADER_LEN_EXTENDED, make_status},
     stream::StreamType,
     {
-        BcUdpConfig, BcUdpOutput, BcUdpPacket, BcUdpTransport, COMMAND_LOGIN, COMMAND_PING,
-        COMMAND_PREVIEW_STOP, COMMAND_STREAM, COMMAND_TALK, COMMAND_TALK_CAPABILITIES,
-        COMMAND_TALK_CONFIG, COMMAND_TALK_RESET, MAX_XML_BODY, UdpDiscovery,
+        BcUdpConfig, BcUdpOutput, BcUdpPacket, BcUdpTransport, COMMAND_ALARM_EVENT_LIST,
+        COMMAND_LOGIN, COMMAND_PING, COMMAND_PREVIEW_STOP, COMMAND_START_MOTION_ALARM,
+        COMMAND_STREAM, COMMAND_TALK, COMMAND_TALK_CAPABILITIES, COMMAND_TALK_CONFIG,
+        COMMAND_TALK_RESET, MAX_XML_BODY, UdpDiscovery,
     },
 };
 use std::{
@@ -20,7 +21,7 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -37,9 +38,64 @@ const UDP_CAMERA_ID: i32 = 42;
 const UDP_POLL_INTERVAL: Duration = Duration::from_millis(1);
 const BATTERY_WAKE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const BATTERY_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+const TCP_CONNECTIONS_MAX: usize = 8;
+const ALARM_HISTORY_MAX: usize = 256;
+
+#[derive(Default)]
+pub struct ReoAlarmHub {
+    state: Mutex<ReoAlarmState>,
+}
+
+#[derive(Default)]
+struct ReoAlarmState {
+    next_seq: u64,
+    events: VecDeque<(u64, String)>,
+}
+
+impl ReoAlarmHub {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn publish_xml(&self, xml: String) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_seq = state.next_seq.saturating_add(1);
+        let seq = state.next_seq;
+        if state.events.len() >= ALARM_HISTORY_MAX {
+            state.events.pop_front();
+        }
+        state.events.push_back((seq, xml));
+    }
+
+    fn latest_seq(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_seq
+    }
+
+    fn drain_since(&self, cursor: &mut u64) -> Vec<String> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Vec::new();
+        for (seq, xml) in &state.events {
+            if *seq > *cursor {
+                out.push(xml.clone());
+                *cursor = *seq;
+            }
+        }
+        out
+    }
+}
 
 pub struct ReoServer {
     stop: Option<Sender<()>>,
+    stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     tcp_port: Option<u16>,
     _udp: ReoUdpServer,
@@ -61,7 +117,36 @@ impl ReoServer {
         uid: String,
         channel_count: u8,
     ) -> anyhow::Result<Self> {
+        Self::start_with_alarms(
+            address,
+            username,
+            password,
+            main,
+            sub,
+            battery_wake,
+            uid,
+            channel_count,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test-camera startup mirrors the fixture API"
+    )]
+    pub(crate) fn start_with_alarms(
+        address: SocketAddr,
+        username: String,
+        password: String,
+        main: VideoSource,
+        sub: VideoSource,
+        battery_wake: Option<BatteryWakeEndpoint>,
+        uid: String,
+        channel_count: u8,
+        alarm_hub: Option<Arc<ReoAlarmHub>>,
+    ) -> anyhow::Result<Self> {
         let awake = Arc::new(AtomicBool::new(battery_wake.is_none()));
+        let stop_flag = Arc::new(AtomicBool::new(false));
         let udp_ports = if address.port() == 0 {
             [0, 0]
         } else {
@@ -75,6 +160,7 @@ impl ReoServer {
             main.clone(),
             sub.clone(),
             awake.clone(),
+            alarm_hub.clone(),
         )?;
         let battery_client = battery_wake
             .map(|endpoint| BatteryWakeClient::start(address.ip(), uid, endpoint, awake))
@@ -87,23 +173,27 @@ impl ReoServer {
             let tcp_port = listener.local_addr()?.port();
             listener.set_nonblocking(true)?;
             let (stop, stopped) = mpsc::channel();
+            let worker_stop = Arc::clone(&stop_flag);
             let worker = thread::Builder::new()
                 .name("test-camera-reo".to_owned())
                 .spawn(move || {
                     serve(
                         listener,
                         stopped,
+                        worker_stop,
                         username,
                         password,
                         main,
                         sub,
                         channel_count,
+                        alarm_hub,
                     );
                 })?;
             (Some(stop), Some(worker), Some(tcp_port))
         };
         Ok(Self {
             stop,
+            stop_flag,
             worker,
             tcp_port,
             _udp: udp,
@@ -122,6 +212,7 @@ impl ReoServer {
 
 impl Drop for ReoServer {
     fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -138,6 +229,10 @@ struct ReoUdpServer {
 }
 
 impl ReoUdpServer {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "UDP listener mirrors ReoServer startup state"
+    )]
     fn start(
         bind_ip: IpAddr,
         ports: [u16; 2],
@@ -146,6 +241,7 @@ impl ReoUdpServer {
         main: VideoSource,
         sub: VideoSource,
         awake: Arc<AtomicBool>,
+        alarm_hub: Option<Arc<ReoAlarmHub>>,
     ) -> anyhow::Result<Self> {
         let primary = UdpSocket::bind(SocketAddr::new(bind_ip, ports[0])).with_context(|| {
             format!(
@@ -174,6 +270,7 @@ impl ReoUdpServer {
                     main,
                     sub,
                     awake,
+                    alarm_hub,
                 );
             })?;
         Ok(Self {
@@ -200,6 +297,10 @@ struct UdpSession {
     camera: BaichuanCamera,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "UDP loop carries session configuration and optional live alarm hub"
+)]
 fn serve_udp(
     sockets: [UdpSocket; 2],
     stop: Receiver<()>,
@@ -208,6 +309,7 @@ fn serve_udp(
     main: VideoSource,
     sub: VideoSource,
     awake: Arc<AtomicBool>,
+    alarm_hub: Option<Arc<ReoAlarmHub>>,
 ) {
     let mut sessions = HashMap::new();
     let mut datagram = [0_u8; 65_535];
@@ -229,6 +331,7 @@ fn serve_udp(
                             &main,
                             &sub,
                             &awake,
+                            alarm_hub.as_ref(),
                             &mut sessions,
                         ) {
                             tracing::debug!(%error, %peer, "invalid test Baichuan UDP datagram");
@@ -264,6 +367,7 @@ fn handle_udp_datagram(
     main: &VideoSource,
     sub: &VideoSource,
     awake: &AtomicBool,
+    alarm_hub: Option<&Arc<ReoAlarmHub>>,
     sessions: &mut HashMap<(usize, SocketAddr), UdpSession>,
 ) -> anyhow::Result<()> {
     match BcUdpPacket::decode(datagram)? {
@@ -279,6 +383,8 @@ fn handle_udp_datagram(
             })
             .encode()?;
             socket.send_to(&response, peer)?;
+            let mut camera = BaichuanCamera::new(username, password, main.clone(), sub.clone());
+            camera.alarm_hub = alarm_hub.cloned();
             sessions.insert(
                 (socket_index, peer),
                 UdpSession {
@@ -290,7 +396,7 @@ fn handle_udp_datagram(
                         Instant::now(),
                         BcUdpConfig::default(),
                     )?,
-                    camera: BaichuanCamera::new(username, password, main.clone(), sub.clone()),
+                    camera,
                 },
             );
         }
@@ -498,61 +604,101 @@ fn connect_reply_xml(client_id: i32, camera_id: i32) -> Vec<u8> {
     .into_bytes()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "TCP accept loop forwards camera configuration to bounded connection workers"
+)]
 fn serve(
     listener: TcpListener,
     stop: Receiver<()>,
+    stop_flag: Arc<AtomicBool>,
     username: String,
     password: String,
     main: VideoSource,
     sub: VideoSource,
     channel_count: u8,
+    alarm_hub: Option<Arc<ReoAlarmHub>>,
 ) {
+    let mut workers: Vec<JoinHandle<()>> = Vec::with_capacity(TCP_CONNECTIONS_MAX);
     loop {
+        for index in (0..workers.len()).rev() {
+            if workers[index].is_finished() {
+                let _ = workers.remove(index).join();
+            }
+        }
+        if stop_flag.load(Ordering::Acquire) || stopped(&stop) {
+            break;
+        }
         match listener.accept() {
-            Ok((stream, _)) => {
-                if let Err(error) = serve_connection(
-                    stream,
-                    &stop,
-                    &username,
-                    &password,
-                    &main,
-                    &sub,
-                    channel_count,
-                ) {
-                    tracing::debug!(%error, "test Baichuan client session ended");
+            Ok((stream, _)) if workers.len() < TCP_CONNECTIONS_MAX => {
+                let worker_stop = Arc::clone(&stop_flag);
+                let worker_user = username.clone();
+                let worker_pass = password.clone();
+                let worker_main = main.clone();
+                let worker_sub = sub.clone();
+                let worker_hub = alarm_hub.clone();
+                if let Ok(handle) = thread::Builder::new()
+                    .name("test-camera-reo-client".to_owned())
+                    .spawn(move || {
+                        if let Err(error) = serve_connection(
+                            stream,
+                            &worker_stop,
+                            &worker_user,
+                            &worker_pass,
+                            &worker_main,
+                            &worker_sub,
+                            channel_count,
+                            worker_hub,
+                        ) {
+                            tracing::debug!(%error, "test Baichuan client session ended");
+                        }
+                    })
+                {
+                    workers.push(handle);
                 }
             }
+            Ok((stream, _)) => drop(stream),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 match stop.recv_timeout(ACCEPT_POLL_INTERVAL) {
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             }
             Err(error) => {
                 tracing::warn!(%error, "test Baichuan listener failed");
-                return;
+                break;
             }
         }
     }
+    stop_flag.store(true, Ordering::Release);
+    for worker in workers {
+        let _ = worker.join();
+    }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "connection worker owns per-session camera state"
+)]
 fn serve_connection(
     mut stream: TcpStream,
-    stop: &Receiver<()>,
+    stop: &AtomicBool,
     username: &str,
     password: &str,
     main: &VideoSource,
     sub: &VideoSource,
     channel_count: u8,
+    alarm_hub: Option<Arc<ReoAlarmHub>>,
 ) -> anyhow::Result<()> {
     stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
     stream.set_write_timeout(Some(READ_POLL_INTERVAL))?;
     let mut camera = BaichuanCamera::new(username, password, main.clone(), sub.clone());
     camera.channel_count = channel_count.max(1);
+    camera.alarm_hub = alarm_hub;
     let mut read_buf = [0_u8; 64 * 1024];
 
     loop {
-        if stopped(stop) {
+        if stop.load(Ordering::Acquire) {
             return Ok(());
         }
         match stream.read(&mut read_buf) {
@@ -592,6 +738,9 @@ struct BaichuanCamera {
     drop_talk_reset_ack: bool,
     main_source: VideoSource,
     sub_source: VideoSource,
+    alarm_subscribed: bool,
+    alarm_hub: Option<Arc<ReoAlarmHub>>,
+    alarm_cursor: u64,
 }
 
 impl BaichuanCamera {
@@ -611,6 +760,9 @@ impl BaichuanCamera {
             drop_talk_reset_ack: false,
             main_source: main,
             sub_source: sub,
+            alarm_subscribed: false,
+            alarm_hub: None,
+            alarm_cursor: 0,
         }
     }
 
@@ -685,6 +837,17 @@ impl BaichuanCamera {
                 }
                 self.talk_channel = None;
                 self.queue_talk_xml(COMMAND_TALK_RESET, channel_id(header), "<body/>")
+            }
+            COMMAND_START_MOTION_ALARM if header.is_modern() && self.authenticated => {
+                self.alarm_subscribed = true;
+                if let Some(hub) = &self.alarm_hub {
+                    self.alarm_cursor = hub.latest_seq();
+                }
+                self.queue_modern_xml(
+                    COMMAND_START_MOTION_ALARM,
+                    "<body></body>",
+                    header.encryption_offset,
+                )
             }
             message_id if header.is_modern() => {
                 self.queue_modern_xml(message_id, "<body></body>", header.encryption_offset)
@@ -838,6 +1001,13 @@ impl BaichuanCamera {
                 offset,
                 None,
             )?;
+        }
+        if self.alarm_subscribed
+            && let Some(hub) = &self.alarm_hub
+        {
+            for xml in hub.drain_since(&mut self.alarm_cursor) {
+                self.queue_modern_xml(COMMAND_ALARM_EVENT_LIST, &xml, 0)?;
+            }
         }
         Ok(())
     }

@@ -927,8 +927,9 @@
 						<div
 							class="mt-2 grid gap-px overflow-hidden border-y border-hairline bg-hairline lg:grid-cols-3 sm:grid-cols-2"
 						>
-							{#each filteredDomains as domain (domain.domain_id)}{@const ownership =
-									domainOwnershipSummary(domain)}<a
+							{#each filteredDomains as domain (domain.domain_id)}{const ownership = $derived(
+									domainOwnershipSummary(domain)
+								)}<a
 									href={domain.owner_path}
 									title={ownership.diagnostic}
 									class="bg-background p-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

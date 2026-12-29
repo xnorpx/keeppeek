@@ -265,6 +265,12 @@ impl WebhookProvider {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(WEBHOOK_TIMEOUT))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
@@ -366,6 +372,12 @@ impl PushoverProvider {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(timeout))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),

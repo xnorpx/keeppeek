@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use digest_auth::{Algorithm, AlgorithmType, AuthContext, AuthorizationHeader, Qop};
+use digest_auth::{Algorithm, AlgorithmType, AuthContext, AuthorizationHeader, HttpMethod, Qop};
 use subtle::ConstantTimeEq;
 
 use super::{CapturedRequest, IO_TIMEOUT, PULL_WAIT_MAX, Shared, soap};
@@ -20,7 +20,16 @@ pub(super) fn handle(mut socket: TcpStream, shared: &Shared) -> anyhow::Result<(
     shared.capture(request.clone());
     let reply = if request.authenticated {
         let scripted = shared.state.lock().unwrap().responses.pop_front();
-        scripted.unwrap_or_else(|| soap::route(&request, shared))
+        scripted.unwrap_or_else(|| {
+            if request.method == "GET"
+                && request.target == "/onvif/snapshot.jpg"
+                && !shared.snapshot_jpeg.is_empty()
+            {
+                Reply::http(200, "image/jpeg", &shared.snapshot_jpeg)
+            } else {
+                soap::route(&request, shared)
+            }
+        })
     } else {
         Reply::raw(format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"fake-onvif\", nonce=\"{NONCE}\", algorithm=MD5, qop=\"auth\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes())
     };
@@ -172,8 +181,14 @@ fn authenticate(request: &CapturedRequest, shared: &Shared) -> bool {
     let Ok(mut auth) = AuthorizationHeader::parse(value) else {
         return false;
     };
-    if request.method != "POST"
-        || auth.realm != "fake-onvif"
+    let http_method = match request.method.as_str() {
+        "POST" => HttpMethod::POST,
+        "GET" if request.target == "/onvif/snapshot.jpg" && !shared.snapshot_jpeg.is_empty() => {
+            HttpMethod::GET
+        }
+        _ => return false,
+    };
+    if auth.realm != "fake-onvif"
         || auth.nonce != NONCE
         || auth.username != shared.config.username
         || auth.uri != request.target
@@ -187,11 +202,12 @@ fn authenticate(request: &CapturedRequest, shared: &Shared) -> bool {
         return false;
     }
     let supplied = auth.response.clone();
-    auth.digest(&AuthContext::new_post(
+    auth.digest(&AuthContext::new_with_method(
         shared.config.username.as_str(),
         shared.config.password.as_str(),
         request.target.as_str(),
         Some(request.body.as_slice()),
+        http_method,
     ));
     if !bool::from(supplied.as_bytes().ct_eq(auth.response.as_bytes())) {
         return false;
@@ -201,7 +217,11 @@ fn authenticate(request: &CapturedRequest, shared: &Shared) -> bool {
         .expect("validated fake ONVIF client nonce exists");
     let mut state = shared.state.lock().unwrap();
     if state.digest_counts.len() >= 256 && !state.digest_counts.contains_key(&key) {
-        return false;
+        if shared.config.continuous {
+            state.digest_counts.pop_first();
+        } else {
+            return false;
+        }
     }
     let count = state.digest_counts.entry(key).or_default();
     if auth.nc <= *count {

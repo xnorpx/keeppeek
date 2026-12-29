@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-mod relay;
+pub mod relay;
 
 const DOCUMENTS_MAX: usize = 64;
 const DOCUMENT_BYTES_MAX: usize = 1024 * 1024;

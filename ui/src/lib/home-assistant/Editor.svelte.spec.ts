@@ -1,6 +1,7 @@
 import { mount, unmount } from 'svelte';
-import { page } from 'vitest/browser';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import type { SourceChoice } from './connection-manager';
 import Editor from './Editor.svelte';
 
 const mounted: Array<ReturnType<typeof mount>> = [];
@@ -18,7 +19,7 @@ const config = {
 	grid_options: { columns: 12 }
 };
 
-function editor() {
+function editor(cameras: readonly SourceChoice[] = []) {
 	const onchange = vi.fn();
 	const target = document.createElement('div');
 	document.body.append(target);
@@ -29,7 +30,7 @@ function editor() {
 			props: {
 				config,
 				onchange,
-				cameras: [],
+				cameras,
 				message: null,
 				ondiscover: vi.fn()
 			}
@@ -72,5 +73,33 @@ describe('KeepPeek Lovelace visual editor', () => {
 		expect(onchange).toHaveBeenCalledWith({ ...config, token: 'replacement-fixture-key' });
 		expect(target.innerHTML).not.toContain(config.token);
 		expect(target.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('');
+	});
+
+	it('adds all discovered cameras in one click and displays capability pills', async () => {
+		const { onchange, target } = editor([
+			{
+				source_id: 'front-door',
+				title: 'Entrance',
+				available: true,
+				capabilities: {
+					audio: true,
+					twoWayAudio: true,
+					talkbackDuplex: 'half',
+					quickReplies: [],
+					chimes: [],
+					ptz: { supported: true, continuous: true, relative: false, presets: false, zoom: false },
+					privacyActive: false,
+					hasRecording: true
+				}
+			},
+			{ source_id: 'back-yard', title: 'Back yard', available: true }
+		]);
+		expect(target.textContent).toContain('2-Way');
+		expect(target.textContent).toContain('PTZ');
+		await page.getByRole('button', { name: 'Add all cameras' }).click();
+		expect(onchange).toHaveBeenLastCalledWith({
+			...config,
+			sources: [config.sources[0], { source_id: 'back-yard', title: 'Back yard', quality: 'auto' }]
+		});
 	});
 });

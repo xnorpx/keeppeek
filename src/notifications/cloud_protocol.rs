@@ -1,23 +1,28 @@
 //! Compact wire protocols for Keeppeek Service NVR event signals.
 //!
-//! Supports both the canonical 109-byte Ed25519-signed binary format and the bounded
-//! (`<= 256`-byte) media-free JSON relay format. Neither format can carry camera, event, media,
-//! or credential metadata in the body.
+//! Supports the 109-byte Ed25519-signed binary format, the bounded (`<= 256`-byte) v1 media-free
+//! JSON relay format, and the bounded (`<= 80 KiB`) v2 end-to-end encrypted JSON relay format.
 
 use std::fmt;
 
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::Serialize;
 use uuid::Uuid;
 
 /// Protocol version byte for canonical NVR event signals.
 pub const PROTOCOL_VERSION_V1: u8 = 1;
 
+/// Protocol version byte for end-to-end encrypted v2 relay event signals.
+pub const PROTOCOL_VERSION_V2: u8 = 2;
+
 /// Exact byte length of a canonical version 1 signal body.
 pub const CANONICAL_BODY_BYTES: usize = 109;
 
-/// Hard pre-parse ceiling on signal bodies accepted by client or server.
+/// Hard pre-parse ceiling on v1 signal bodies accepted by client or server.
 pub const PRE_PARSE_CEILING_BYTES: usize = 256;
+
+/// Hard byte ceiling on v2 end-to-end encrypted relay JSON signal bodies.
+pub const MAX_V2_RELAY_SIGNAL_BYTES: usize = 80 * 1_024;
 
 /// Prefix length of the unsigned body bytes (`0..45`).
 const UNSIGNED_BODY_BYTES: usize = 45;
@@ -58,11 +63,13 @@ pub struct SignalEnvelope {
     pub signing_key_version: u32,
 }
 
-/// Validation failure returned while parsing or verifying a canonical signal body.
+/// Validation failure returned while parsing or verifying a signal body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalError {
     ExceedsPreParseCeiling,
+    ExceedsMaxSignalSize,
     InvalidLength,
+    JsonEncodingFailed,
     UnsupportedVersion,
     InvalidKeyVersion,
     InvalidTimestamp,
@@ -74,7 +81,9 @@ impl fmt::Display for SignalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
             Self::ExceedsPreParseCeiling => "signal body exceeds 256-byte pre-parse ceiling",
+            Self::ExceedsMaxSignalSize => "signal body exceeds 80 KiB maximum size",
             Self::InvalidLength => "signal body must be exactly 109 bytes",
+            Self::JsonEncodingFailed => "signal JSON encoding failed",
             Self::UnsupportedVersion => "signal protocol version must be 1",
             Self::InvalidKeyVersion => "signal signing key version must be at least 1",
             Self::InvalidTimestamp => {
@@ -89,21 +98,14 @@ impl fmt::Display for SignalError {
 
 impl std::error::Error for SignalError {}
 
-/// Derives an Ed25519 key pair from a 32-byte raw seed.
-pub fn key_pair_from_seed(seed: &[u8; 32]) -> Result<Ed25519KeyPair, SignalError> {
-    Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| SignalError::InvalidSigningKey)
+/// Derives an Ed25519 signing key from a 32-byte raw seed.
+pub fn key_pair_from_seed(seed: &[u8; 32]) -> Result<SigningKey, SignalError> {
+    Ok(SigningKey::from_bytes(seed))
 }
 
 /// Returns the 32-byte Ed25519 public key for a 32-byte raw seed.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> Result<[u8; 32], SignalError> {
-    let key_pair = key_pair_from_seed(seed)?;
-    let bytes = key_pair.public_key().as_ref();
-    let mut public_key = [0_u8; 32];
-    if bytes.len() != public_key.len() {
-        return Err(SignalError::InvalidSigningKey);
-    }
-    public_key.copy_from_slice(bytes);
-    Ok(public_key)
+    Ok(key_pair_from_seed(seed)?.verifying_key().to_bytes())
 }
 
 /// Converts a whole-second Unix timestamp in milliseconds to unsigned seconds.
@@ -122,6 +124,49 @@ struct JsonRelaySignal {
     nvr_id: String,
     cloud_event_id: String,
     issued_at: i64,
+}
+
+#[derive(Serialize)]
+struct JsonRelaySignalV2<'a> {
+    v: u8,
+    nvr_id: String,
+    cloud_event_id: String,
+    issued_at: i64,
+    enc: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blob_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blob_token_sha256: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encrypted_blob: Option<&'a str>,
+}
+
+/// Encodes one bounded (`<= 80 KiB`) v2 end-to-end encrypted JSON relay signal.
+pub fn encode_json_relay_signal_v2(
+    nvr_id: [u8; 16],
+    cloud_event_id: [u8; 16],
+    issued_at_secs: u64,
+    sealed: &super::cloud_e2ee::SealedPushPayload,
+) -> Result<Vec<u8>, SignalError> {
+    let issued_at = i64::try_from(issued_at_secs).map_err(|_| SignalError::InvalidTimestamp)?;
+    let body = serde_json::to_vec(&JsonRelaySignalV2 {
+        v: PROTOCOL_VERSION_V2,
+        nvr_id: Uuid::from_bytes(nvr_id).hyphenated().to_string(),
+        cloud_event_id: Uuid::from_bytes(cloud_event_id).hyphenated().to_string(),
+        issued_at,
+        enc: &sealed.enc_b64url,
+        blob_id: sealed.blob.as_ref().map(|b| b.blob_id.as_str()),
+        blob_token_sha256: sealed.blob.as_ref().map(|b| b.token_sha256_hex.as_str()),
+        encrypted_blob: sealed
+            .blob
+            .as_ref()
+            .map(|b| b.encrypted_blob_b64url.as_str()),
+    })
+    .map_err(|_| SignalError::JsonEncodingFailed)?;
+    if body.len() > MAX_V2_RELAY_SIGNAL_BYTES {
+        return Err(SignalError::ExceedsMaxSignalSize);
+    }
+    Ok(body)
 }
 
 /// Encodes one strictly bounded (`<= 256`-byte) media-free JSON relay signal.
@@ -155,17 +200,11 @@ pub fn sign_signal(
     let key_pair = key_pair_from_seed(seed)?;
     let unsigned = encode_unsigned_body(envelope);
     let transcript = signing_transcript(&unsigned);
-    let signature = key_pair.sign(&transcript);
-    let sig_bytes = signature.as_ref();
-    assert_eq!(
-        sig_bytes.len(),
-        SIGNATURE_BYTES,
-        "Ed25519 signature must be exactly 64 bytes"
-    );
+    let sig_bytes = key_pair.sign(&transcript).to_bytes();
 
     let mut body = [0_u8; CANONICAL_BODY_BYTES];
     body[..UNSIGNED_BODY_BYTES].copy_from_slice(&unsigned);
-    body[UNSIGNED_BODY_BYTES..].copy_from_slice(sig_bytes);
+    body[UNSIGNED_BODY_BYTES..].copy_from_slice(&sig_bytes);
     Ok(body)
 }
 
@@ -219,9 +258,11 @@ pub fn parse_and_verify_signal(
     let mut unsigned = [0_u8; UNSIGNED_BODY_BYTES];
     unsigned.copy_from_slice(&bytes[..UNSIGNED_BODY_BYTES]);
     let transcript = signing_transcript(&unsigned);
-    let public_key = UnparsedPublicKey::new(&ED25519, expected_public_key);
+    let public_key =
+        VerifyingKey::from_bytes(expected_public_key).map_err(|_| SignalError::InvalidSignature)?;
+    let signature = Signature::from_bytes(&parsed.signature);
     public_key
-        .verify(&transcript, &parsed.signature)
+        .verify_strict(&transcript, &signature)
         .map_err(|_| SignalError::InvalidSignature)?;
     Ok(parsed)
 }
@@ -291,9 +332,9 @@ mod tests {
 
         // A signature over raw unsigned bytes without the domain separator must fail.
         let key_pair = key_pair_from_seed(&FIXED_SEED).unwrap();
-        let raw_sig = key_pair.sign(&body[..UNSIGNED_BODY_BYTES]);
+        let raw_sig = key_pair.sign(&body[..UNSIGNED_BODY_BYTES]).to_bytes();
         let mut without_domain = body;
-        without_domain[UNSIGNED_BODY_BYTES..].copy_from_slice(raw_sig.as_ref());
+        without_domain[UNSIGNED_BODY_BYTES..].copy_from_slice(&raw_sig);
         assert_eq!(
             parse_and_verify_signal(&without_domain, &public_key),
             Err(SignalError::InvalidSignature)

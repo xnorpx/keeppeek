@@ -706,10 +706,10 @@
 									{:else}
 										<ul class="divide-y divide-hairline rounded-sm border border-hairline">
 											{#each orderedCameras as camera (camera.id)}
-												{@const targetId = targetsBySource.get(camera.id) ?? null}
-												{@const override = targetId
-													? (selectedProfile.cameras[targetId] ?? {})
-													: {}}
+												{const targetId = $derived(targetsBySource.get(camera.id) ?? null)}
+												{const override = $derived(
+													targetId ? (selectedProfile.cameras[targetId] ?? {}) : {}
+												)}
 												<li
 													class="grid gap-3 p-3 md:grid-cols-[minmax(9rem,1fr)_repeat(4,minmax(8rem,1fr))]"
 												>

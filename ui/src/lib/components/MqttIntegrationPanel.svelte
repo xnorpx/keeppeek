@@ -252,11 +252,16 @@
 			>
 				<div class="flex items-center gap-2.5">
 					<span
-						class:!bg-healthy={integration.status.state === 'connected'}
-						class:!bg-activity={integration.status.state === 'connecting'}
-						class:!bg-destructive={integration.status.state === 'degraded' ||
-							integration.status.state === 'outbox_full'}
-						class="size-2 shrink-0 rounded-full bg-text-faint"
+						class={[
+							'size-2 shrink-0 rounded-full bg-text-faint',
+							{
+								'!bg-healthy': integration.status.state === 'connected',
+								'!bg-activity': integration.status.state === 'connecting',
+								'!bg-destructive':
+									integration.status.state === 'degraded' ||
+									integration.status.state === 'outbox_full'
+							}
+						]}
 					></span>
 					<h3 id="mqtt-integration-heading" class="text-lg leading-[22px] font-semibold">MQTT 5</h3>
 				</div>

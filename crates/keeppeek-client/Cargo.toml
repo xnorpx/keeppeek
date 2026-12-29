@@ -1,0 +1,30 @@
+[package]
+name = "keeppeek-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "keeppeek_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "keeppeek-client"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.6", default-features = false, features = [
+  "std",
+  "derive",
+  "help",
+  "usage",
+] }
+serde = { workspace = true, features = ["derive"] }
+ureq = { workspace = true, features = ["native-tls"] }
+
+[lints]
+workspace = true

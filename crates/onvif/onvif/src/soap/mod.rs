@@ -3,9 +3,9 @@ pub mod client;
 #[cfg(test)]
 mod tests;
 
+use crate::xml_tree::{Element, Namespace, XMLNode, parse_soap_element, write_soap_element};
 use auth::username_token::UsernameToken;
-use schema::soap_envelope;
-use xmltree::{Element, Namespace, XMLNode};
+use schema::{soap_envelope, transport::XmlDeserialize};
 
 const SOAP_URI: &str = "http://www.w3.org/2003/05/soap-envelope";
 
@@ -76,17 +76,14 @@ pub fn unsoap(xml: &str) -> Result<String, Error> {
 }
 
 fn parse(xml: &str) -> Result<Element, Error> {
-    Element::parse(xml.as_bytes()).map_err(|_| Error::ParseError)
+    parse_soap_element(xml).map_err(|()| Error::ParseError)
 }
 
 fn xml_element_to_string(el: &Element) -> Result<String, Error> {
-    let mut out = vec![];
-    el.write(&mut out)
-        .map_err(|_| Error::InternalError("Could not write XML element".to_string()))?;
-    String::from_utf8(out).map_err(|e| Error::InternalError(e.to_string()))
+    write_soap_element(el).map_err(Error::InternalError)
 }
 
 fn deserialize_fault(envelope: &Element) -> Result<soap_envelope::Fault, Error> {
     let string = xml_element_to_string(envelope)?;
-    yaserde::de::from_str(&string).map_err(|error| Error::InternalError(error.to_string()))
+    soap_envelope::Fault::from_xml(&string).map_err(Error::InternalError)
 }

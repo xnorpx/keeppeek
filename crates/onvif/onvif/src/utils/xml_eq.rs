@@ -1,14 +1,13 @@
+use ::xml::reader::{Error, EventReader, XmlEvent};
+
 pub fn assert_xml_eq(actual: &str, expected: &str) {
-    for (a, e) in without_whitespaces(actual).zip(without_whitespaces(expected)) {
-        assert_eq!(a, e);
-    }
+    let actual_events: Vec<_> = without_whitespaces(actual).collect();
+    let expected_events: Vec<_> = without_whitespaces(expected).collect();
+    assert_eq!(actual_events, expected_events);
 }
 
-fn without_whitespaces(
-    expected: &str,
-) -> impl Iterator<Item = Result<yaserde::__xml::reader::XmlEvent, yaserde::__xml::reader::Error>> + '_
-{
-    yaserde::__xml::EventReader::new(expected.as_bytes())
+fn without_whitespaces(expected: &str) -> impl Iterator<Item = Result<XmlEvent, Error>> + '_ {
+    EventReader::new(expected.as_bytes())
         .into_iter()
-        .filter(|e| !matches!(e, Ok(yaserde::__xml::reader::XmlEvent::Whitespace(_))))
+        .filter(|e| !matches!(e, Ok(XmlEvent::Whitespace(_))))
 }

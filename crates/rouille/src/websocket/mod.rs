@@ -70,7 +70,7 @@ pub use self::websocket::SendError;
 pub use self::websocket::Websocket;
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
-use sha1_smol::Sha1;
+use sha1::{Digest, Sha1};
 use std::borrow::Cow;
 use std::error;
 use std::fmt;
@@ -244,5 +244,5 @@ fn convert_key(input: &str) -> String {
     sha1.update(input.as_bytes());
     sha1.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
 
-    BASE64_STANDARD.encode(sha1.digest().bytes())
+    BASE64_STANDARD.encode(sha1.finalize())
 }

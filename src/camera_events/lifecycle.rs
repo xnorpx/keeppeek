@@ -195,7 +195,45 @@ impl Tracker {
         Ok(changes)
     }
 
+    pub(super) fn live_hint_from_notification(
+        &self,
+        notification: &Notification,
+        received: Instant,
+        received_ms: i64,
+    ) -> Option<(&'static str, bool)> {
+        let observation = self
+            .prepare_notification_unfiltered(notification, received, received_ms)
+            .ok()??;
+        let kind = observation.kind?.as_str();
+        let active = match observation.action {
+            Action::Active | Action::Initialized(true) => true,
+            Action::End | Action::Initialized(false) => false,
+            _ => return None,
+        };
+        Some((kind, active))
+    }
+
     fn prepare_notification(
+        &self,
+        notification: &Notification,
+        received: Instant,
+        received_ms: i64,
+    ) -> anyhow::Result<Option<Observation>> {
+        let Some(observation) =
+            self.prepare_notification_unfiltered(notification, received, received_ms)?
+        else {
+            return Ok(None);
+        };
+        if observation.kind == Some(Kind::Motion)
+            && !self.record_motion
+            && !matches!(observation.action, Action::End | Action::Initialized(false))
+        {
+            return Ok(None);
+        }
+        Ok(Some(observation))
+    }
+
+    fn prepare_notification_unfiltered(
         &self,
         notification: &Notification,
         received: Instant,
@@ -235,12 +273,6 @@ impl Tracker {
         observation.kind = observation
             .kind
             .map(|kind| self.retained_kind(&observation.key, kind));
-        if observation.kind == Some(Kind::Motion)
-            && !self.record_motion
-            && !matches!(observation.action, Action::End | Action::Initialized(false))
-        {
-            return Ok(None);
-        }
         Ok(Some(observation))
     }
 
@@ -601,6 +633,9 @@ impl Tracker {
             icon_key: event_icon(None, kind.as_str()).key.to_owned(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         }
     }
 

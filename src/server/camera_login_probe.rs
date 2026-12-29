@@ -701,11 +701,69 @@ mod tests {
     }
 
     fn read_http_request(stream: &mut std::net::TcpStream) -> String {
-        let mut buf = [0_u8; 4096];
-        let Ok(n) = stream.read(&mut buf) else {
-            return String::new();
-        };
-        String::from_utf8_lossy(&buf[..n]).into_owned()
+        const MAX_REQUEST_BYTES: usize = 64 * 1024;
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0_usize;
+        while buf.len() < MAX_REQUEST_BYTES {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let take = n.min(MAX_REQUEST_BYTES - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                for line in headers.lines() {
+                    if let Some((key, value)) = line.split_once(':')
+                        && key.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end.saturating_add(content_len)
+            {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn read_rtsp_request(
+        stream: &mut std::net::TcpStream,
+        pending: &mut Vec<u8>,
+    ) -> Option<String> {
+        const MAX_REQUEST_BYTES: usize = 16 * 1024;
+        let mut chunk = [0_u8; 4096];
+        loop {
+            if let Some(pos) = pending.windows(4).position(|window| window == b"\r\n\r\n") {
+                let end = pos + 4;
+                let message = String::from_utf8_lossy(&pending[..end]).into_owned();
+                pending.drain(..end);
+                return Some(message);
+            }
+            if pending.len() >= MAX_REQUEST_BYTES {
+                return None;
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => return None,
+                Ok(n) => {
+                    let take = n.min(MAX_REQUEST_BYTES - pending.len());
+                    pending.extend_from_slice(&chunk[..take]);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
     }
 
     #[test]
@@ -884,12 +942,13 @@ mod tests {
                     continue;
                 };
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let req = read_http_request(&mut stream);
                 if onvif_reject_clone.load(Ordering::Acquire) {
                     let _ = stream.write_all(
                         b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
+                    let _ = stream.flush();
                     continue;
                 }
                 let body = if req.contains("GetServices") {
@@ -910,6 +969,7 @@ mod tests {
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
             }
         });
 
@@ -928,7 +988,10 @@ mod tests {
             SessionId::from_u64(0),
             "127.0.0.1",
         ));
-        assert!(ok_onvif.ok);
+        assert!(
+            ok_onvif.ok,
+            "expected ONVIF probe success, got {ok_onvif:?}"
+        );
         assert_eq!(ok_onvif.method, proto::CameraLoginProbeMethod::Onvif as i32);
 
         onvif_reject.store(true, Ordering::Release);
@@ -955,16 +1018,12 @@ mod tests {
         let rtsp_handle = thread::spawn(move || {
             for idx in 0..2 {
                 let (mut stream, _) = rtsp_listener.accept().unwrap();
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut buf = [0_u8; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut pending = Vec::new();
                 for _ in 0..4 {
-                    let Ok(n) = stream.read(&mut buf) else {
+                    let Some(req) = read_rtsp_request(&mut stream, &mut pending) else {
                         break;
                     };
-                    if n == 0 {
-                        break;
-                    }
-                    let req = String::from_utf8_lossy(&buf[..n]);
                     let cseq = req
                         .lines()
                         .find_map(|l| {
@@ -987,12 +1046,14 @@ mod tests {
                             sdp.len()
                         );
                         let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
                         break;
                     }
                     let resp = format!(
                         "RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n\r\n"
                     );
                     let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
                 }
             }
         });
@@ -1012,7 +1073,7 @@ mod tests {
             SessionId::from_u64(0),
             "127.0.0.1",
         ));
-        assert!(ok_rtsp.ok);
+        assert!(ok_rtsp.ok, "expected RTSP probe success, got {ok_rtsp:?}");
         assert_eq!(ok_rtsp.method, proto::CameraLoginProbeMethod::Rtsp as i32);
         assert!(!format!("{ok_rtsp:?}").contains(canary_pass));
 

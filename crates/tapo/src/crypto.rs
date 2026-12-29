@@ -2,15 +2,14 @@
 
 use std::fmt;
 
-use aws_lc_rs::cipher::{
-    AES_128, DecryptionContext, EncryptionContext, PaddedBlockDecryptingKey,
-    PaddedBlockEncryptingKey, UnboundCipherKey,
+use aes::{
+    Aes128Dec, Aes128Enc,
+    cipher::{BlockDecrypt as _, BlockEncrypt as _, KeyInit as _},
 };
-use aws_lc_rs::iv::{FixedLength, IV_LEN_128_BIT};
 use md5::{Digest as _, Md5};
 use sha1::Sha1;
 use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use subtle::{ConstantTimeEq, ConstantTimeGreater};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::credentials::MediaSecret;
@@ -603,22 +602,36 @@ fn encrypt_aes_128_cbc_pkcs7(
     iv: &[u8; 16],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    assert!(key.len() == AES_BLOCK_SIZE && iv.len() == AES_BLOCK_SIZE);
-    let unbound = UnboundCipherKey::new(&AES_128, key)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?;
-    let cipher = PaddedBlockEncryptingKey::cbc_pkcs7(unbound)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?;
-    let mut buf = Vec::with_capacity(plaintext.len() + AES_BLOCK_SIZE);
-    buf.extend_from_slice(plaintext);
-    let ctx = EncryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(*iv));
-    cipher
-        .less_safe_encrypt(&mut buf, ctx)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?;
     assert!(
-        !buf.is_empty() && buf.len().is_multiple_of(AES_BLOCK_SIZE),
+        key.len() == AES_BLOCK_SIZE && iv.len() == AES_BLOCK_SIZE,
+        "AES-128-CBC requires 16-byte key and IV"
+    );
+    let pad_len = AES_BLOCK_SIZE - (plaintext.len() % AES_BLOCK_SIZE);
+    let pad_byte = u8::try_from(pad_len).expect("PKCS#7 padding length fits in 1..=16");
+    let total_len = plaintext
+        .len()
+        .checked_add(pad_len)
+        .ok_or_else(|| Error::new(ErrorKind::MalformedResponse))?;
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(plaintext);
+    out.resize(total_len, pad_byte);
+
+    let cipher = Aes128Enc::new(key.into());
+    let mut prev = *iv;
+    let (blocks, remainder) = out.as_chunks_mut::<AES_BLOCK_SIZE>();
+    assert!(remainder.is_empty(), "PKCS#7 buffer must align to 16 bytes");
+    for block in blocks {
+        for (byte, &mask) in block.iter_mut().zip(&prev) {
+            *byte ^= mask;
+        }
+        cipher.encrypt_block(block.into());
+        prev = *block;
+    }
+    assert!(
+        !out.is_empty() && out.len().is_multiple_of(AES_BLOCK_SIZE),
         "PKCS#7 ciphertext must be a nonzero multiple of 16 bytes"
     );
-    Ok(buf)
+    Ok(out)
 }
 
 fn decrypt_aes_128_cbc_pkcs7(
@@ -629,18 +642,42 @@ fn decrypt_aes_128_cbc_pkcs7(
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(AES_BLOCK_SIZE) {
         return Err(Error::new(ErrorKind::MalformedResponse));
     }
-    let unbound = UnboundCipherKey::new(&AES_128, key)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?;
-    let cipher = PaddedBlockDecryptingKey::cbc_pkcs7(unbound)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?;
+    let cipher = Aes128Dec::new(key.into());
     let mut buf = ciphertext.to_vec();
-    let ctx = DecryptionContext::Iv128(FixedLength::<IV_LEN_128_BIT>::from(*iv));
-    let plain_len = cipher
-        .decrypt(&mut buf, ctx)
-        .map_err(|_| Error::new(ErrorKind::MalformedResponse))?
-        .len();
+    let mut prev = *iv;
+    let (blocks, remainder) = buf.as_chunks_mut::<AES_BLOCK_SIZE>();
+    assert!(remainder.is_empty(), "validated 16-byte block alignment");
+    for block in blocks {
+        let next_prev = *block;
+        cipher.decrypt_block(block.into());
+        for (byte, &mask) in block.iter_mut().zip(&prev) {
+            *byte ^= mask;
+        }
+        prev = next_prev;
+    }
+    let plain_len = validate_pkcs7_unpad_len(&buf).ok_or_else(|| {
+        buf.zeroize();
+        Error::new(ErrorKind::MalformedResponse)
+    })?;
     buf.truncate(plain_len);
     Ok(buf)
+}
+
+fn validate_pkcs7_unpad_len(buf: &[u8]) -> Option<usize> {
+    assert!(
+        !buf.is_empty() && buf.len().is_multiple_of(AES_BLOCK_SIZE),
+        "PKCS#7 buffer must contain at least one 16-byte block"
+    );
+    let last_block = &buf[buf.len() - AES_BLOCK_SIZE..];
+    let pad_byte = last_block[AES_BLOCK_SIZE - 1];
+    let block_size_u8 = u8::try_from(AES_BLOCK_SIZE).expect("block size fits in u8");
+    let mut pad_ok = !pad_byte.ct_eq(&0) & !pad_byte.ct_gt(&block_size_u8);
+    for (idx, &byte) in last_block.iter().enumerate() {
+        let dist = u8::try_from(AES_BLOCK_SIZE - idx).expect("block offset fits in u8");
+        let is_pad = !dist.ct_gt(&pad_byte);
+        pad_ok &= (!is_pad) | byte.ct_eq(&pad_byte);
+    }
+    bool::from(pad_ok).then(|| buf.len() - usize::from(pad_byte))
 }
 
 fn upper_hex(bytes: &[u8]) -> Zeroizing<String> {
@@ -655,4 +692,49 @@ fn upper_hex(bytes: &[u8]) -> Zeroizing<String> {
 
 fn constant_time_str_eq(lhs: &str, rhs: &str) -> bool {
     lhs.len() == rhs.len() && bool::from(lhs.as_bytes().ct_eq(rhs.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes_128_cbc_pkcs7_matches_nist_sp800_38a_and_rejects_bad_padding() {
+        let key = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        let iv = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ];
+        let block1 = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a,
+        ];
+        let expected_c1 = [
+            0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9,
+            0x19, 0x7d,
+        ];
+        let ct = encrypt_aes_128_cbc_pkcs7(&key, &iv, &block1).unwrap();
+        assert_eq!(ct.len(), 32);
+        assert_eq!(&ct[..16], &expected_c1);
+        assert_eq!(decrypt_aes_128_cbc_pkcs7(&key, &iv, &ct).unwrap(), block1);
+
+        for len in [0_usize, 1, 15, 16, 17, 31, 32, 63, 64] {
+            let plain: Vec<u8> = (0..len)
+                .map(|i| u8::try_from((i * 29 + 7) & 0xff).unwrap())
+                .collect();
+            let enc = encrypt_aes_128_cbc_pkcs7(&key, &iv, &plain).unwrap();
+            assert_eq!(decrypt_aes_128_cbc_pkcs7(&key, &iv, &enc).unwrap(), plain);
+        }
+
+        assert!(decrypt_aes_128_cbc_pkcs7(&key, &iv, &[]).is_err());
+        assert!(decrypt_aes_128_cbc_pkcs7(&key, &iv, &[0_u8; 15]).is_err());
+        assert!(validate_pkcs7_unpad_len(&[0_u8; 16]).is_none());
+        assert!(validate_pkcs7_unpad_len(&[17_u8; 16]).is_none());
+        let mut mismatch = [4_u8; 16];
+        mismatch[13] = 3;
+        assert!(validate_pkcs7_unpad_len(&mismatch).is_none());
+    }
 }

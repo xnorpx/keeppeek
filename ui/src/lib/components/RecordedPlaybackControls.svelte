@@ -151,8 +151,8 @@
 
 {#snippet frameButtons()}
 	{#each [-1, 1] as direction (direction)}
-		{@const previous = direction === -1}
-		{@const label = previous ? 'Previous recorded frame' : 'Next recorded frame'}
+		{const previous = $derived(direction === -1)}
+		{const label = $derived(previous ? 'Previous recorded frame' : 'Next recorded frame')}
 		<Button
 			variant="outline"
 			size="icon"

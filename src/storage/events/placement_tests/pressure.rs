@@ -1,10 +1,9 @@
-use super::{encode_jpeg, fixture, image_event, store};
+use super::{RgbFrame, encode_jpeg, fixture, image_event, store};
 use crate::storage::catalog::{
     CatalogEventKeyframeLink, CatalogFragment, CatalogKeyframe, CatalogRecording,
     RecordingCatalogHandle,
     locations::{Reply, Request},
 };
-use image::DynamicImage;
 use std::{fs, path::Path};
 
 fn recording(handle: &RecordingCatalogHandle, root: &Path, id: &str) -> anyhow::Result<()> {
@@ -56,7 +55,7 @@ fn image_pressure_rejects_late_protected_association_and_preserves_existing_link
 -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication", image_event("event", &jpeg), &jpeg)?;
     let path = events.thumbnail_path("front-door", "event")?.unwrap();
     let handle = catalog.handle();
@@ -95,7 +94,7 @@ fn image_pressure_rejects_late_protected_association_and_preserves_existing_link
 fn image_pressure_skips_an_image_linked_to_a_protected_recording() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication", image_event("event", &jpeg), &jpeg)?;
     let path = events.thumbnail_path("front-door", "event")?.unwrap();
     let handle = catalog.handle();
@@ -123,7 +122,7 @@ fn image_pressure_skips_an_image_linked_to_a_protected_recording() -> anyhow::Re
 fn admitted_image_pressure_rejects_a_linked_recording_protection_upgrade() -> anyhow::Result<()> {
     let (root, catalog, config) = fixture(1024 * 1024, true)?;
     let events = store(&catalog, &config)?;
-    let jpeg = encode_jpeg(&DynamicImage::new_rgb8(24, 16))?;
+    let jpeg = encode_jpeg(&RgbFrame::solid(24, 16, [0, 0, 0]))?;
     events.commit_published_image("publication", image_event("event", &jpeg), &jpeg)?;
     let path = events.thumbnail_path("front-door", "event")?.unwrap();
     let handle = catalog.handle();

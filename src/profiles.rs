@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::cameras::CameraRecordingMode;
 
 pub const MAX_PROFILES: usize = 32;
-pub const MAX_PROFILE_TARGETS: usize = 127;
+pub const MAX_PROFILE_TARGETS: usize = keeppeek_media_core::privacy::MAX_PROFILE_TARGETS;
 const MAX_PROFILE_ID_BYTES: usize = 128;
 const MAX_PROFILE_NAME_BYTES: usize = 80;
 const MAX_CAMERA_ID_BYTES: usize = 256;

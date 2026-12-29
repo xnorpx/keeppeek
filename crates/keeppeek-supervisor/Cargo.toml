@@ -13,7 +13,7 @@ name = "keeppeek-supervisor"
 path = "src/bin/keeppeek-supervisor.rs"
 
 [dependencies]
-aws-lc-rs = { workspace = true }
+ed25519-dalek = { workspace = true }
 clap = { version = "4.6.6", default-features = false, features = [
   "std",
   "derive",
@@ -25,6 +25,7 @@ rallocator = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = "0.11"
+subtle = { workspace = true }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ureq = { workspace = true, features = ["native-tls"] }
@@ -34,7 +35,7 @@ url = { workspace = true }
 rustix = { version = "=1.1.6", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = [
+windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",

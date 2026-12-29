@@ -1,12 +1,15 @@
 //! E2E Ed25519 authentication, TURN URI SSRF guard, and per-credential rate limiting.
 
 use super::protocol::E2eAuth;
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use ed25519_dalek::{
+    Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey,
+    pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _},
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL},
 };
+use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -24,21 +27,22 @@ const MAX_RATE_BUCKETS: usize = 128;
 /// Loads an Ed25519 PKCS#8 keypair from Base64, or generates a fresh one.
 pub fn load_or_generate_ed25519_keypair(
     existing_b64: Option<&str>,
-) -> anyhow::Result<(Ed25519KeyPair, Zeroizing<String>, String)> {
+) -> anyhow::Result<(SigningKey, Zeroizing<String>, String)> {
     if let Some(raw) = existing_b64 {
         let pkcs8 = Zeroizing::new(BASE64.decode(raw.trim())?);
-        let kp = Ed25519KeyPair::from_pkcs8(&pkcs8)
+        let kp = SigningKey::from_pkcs8_der(&pkcs8)
             .map_err(|_| anyhow::anyhow!("invalid stored Ed25519 PKCS#8 key"))?;
-        let pub_b64 = BASE64.encode(kp.public_key().as_ref());
+        let pub_b64 = BASE64.encode(kp.verifying_key().to_bytes());
         return Ok((kp, Zeroizing::new(raw.trim().to_owned()), pub_b64));
     }
-    let rng = SystemRandom::new();
-    let doc = Ed25519KeyPair::generate_pkcs8(&rng)
-        .map_err(|_| anyhow::anyhow!("failed to generate Ed25519 keypair"))?;
-    let kp = Ed25519KeyPair::from_pkcs8(doc.as_ref())
-        .map_err(|_| anyhow::anyhow!("failed to parse generated Ed25519 keypair"))?;
-    let priv_b64 = Zeroizing::new(BASE64.encode(doc.as_ref()));
-    let pub_b64 = BASE64.encode(kp.public_key().as_ref());
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::rng().fill(&mut *seed);
+    let kp = SigningKey::from_bytes(&seed);
+    let doc = kp
+        .to_pkcs8_der()
+        .map_err(|_| anyhow::anyhow!("failed to encode Ed25519 PKCS#8 key"))?;
+    let priv_b64 = Zeroizing::new(BASE64.encode(doc.as_bytes()));
+    let pub_b64 = BASE64.encode(kp.verifying_key().to_bytes());
     Ok((kp, priv_b64, pub_b64))
 }
 
@@ -74,7 +78,7 @@ pub fn decode_base64_flexible(raw: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Signs `"keeppeek.pair.claim.v1\0" || normalized_code || "\0" || nvr_id || "\0" || ts`.
 #[must_use]
-pub fn sign_pair_claim(keypair: &Ed25519KeyPair, code: &str, nvr_id: &str, ts: i64) -> String {
+pub fn sign_pair_claim(keypair: &SigningKey, code: &str, nvr_id: &str, ts: i64) -> String {
     let ts_text = ts.to_string();
     let mut msg = Vec::with_capacity(
         PAIR_CLAIM_DOMAIN.len() + code.len() + 1 + nvr_id.len() + 1 + ts_text.len(),
@@ -85,13 +89,13 @@ pub fn sign_pair_claim(keypair: &Ed25519KeyPair, code: &str, nvr_id: &str, ts: i
     msg.extend_from_slice(nvr_id.as_bytes());
     msg.push(0);
     msg.extend_from_slice(ts_text.as_bytes());
-    BASE64.encode(keypair.sign(&msg).as_ref())
+    BASE64.encode(keypair.sign(&msg).to_bytes())
 }
 
 /// Signs `"keeppeek.nvr.refresh.v1\0" || nvr_id || "\0" || ts || "\0" || nonce_16b`.
 #[must_use]
 pub fn sign_nvr_refresh(
-    keypair: &Ed25519KeyPair,
+    keypair: &SigningKey,
     nvr_id: &str,
     ts: i64,
     nonce_16b: &[u8; 16],
@@ -106,13 +110,13 @@ pub fn sign_nvr_refresh(
     msg.extend_from_slice(ts_text.as_bytes());
     msg.push(0);
     msg.extend_from_slice(nonce_16b);
-    BASE64.encode(keypair.sign(&msg).as_ref())
+    BASE64.encode(keypair.sign(&msg).to_bytes())
 }
 
 /// Signs `"keeppeek.relay-answer.v1\0" || nvr_id || session_id || sha256(sdp_answer)`.
 #[must_use]
 pub fn sign_answer(
-    keypair: &Ed25519KeyPair,
+    keypair: &SigningKey,
     nvr_id: &str,
     session_id: &str,
     sdp_answer: &str,
@@ -123,7 +127,7 @@ pub fn sign_answer(
     msg.extend_from_slice(nvr_id.as_bytes());
     msg.extend_from_slice(session_id.as_bytes());
     msg.extend_from_slice(&Sha256::digest(sdp_answer.as_bytes()));
-    BASE64.encode(keypair.sign(&msg).as_ref())
+    BASE64.encode(keypair.sign(&msg).to_bytes())
 }
 
 /// Verifies `e2e_auth` against a registered paired mobile Ed25519 public key.
@@ -140,7 +144,16 @@ pub fn verify_offer_e2e_auth(
         skew <= E2E_MAX_CLOCK_SKEW_SECS as u64,
         "e2e_auth timestamp outside ±{E2E_MAX_CLOCK_SKEW_SECS}s skew window"
     );
-    let sig = decode_base64_flexible(&auth.sig)?;
+    let sig_bytes = decode_base64_flexible(&auth.sig)?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("e2e_auth Ed25519 signature must be 64 bytes"))?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let pub_arr: [u8; 32] = pubkey_bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Ed25519 public key must be 32 bytes"))?;
+    let key = VerifyingKey::from_bytes(&pub_arr)
+        .map_err(|_| anyhow::anyhow!("invalid Ed25519 public key"))?;
     let mut msg =
         Vec::with_capacity(RELAY_OFFER_DOMAIN.len() + nvr_id.len() + session_id.len() + 64);
     msg.extend_from_slice(RELAY_OFFER_DOMAIN);
@@ -148,7 +161,6 @@ pub fn verify_offer_e2e_auth(
     msg.extend_from_slice(session_id.as_bytes());
     msg.extend_from_slice(auth.ts.to_string().as_bytes());
     msg.extend_from_slice(&Sha256::digest(sdp_offer.as_bytes()));
-    let key = UnparsedPublicKey::new(&ED25519, pubkey_bytes);
     key.verify(&msg, &sig)
         .map_err(|_| anyhow::anyhow!("e2e_auth Ed25519 signature verification failed"))
 }
@@ -272,7 +284,7 @@ mod tests {
     #[test]
     fn e2e_auth_accepts_valid_and_rejects_skew_or_tamper() {
         let (kp, _, _) = load_or_generate_ed25519_keypair(None).unwrap();
-        let pubkey = kp.public_key().as_ref();
+        let pub_bytes = kp.verifying_key().to_bytes();
         let ts = 1_765_000_000i64;
         let offer = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n";
 
@@ -282,49 +294,65 @@ mod tests {
         msg.extend_from_slice(b"sess-1");
         msg.extend_from_slice(ts.to_string().as_bytes());
         msg.extend_from_slice(&Sha256::digest(offer.as_bytes()));
-        let sig = BASE64.encode(kp.sign(&msg).as_ref());
+        let sig = BASE64.encode(kp.sign(&msg).to_bytes());
         let auth = E2eAuth {
             key_id: "mob-1".to_owned(),
             ts,
             sig,
         };
 
-        assert!(verify_offer_e2e_auth(pubkey, "nvr-1", "sess-1", offer, &auth, ts + 30).is_ok());
-        assert!(verify_offer_e2e_auth(pubkey, "nvr-1", "sess-1", offer, &auth, ts + 61).is_err());
-        assert!(verify_offer_e2e_auth(pubkey, "nvr-1", "sess-1", "tampered", &auth, ts).is_err());
+        assert!(verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth, ts + 30).is_ok());
+        assert!(
+            verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth, ts + 61).is_err()
+        );
+        assert!(
+            verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", "tampered", &auth, ts).is_err()
+        );
 
-        let sig_url = BASE64_URL.encode(kp.sign(&msg).as_ref());
+        let sig_url = BASE64_URL.encode(kp.sign(&msg).to_bytes());
         let auth_url = E2eAuth {
             key_id: "mob-1".to_owned(),
             ts,
             sig: sig_url,
         };
-        assert!(verify_offer_e2e_auth(pubkey, "nvr-1", "sess-1", offer, &auth_url, ts).is_ok());
+        assert!(verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth_url, ts).is_ok());
     }
 
     #[test]
     fn pair_claim_and_refresh_transcripts_use_null_delimiters() {
         let (kp, _, _) = load_or_generate_ed25519_keypair(None).unwrap();
-        let pubkey = UnparsedPublicKey::new(&ED25519, kp.public_key().as_ref());
+        let pubkey = kp.verifying_key();
         let code = normalize_pairing_code("k7p4-oix2").unwrap();
         assert_eq!(code, "K7P401X2");
-        let claim_sig = BASE64
+        let claim_sig: [u8; 64] = BASE64
             .decode(sign_pair_claim(&kp, &code, "nvr-1", 42))
+            .unwrap()
+            .try_into()
             .unwrap();
         let mut expected_claim = Vec::new();
         expected_claim.extend_from_slice(PAIR_CLAIM_DOMAIN);
         expected_claim.extend_from_slice(b"K7P401X2\0nvr-1\042");
-        assert!(pubkey.verify(&expected_claim, &claim_sig).is_ok());
+        assert!(
+            pubkey
+                .verify(&expected_claim, &Signature::from_bytes(&claim_sig))
+                .is_ok()
+        );
 
         let nonce = [7u8; 16];
-        let refresh_sig = BASE64
+        let refresh_sig: [u8; 64] = BASE64
             .decode(sign_nvr_refresh(&kp, "nvr-1", 99, &nonce))
+            .unwrap()
+            .try_into()
             .unwrap();
         let mut expected_refresh = Vec::new();
         expected_refresh.extend_from_slice(NVR_REFRESH_DOMAIN);
         expected_refresh.extend_from_slice(b"nvr-1\099\0");
         expected_refresh.extend_from_slice(&nonce);
-        assert!(pubkey.verify(&expected_refresh, &refresh_sig).is_ok());
+        assert!(
+            pubkey
+                .verify(&expected_refresh, &Signature::from_bytes(&refresh_sig))
+                .is_ok()
+        );
     }
 
     #[test]

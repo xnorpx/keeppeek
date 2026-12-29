@@ -8,7 +8,6 @@ use crate::homekit::{
     media::MediaSlotManager,
     state::{HomeKitStateError, HomeKitStateStore},
 };
-use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hap_video::{
     http::{
@@ -32,6 +31,7 @@ use hap_video::{
     pairings::{Pairings, PairingsInput, PairingsOutput, PairingsStoreResult},
     record::{DecodeResult, RecordDecoder, RecordEncoder, SessionKeys},
 };
+use rand::{TryRng as _, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -1761,20 +1761,21 @@ fn decode_base64_value(value: &serde_json::Value) -> Option<Vec<u8>> {
 }
 
 fn random_pair_setup_material() -> anyhow::Result<([u8; 16], [u8; 32])> {
-    let rng = SystemRandom::new();
     let mut salt = [0_u8; 16];
     let mut srp_private = [0_u8; 32];
-    rng.fill(&mut salt)
+    SysRng
+        .try_fill_bytes(&mut salt)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for SRP salt"))?;
-    rng.fill(&mut srp_private)
+    SysRng
+        .try_fill_bytes(&mut srp_private)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed for SRP secret"))?;
     Ok((salt, srp_private))
 }
 
 fn random_32_bytes() -> anyhow::Result<[u8; 32]> {
-    let rng = SystemRandom::new();
     let mut bytes = [0_u8; 32];
-    rng.fill(&mut bytes)
+    SysRng
+        .try_fill_bytes(&mut bytes)
         .map_err(|_| anyhow::anyhow!("CSPRNG failed"))?;
     Ok(bytes)
 }

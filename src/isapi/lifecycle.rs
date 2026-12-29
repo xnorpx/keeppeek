@@ -31,6 +31,7 @@ struct Key {
 pub struct Outcome {
     pub changes: Vec<KeepPeekEvent>,
     pub activity: bool,
+    pub live_hints: Vec<(&'static str, bool)>,
 }
 
 #[derive(Clone)]
@@ -82,6 +83,7 @@ impl Tracker {
         let mut outcome = Outcome {
             changes: Vec::new(),
             activity: false,
+            live_hints: Vec::new(),
         };
         if event.is_heartbeat()
             || event.dynamic_channel_id().or_else(|| event.channel_id()) != Some(self.channel)
@@ -92,6 +94,16 @@ impl Tracker {
             return Ok(outcome);
         };
         if event.active() == Some(false) {
+            let objects: Vec<_> = if event.objects().is_empty() {
+                vec![None]
+            } else {
+                event.objects().iter().map(Some).collect()
+            };
+            for object in objects {
+                outcome
+                    .live_hints
+                    .push((key(rule, event, object).kind, false));
+            }
             self.clear(event, rule, time_ms, &mut outcome.changes);
             return Ok(outcome);
         }
@@ -103,6 +115,11 @@ impl Tracker {
         } else {
             event.objects().iter().map(Some).collect()
         };
+        for object in &objects {
+            outcome
+                .live_hints
+                .push((key(rule, event, *object).kind, true));
+        }
         let observations: Vec<_> = objects
             .into_iter()
             .map(|object| (key(rule, event, object), object))
@@ -305,6 +322,9 @@ fn timeline_event(
         icon_key: event_icon(None, kind).key.to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

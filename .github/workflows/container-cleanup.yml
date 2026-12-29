@@ -15,19 +15,23 @@ concurrency:
 
 jobs:
   cleanup:
-    name: Clean up container images
+    name: Clean up container images (${{ matrix.package }})
     if: >-
       github.repository == 'xnorpx/keeppeek' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx'))
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [keeppeek, keeppeek-fake-cameras]
     steps:
       - name: Check stable master tag
         id: stable-master
         shell: bash
         env:
-          IMAGE: ghcr.io/${{ github.repository }}:master
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.package }}:master
         run: |
           if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -39,13 +43,16 @@ jobs:
         if: steps.stable-master.outputs.present == 'true'
         uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1
         with:
+          package: ${{ matrix.package }}
           delete-tags: master-*
           exclude-tags: master
           older-than: 7 days
           validate: true
       - name: Delete untagged images older than one day
+        if: steps.stable-master.outputs.present == 'true'
         uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1
         with:
+          package: ${{ matrix.package }}
           delete-untagged: true
           older-than: 1 day
           validate: true

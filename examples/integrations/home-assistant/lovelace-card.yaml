@@ -1,22 +1,50 @@
-# Direct KeepPeek Lovelace live-video card for Home Assistant.
+# Direct KeepPeek Lovelace camera card for Home Assistant.
 # Install custom:keeppeek-card through HACS or copy keeppeek.js into /config/www/.
-# Add your Home Assistant exact origin to [direct_card].allowed_origins in KeepPeek's config.toml.
-# Store a dedicated User-role KeepPeek access key in Home Assistant's secrets.yaml under
+# Add your exact Home Assistant origin to [direct_card].allowed_origins in KeepPeek config.toml.
+# Store a dedicated User-role KeepPeek access key in Home Assistant secrets.yaml under
 # keeppeek_lovelace_token. Never use an Administrator key on a shared dashboard.
 
 type: custom:keeppeek-card
 endpoint: https://keeppeek.home.example
 token: !secret keeppeek_lovelace_token
 title: Entrances
+layout: hero
+columns: 2
+aspect_ratio: "16:9"
+fit: contain
+controls_mode: auto
+focus_quality: high
+show_name: true
+show_status: true
+show_stats: false
+view: live
+features:
+  audio: true
+  talkback: true
+  doorbell: true
+  ptz: true
+  digital_zoom: true
+  snapshot: true
+  fullscreen: true
+  events: true
+  timeline: true
 sources:
   - source_id: "192.0.2.10"
     title: Front Door
-    quality: auto
+    quality: low
+    focus_quality: high
+    trigger_entity: binary_sensor.front_door_ding
+    trigger_state: "on"
+    untrigger_seconds: 30
+    badges:
+      - entity: lock.front_door
+        label: Lock
+    actions:
+      - label: Unlock
+        icon: lock-open
+        action: call-service
+        service: lock.unlock
+        entity_id: lock.front_door
   - source_id: "192.0.2.11"
     title: Driveway
     quality: low
-layout: grid
-columns: 2
-aspect_ratio: "16:9"
-show_name: true
-view: live

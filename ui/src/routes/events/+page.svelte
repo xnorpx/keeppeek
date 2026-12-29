@@ -405,6 +405,7 @@
 		const handlePopState = () => {
 			if (destroyed) return;
 			const url = new URL(window.location.href);
+			restoredHref = url.href;
 			allowDeepLinkDateFallback =
 				!url.searchParams.has('date') &&
 				!url.searchParams.has('startMs') &&
@@ -482,7 +483,10 @@
 		};
 	});
 
-	afterNavigate(restoreNavigation);
+	afterNavigate((navigation) => {
+		if (navigation.shallow && navigation.type === 'goto') return;
+		restoreNavigation();
+	});
 
 	function restoreNavigation(): void {
 		if (
@@ -1484,6 +1488,7 @@
 			}))
 		};
 		const url = `${resolve('/events')}?${search}`;
+		restoredHref = new URL(url, window.location.origin).href;
 		if (mode === 'push') void goto(url, { state, shallow: true });
 		else void goto(url, { state, shallow: true, replace: true });
 	}
@@ -1827,7 +1832,9 @@
 					aria-label="Time window presets"
 				>
 					{#each [{ id: 'day', label: 'Today' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }, { id: '30d', label: '30d' }] as preset (preset.id)}
-						{@const active = preset.id === 'day' ? isToday : activeWindowPreset === preset.id}
+						{const active = $derived(
+							preset.id === 'day' ? isToday : activeWindowPreset === preset.id
+						)}
 						<button
 							type="button"
 							aria-pressed={active}
@@ -1926,14 +1933,15 @@
 					onchange={(event) => updateFilters({ type: event.currentTarget.value || null })}
 				>
 					{#each eventKinds as kind (kind)}
-						{@const canonical = normalizeDetectionType(kind)}
-						{@const supported =
+						{const canonical = $derived(normalizeDetectionType(kind))}
+						{const supported = $derived(
 							!canonical ||
-							!supportedKinds ||
-							supportedKinds.has(canonical) ||
-							availableTypes.includes(kind) ||
-							filters.type === kind}
-						{@const label = detectionLabel(kind)}
+								!supportedKinds ||
+								supportedKinds.has(canonical) ||
+								availableTypes.includes(kind) ||
+								filters.type === kind
+						)}
+						{const label = $derived(detectionLabel(kind))}
 						<option value={kind === 'all' ? '' : kind} disabled={!supported}>
 							{supported ? label : `${label} (unavailable)`}
 						</option>

@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use rcgen::generate_simple_self_signed;
+use p256::ecdsa::{DerSignature, SigningKey as P256SigningKey, signature::Signer as _};
+use p256::elliptic_curve::Generate as _;
+use p256::pkcs8::EncodePrivateKey as _;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -34,12 +34,14 @@ use tapo::model::{AlarmConfig, MotionConfig, NightVisionMode, WhiteLampConfig};
 use tapo::tls::{TlsPolicy, leaf_cert_sha256};
 
 fn make_tls_server_config() -> (Arc<ServerConfig>, [u8; 32]) {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let cert = generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
-    let der = cert.cert.der().clone();
+    let (cert, signing_key) =
+        test_tapo::generate_self_signed_p256(vec!["127.0.0.1".to_owned()]).unwrap();
+    let der = cert.der().clone();
     let pin = leaf_cert_sha256(der.as_ref());
-    let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    let cfg = ServerConfig::builder()
+    let key = PrivatePkcs8KeyDer::from(signing_key.pkcs8_der().to_vec());
+    let cfg = ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![der], key.into())
         .unwrap();
@@ -540,11 +542,9 @@ fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
 }
 
 fn make_tls12_x509_v1_server_config() -> (Arc<ServerConfig>, [u8; 32]) {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-    let key_pair =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
+    let key_pair = P256SigningKey::generate();
+    let pkcs8 = key_pair.to_pkcs8_der().unwrap();
+    let pub_sec1 = key_pair.verifying_key().to_sec1_point(false);
 
     // ecdsa-with-SHA256 (1.2.840.10045.4.3.2)
     let sig_alg = [
@@ -565,9 +565,9 @@ fn make_tls12_x509_v1_server_config() -> (Arc<ServerConfig>, [u8; 32]) {
         0x30_u8, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
         0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
     ];
-    let mut spki_bits = Vec::with_capacity(1 + key_pair.public_key().as_ref().len());
+    let mut spki_bits = Vec::with_capacity(1 + pub_sec1.as_bytes().len());
     spki_bits.push(0x00);
-    spki_bits.extend_from_slice(key_pair.public_key().as_ref());
+    spki_bits.extend_from_slice(pub_sec1.as_bytes());
     let mut spki_body = spki_alg.to_vec();
     spki_body.extend_from_slice(&der_tlv(0x03, &spki_bits));
     let spki = der_tlv(0x30, &spki_body);
@@ -581,22 +581,25 @@ fn make_tls12_x509_v1_server_config() -> (Arc<ServerConfig>, [u8; 32]) {
     tbs_body.extend_from_slice(&spki);
     let tbs = der_tlv(0x30, &tbs_body);
 
-    let sig = key_pair.sign(&rng, &tbs).unwrap();
-    let mut sig_bits = Vec::with_capacity(1 + sig.as_ref().len());
+    let sig: DerSignature = key_pair.sign(&tbs);
+    let mut sig_bits = Vec::with_capacity(1 + sig.as_bytes().len());
     sig_bits.push(0x00);
-    sig_bits.extend_from_slice(sig.as_ref());
+    sig_bits.extend_from_slice(sig.as_bytes());
     let mut cert_body = tbs;
     cert_body.extend_from_slice(&sig_alg);
     cert_body.extend_from_slice(&der_tlv(0x03, &sig_bits));
     let cert_der = CertificateDer::from(der_tlv(0x30, &cert_body));
     let pin = leaf_cert_sha256(cert_der.as_ref());
 
-    let signing_key = rustls::crypto::aws_lc_rs::default_provider()
+    let provider = Arc::new(rustls_rustcrypto::provider());
+    let signing_key = provider
         .key_provider
-        .load_private_key(PrivatePkcs8KeyDer::from(pkcs8.as_ref().to_vec()).into())
+        .load_private_key(PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec()).into())
         .unwrap();
     let certified_key = CertifiedKey::new(vec![cert_der], signing_key);
-    let cfg = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
+    let cfg = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified_key)));
     (Arc::new(cfg), pin)

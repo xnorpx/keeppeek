@@ -398,6 +398,9 @@ pub fn seed_playback_corpus(options: &PlaybackCorpusOptions) -> anyhow::Result<(
                 icon_key: icon_key.to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             };
 
             if has_thumbnail {

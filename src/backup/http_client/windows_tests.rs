@@ -1,6 +1,7 @@
 use super::{
-    LocalAllocation, acl_ace_count, allowed_ace, current_user_sid, descriptor_dacl,
-    parse_allowed_ace, security_descriptor, verify_descriptor, wide_path,
+    BUILTIN_ADMINISTRATORS_SID, LOCAL_SYSTEM_SID, LocalAllocation, acl_ace_count, allowed_ace,
+    current_user_sid, descriptor_dacl, parse_allowed_ace, private_sddl, security_descriptor,
+    verify_descriptor, wide_path,
 };
 use crate::backup::http_client::{
     create_private_file,
@@ -98,6 +99,7 @@ pub fn assert_private(file: &File) {
         "S-1-5-32-544".to_owned(),
     ];
     trusted.sort();
+    trusted.dedup();
     assert_eq!(trustees, trusted);
 }
 
@@ -271,4 +273,53 @@ fn allowed_ace_rejects_out_of_bounds_index_and_null_ace_pointer() {
         .err()
         .expect("null ACE pointer must fail validation");
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn private_sddl_deduplicates_trusted_owners_and_rejects_untrusted_owner() {
+    let user = "S-1-5-21-1000-2000-3000-1001";
+    assert_eq!(
+        private_sddl(user, user),
+        format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)")
+    );
+    assert_eq!(
+        private_sddl(user, BUILTIN_ADMINISTRATORS_SID),
+        format!("O:{BUILTIN_ADMINISTRATORS_SID}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)")
+    );
+    assert_eq!(
+        private_sddl(LOCAL_SYSTEM_SID, BUILTIN_ADMINISTRATORS_SID),
+        format!("O:{BUILTIN_ADMINISTRATORS_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+    );
+    assert_eq!(
+        private_sddl(LOCAL_SYSTEM_SID, LOCAL_SYSTEM_SID),
+        format!("O:{LOCAL_SYSTEM_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+    );
+    assert_eq!(
+        private_sddl(user, "S-1-5-21-9999-9999-9999-9999"),
+        format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)")
+    );
+}
+
+#[test]
+fn readback_accepts_two_ace_local_system_descriptor_and_rejects_unsafe_variants() {
+    let expected = security_descriptor("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)").unwrap();
+    for valid in [
+        "O:S-1-5-32-544D:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)",
+        "O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)",
+    ] {
+        let actual = security_descriptor(valid).unwrap();
+        verify_descriptor(&actual, &expected).unwrap();
+    }
+    for invalid in [
+        "O:BAD:(A;;FA;;;SY)(A;;FA;;;BA)",
+        "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;WD)",
+        "O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+        "O:BAD:P(A;;FA;;;SY)",
+    ] {
+        let actual = security_descriptor(invalid).unwrap();
+        assert!(
+            verify_descriptor(&actual, &expected).is_err(),
+            "accepted unsafe descriptor: {invalid}"
+        );
+    }
 }

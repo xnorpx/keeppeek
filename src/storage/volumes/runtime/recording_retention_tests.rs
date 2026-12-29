@@ -856,6 +856,9 @@ fn seed_proactive_thumbnail(
         icon_key: "person".to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: Some(format!("{object_id}.jpg")),
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     };
     catalog
         .handle()

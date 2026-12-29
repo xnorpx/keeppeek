@@ -380,25 +380,25 @@
 		}
 	}
 
-	function observeSample(node: HTMLElement, sample: TimelapsePlanSample) {
-		if (typeof IntersectionObserver === 'undefined') {
-			queue.request(sample);
-			return {};
-		}
-		const observer = new IntersectionObserver(
-			(entries) => {
-				if (entries.some((entry) => entry.isIntersecting)) {
-					queue.request(sample);
-					observer.disconnect();
-				}
-			},
-			{ rootMargin: '120px' }
-		);
-		observer.observe(node);
-		return {
-			destroy() {
-				observer.disconnect();
+	function observeSample(sample: TimelapsePlanSample) {
+		return (node: HTMLElement) => {
+			if (typeof IntersectionObserver === 'undefined') {
+				queue.request(sample);
+				return;
 			}
+			const observer = new IntersectionObserver(
+				(entries) => {
+					if (entries.some((entry) => entry.isIntersecting)) {
+						queue.request(sample);
+						observer.disconnect();
+					}
+				},
+				{ rootMargin: '120px' }
+			);
+			observer.observe(node);
+			return () => {
+				observer.disconnect();
+			};
 		};
 	}
 
@@ -677,7 +677,7 @@
 						type="button"
 						data-timelapse-sample-card
 						data-sample-time-ms={entry.actualTimeMs}
-						use:observeSample={entry}
+						{@attach observeSample(entry)}
 						class="group flex flex-col overflow-hidden rounded-md border border-hairline bg-surface text-left transition hover:border-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 						onclick={() => onseek(entry.actualTimeMs)}
 					>

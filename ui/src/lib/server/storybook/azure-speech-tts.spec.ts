@@ -40,6 +40,20 @@ describe('Azure Speech DragonHD TTS', () => {
 			`aad#${validResourceId}#entra-jwt-token`
 		);
 
+		const eastUs2Config = loadAzureSpeechTtsConfig({
+			AZURE_SPEECH_REGION: 'eastus2',
+			AZURE_SPEECH_RESOURCE_ID: validResourceId,
+			AZURE_SPEECH_AUTH_TOKEN: 'entra-jwt-token'
+		});
+		expect(eastUs2Config).toEqual({
+			region: 'eastus2',
+			authentication: {
+				kind: 'entra-token',
+				resourceId: validResourceId,
+				authToken: 'entra-jwt-token'
+			}
+		});
+
 		const keyConfig = loadAzureSpeechTtsConfig({
 			AZURE_SPEECH_REGION: 'WESTEUROPE',
 			AZURE_SPEECH_KEY: 'local-dev-key'
@@ -53,7 +67,7 @@ describe('Azure Speech DragonHD TTS', () => {
 	it('rejects unsupported regions, partial Entra settings, and ambiguous credentials', () => {
 		expect(() =>
 			loadAzureSpeechTtsConfig({
-				AZURE_SPEECH_REGION: 'eastus2',
+				AZURE_SPEECH_REGION: 'centralus',
 				AZURE_SPEECH_KEY: 'key'
 			})
 		).toThrow('AZURE_SPEECH_REGION must be one of');

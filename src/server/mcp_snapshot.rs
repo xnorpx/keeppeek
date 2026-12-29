@@ -8,15 +8,16 @@ use super::{
     ApiPrincipal, CameraEntry, ControlCommandError, ReolinkClient, ServerState, camera_access,
     record_access_audit, unix_time_ms,
 };
-use crate::{access::ClientClassificationReason, api::proto, privacy::MediaPermit};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use image::{
-    ImageFormat, ImageReader, Limits, RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType,
+use crate::{
+    access::ClientClassificationReason,
+    api::proto,
+    privacy::MediaPermit,
+    storage::events::jpeg::{self, JpegDecodeLimits, RgbFrame},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::Cursor,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -1011,7 +1012,7 @@ pub(super) fn process_snapshot_jpeg_for_bounds(
     })
 }
 
-fn decode_bounded_jpeg(raw_jpeg: &[u8]) -> Result<RgbImage, ControlCommandError> {
+fn decode_bounded_jpeg(raw_jpeg: &[u8]) -> Result<RgbFrame, ControlCommandError> {
     if raw_jpeg.len() < 4
         || raw_jpeg.len() > RAW_SNAPSHOT_BYTES_MAX
         || !raw_jpeg.starts_with(&[0xff, 0xd8])
@@ -1022,29 +1023,30 @@ fn decode_bounded_jpeg(raw_jpeg: &[u8]) -> Result<RgbImage, ControlCommandError>
             "camera returned an invalid or oversized JPEG frame",
         ));
     }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(DECODE_DIMENSION_MAX);
-    limits.max_image_height = Some(DECODE_DIMENSION_MAX);
-    limits.max_alloc = Some(DECODE_ALLOC_BYTES_MAX);
-    let mut reader = ImageReader::with_format(Cursor::new(raw_jpeg), ImageFormat::Jpeg);
-    reader.limits(limits);
-    let decoded = reader.decode().map_err(|_| {
+    jpeg::decode_bounded_jpeg(
+        raw_jpeg,
+        JpegDecodeLimits {
+            max_width: DECODE_DIMENSION_MAX,
+            max_height: DECODE_DIMENSION_MAX,
+            max_alloc_bytes: DECODE_ALLOC_BYTES_MAX,
+        },
+    )
+    .map_err(|_| {
         ControlCommandError::new(
             proto::ErrorCode::Unavailable,
             502,
             "camera JPEG frame failed bounded decoding",
         )
-    })?;
-    Ok(decoded.to_rgb8())
+    })
 }
 
-fn downscale_to_box_if_needed(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
+fn downscale_to_box_if_needed(image: RgbFrame, max_width: u32, max_height: u32) -> RgbFrame {
     let (width, height) = image.dimensions();
     if width <= max_width && height <= max_height {
         return image;
     }
     let (target_w, target_h) = scaled_dimensions_for_box(width, height, max_width, max_height);
-    image::imageops::resize(&image, target_w, target_h, FilterType::Triangle)
+    jpeg::resize_triangle(&image, target_w, target_h)
 }
 
 pub(super) fn scaled_dimensions_for_box(
@@ -1053,38 +1055,15 @@ pub(super) fn scaled_dimensions_for_box(
     max_width: u32,
     max_height: u32,
 ) -> (u32, u32) {
-    assert!(
-        width > 0 && height > 0 && max_width > 0 && max_height > 0,
-        "dimensions must be positive"
-    );
-    if width <= max_width && height <= max_height {
-        return (width, height);
-    }
-    let width_limited =
-        u64::from(width) * u64::from(max_height) >= u64::from(height) * u64::from(max_width);
-    if width_limited {
-        let scaled_h = (u64::from(height) * u64::from(max_width)) / u64::from(width);
-        (
-            max_width,
-            u32::try_from(scaled_h).unwrap_or(1).max(1).min(max_height),
-        )
-    } else {
-        let scaled_w = (u64::from(width) * u64::from(max_height)) / u64::from(height);
-        (
-            u32::try_from(scaled_w).unwrap_or(1).max(1).min(max_width),
-            max_height,
-        )
-    }
+    jpeg::scaled_dimensions_for_box(width, height, max_width, max_height)
 }
 
 pub(super) fn encode_within_budget(
-    image: &RgbImage,
+    image: &RgbFrame,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ControlCommandError> {
     for quality in JPEG_QUALITY_STEPS {
-        let mut encoded = Vec::new();
-        let mut encoder = JpegEncoder::new_with_quality(&mut encoded, quality);
-        encoder.encode_image(image).map_err(|_| {
+        let encoded = jpeg::encode_jpeg(image, quality).map_err(|_| {
             ControlCommandError::new(
                 proto::ErrorCode::Internal,
                 500,
@@ -1168,7 +1147,7 @@ mod tests {
         },
         webrtc::WebRtc,
     };
-    use image::Rgb;
+    use image::{Rgb, RgbImage, codecs::jpeg::JpegEncoder};
     use std::{
         collections::BTreeMap,
         net::{IpAddr, Ipv4Addr},
@@ -1313,6 +1292,9 @@ mod tests {
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         event_store

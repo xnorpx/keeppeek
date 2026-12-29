@@ -3813,6 +3813,9 @@ password = "{{secret:MQTT_PASSWORD}}"
                 icon_key: "person".to_owned(),
                 rejected_icon_key: None,
                 thumbnail_filename: None,
+                object: None,
+                related_objects: Vec::new(),
+                scene: None,
             })
             .unwrap();
         std::fs::write(thumbnails.join("event-1.jpg"), b"external thumbnail bytes").unwrap();

@@ -28,6 +28,58 @@ pub(super) async fn insert(
     }
 }
 
+/// Inserts a metadata-only event revision atomically while preserving any existing attachments,
+/// thumbnail filename, and publication provenance inside the SQLite write transaction.
+pub(super) async fn insert_preserving_attachments(
+    connection: &turso::Connection,
+    mut event: TimelineEvent,
+) -> anyhow::Result<TimelineEvent> {
+    prepare(&mut event)?;
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        let previous = event_by_id(connection, &event.id).await?;
+        let preserve_publication = if let Some(prev) = &previous {
+            let has_att = prev.thumbnail_filename.is_some()
+                || !prev.attachments.is_empty()
+                || prev.canonical_attachment_id.is_some()
+                || prev.bbox_attachment_id.is_some();
+            if has_att
+                && event.revision > prev.revision
+                && event.camera_id == prev.camera_id
+                && event.source == prev.source
+            {
+                event.attachments = prev.attachments.clone();
+                event.canonical_attachment_id = prev.canonical_attachment_id.clone();
+                event.bbox_attachment_id = prev.bbox_attachment_id.clone();
+                event.thumbnail_filename = prev.thumbnail_filename.clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let preserved_publication = if preserve_publication {
+            event_publication_identity(connection, &event.id).await?
+        } else {
+            None
+        };
+        write_with_existing(connection, &event, preserved_publication.as_ref(), previous).await?;
+        Ok(event)
+    }
+    .await;
+    match result {
+        Ok(committed) => {
+            connection.execute_batch("COMMIT").await?;
+            Ok(committed)
+        }
+        Err(error) => {
+            connection.execute_batch("ROLLBACK").await?;
+            Err(error)
+        }
+    }
+}
+
 pub(super) fn prepare(event: &mut TimelineEvent) -> anyhow::Result<()> {
     normalize_event_presentation(event)?;
     anyhow::ensure!(!event.kind.is_empty(), "event kind must not be empty");
@@ -52,8 +104,9 @@ const UPDATE_EVENT_BOOKMARKS_START_SQL: &str =
 const UPSERT_RECORDING_EVENT_SQL: &str = "INSERT INTO recording_events (
         id,camera_id,stream,source,kind,start_time_ms,end_time_ms,confidence,bbox_json,zone,
         thumbnail_filename,revision,bbox_attachment_id,attachments_json,canonical_attachment_id,
-        icon_key,rejected_icon_key,text,payload_json,publication_id,publication_fingerprint)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+        icon_key,rejected_icon_key,text,payload_json,publication_id,publication_fingerprint,
+        object_json,related_objects_json,scene_json)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)
         ON CONFLICT(id) DO UPDATE SET camera_id=excluded.camera_id,stream=excluded.stream,
         source=excluded.source,kind=excluded.kind,start_time_ms=excluded.start_time_ms,
         end_time_ms=excluded.end_time_ms,confidence=excluded.confidence,bbox_json=excluded.bbox_json,
@@ -61,7 +114,9 @@ const UPSERT_RECORDING_EVENT_SQL: &str = "INSERT INTO recording_events (
         bbox_attachment_id=excluded.bbox_attachment_id,attachments_json=excluded.attachments_json,
         canonical_attachment_id=excluded.canonical_attachment_id,icon_key=excluded.icon_key,
         rejected_icon_key=excluded.rejected_icon_key,text=excluded.text,payload_json=excluded.payload_json,
-        publication_id=excluded.publication_id,publication_fingerprint=excluded.publication_fingerprint";
+        publication_id=excluded.publication_id,publication_fingerprint=excluded.publication_fingerprint,
+        object_json=excluded.object_json,related_objects_json=excluded.related_objects_json,
+        scene_json=excluded.scene_json";
 
 pub(super) async fn write(
     connection: &turso::Connection,
@@ -113,8 +168,7 @@ async fn write_with_existing(
     }
     retention::event_index::write(connection, event).await?;
     analytics::delta::sync_event_upsert(connection, event).await?;
-    replace_intrinsic_event_terms(connection, &event.id, &event.kind, event.text.as_deref())
-        .await?;
+    replace_intrinsic_event_terms(connection, event).await?;
     if existing.is_some() {
         record_event_search_mutation(connection, &event.id).await?;
         if existing
@@ -149,6 +203,19 @@ async fn upsert(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    let object = event
+        .object
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let related_objects = (!event.related_objects.is_empty())
+        .then(|| serde_json::to_string(&event.related_objects))
+        .transpose()?;
+    let scene = event
+        .scene
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     execute_cached(
         connection,
         UPSERT_RECORDING_EVENT_SQL,
@@ -173,7 +240,10 @@ async fn upsert(
             event.text.clone(),
             payload,
             publication.map(|value| value.publication_id.clone()),
-            publication.map(|value| value.fingerprint.clone())
+            publication.map(|value| value.fingerprint.clone()),
+            object,
+            related_objects,
+            scene
         ],
     )
     .await?;

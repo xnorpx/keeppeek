@@ -80,6 +80,12 @@ impl BackupHttpClient {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(REQUEST_TIMEOUT))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build()
             .into();
         Ok(Self {

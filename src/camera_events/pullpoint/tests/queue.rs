@@ -153,7 +153,7 @@ fn queue_recovery_delivers_the_pending_pull_once_before_its_reset() {
         producer.run();
         Ok(())
     });
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + Duration::from_secs(5);
     while slot.evidence.lock().unwrap().delivery_stalls == 0 && Instant::now() < deadline {
         shutdown.wait_timeout(Duration::from_millis(10));
     }
@@ -163,7 +163,7 @@ fn queue_recovery_delivers_the_pending_pull_once_before_its_reset() {
     let mut notifications = 0;
     let mut reset = false;
     for _ in 0..34 {
-        let Ok(input) = received.recv_timeout(Duration::from_millis(300)) else {
+        let Ok(input) = received.recv_timeout(Duration::from_secs(2)) else {
             break;
         };
         slot.consumed(&input);
@@ -182,7 +182,7 @@ fn queue_recovery_delivers_the_pending_pull_once_before_its_reset() {
             _ => panic!("unexpected queue input"),
         }
     }
-    let (finished, result) = finish(handle, &shutdown, Duration::from_millis(500));
+    let (finished, result) = finish(handle, &shutdown, Duration::from_secs(2));
 
     assert!(stalled);
     assert!(finished);

@@ -79,7 +79,7 @@
 	aria-label="Primary navigation"
 >
 	{#each items as item (item.href)}
-		{@const active = matchesRoute(item.paths)}
+		{const active = $derived(matchesRoute(item.paths))}
 		<a
 			href={item.href}
 			onclick={item.href === resolve('/') ? ondashboard : undefined}

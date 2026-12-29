@@ -1,0 +1,23 @@
+[package]
+name = "keeppeek-proto"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+prost = "0.14"
+prost-types = "0.14"
+
+[build-dependencies]
+prost-build = { version = "0.14", default-features = false }
+protoc-bin-vendored = "3.2.0"
+sha2 = "0.11"
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+# Generated code in OUT_DIR/keeppeek.webrtc.v1.rs references prost and prost-types via include!.
+ignored = ["prost", "prost-types"]

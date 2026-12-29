@@ -62,12 +62,48 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::Reply;
+
+/// Optional ONVIF Device and Media profile metadata served alongside Events PullPoint.
+#[derive(Clone, Debug)]
+pub struct OnvifDeviceMedia {
+    /// Device manufacturer returned by `GetDeviceInformation`.
+    pub manufacturer: String,
+    /// Device model returned by `GetDeviceInformation`.
+    pub model: String,
+    /// Firmware string returned by `GetDeviceInformation`.
+    pub firmware: String,
+    /// Serial number returned by `GetDeviceInformation`.
+    pub serial: String,
+    /// Primary video stream profile metadata.
+    pub main: OnvifMediaProfile,
+    /// Secondary video stream profile metadata.
+    pub sub: OnvifMediaProfile,
+}
+
+/// ONVIF Media profile advertised by `GetProfiles` and `GetStreamUri`.
+#[derive(Clone, Debug)]
+pub struct OnvifMediaProfile {
+    /// Profile token (for example `"main"` or `"sub"`).
+    pub token: String,
+    /// Display name (for example `"Main"` or `"Sub"`).
+    pub name: String,
+    /// ONVIF codec name (`"H264"` or `"H265"`).
+    pub encoding: String,
+    /// Video width in pixels.
+    pub width: u32,
+    /// Video height in pixels.
+    pub height: u32,
+    /// Nominal frames per second.
+    pub fps: u8,
+    /// Advertised RTSP URI returned by `GetStreamUri`.
+    pub stream_url: String,
+}
 
 mod clock;
 mod server;
@@ -85,8 +121,15 @@ const LEASE_MAX: Duration = Duration::from_secs(24 * 60 * 60);
 const PULL_WAIT_MAX: Duration = Duration::from_secs(2);
 const OBSERVE_WAIT_MAX: Duration = Duration::from_secs(60);
 
-/// Configures a Digest-authenticated, loopback-only ONVIF test device.
+/// Configures a Digest-authenticated ONVIF test device.
 pub struct Builder {
+    bind_ip: Ipv4Addr,
+    bind_port: u16,
+    allow_non_loopback: bool,
+    continuous: bool,
+    advertise_origin: Option<String>,
+    device_media: Option<OnvifDeviceMedia>,
+    tapo_smart_events: bool,
     username: String,
     password: String,
     lease: Duration,
@@ -99,6 +142,47 @@ pub struct Builder {
 }
 
 impl Builder {
+    /// Sets the IPv4 address to bind (`127.0.0.1` by default).
+    pub const fn bind_ip(mut self, bind_ip: Ipv4Addr) -> Self {
+        self.bind_ip = bind_ip;
+        self
+    }
+
+    /// Sets the TCP port to bind (`0` for an OS-assigned ephemeral port).
+    pub const fn bind_port(mut self, port: u16) -> Self {
+        self.bind_port = port;
+        self
+    }
+
+    /// Allows binding non-loopback addresses for containerized fake cameras.
+    pub const fn allow_non_loopback(mut self, allow: bool) -> Self {
+        self.allow_non_loopback = allow;
+        self
+    }
+
+    /// Enables ring-buffer notification retention, nonce eviction, and subscription replacement.
+    pub const fn continuous(mut self, enabled: bool) -> Self {
+        self.continuous = enabled;
+        self
+    }
+
+    /// Sets the advertised HTTP origin (for example `http://172.28.0.14:8000`) for `GetServices` and subscriptions.
+    pub fn advertise_origin(mut self, origin: impl Into<String>) -> Self {
+        self.advertise_origin = Some(origin.into());
+        self
+    }
+
+    /// Enables Device and Media SOAP handlers plus `/onvif/snapshot.jpg` on the same ONVIF listener.
+    pub fn device_media(mut self, media: OnvifDeviceMedia) -> Self {
+        self.device_media = Some(media);
+        self
+    }
+
+    /// Advertises Tapo smart-event PullPoint topics in `GetEventProperties`.
+    pub const fn tapo_smart_events(mut self, enabled: bool) -> Self {
+        self.tapo_smart_events = enabled;
+        self
+    }
     /// Sets synthetic credentials without exposing them through debug output.
     pub fn credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.username = username.into();
@@ -158,6 +242,10 @@ impl Builder {
     /// Rejects invalid credentials, lease or pull limits, oversized queues, and unavailable resources.
     pub fn start(self) -> anyhow::Result<FakeOnvif> {
         anyhow::ensure!(
+            self.allow_non_loopback || self.bind_ip.is_loopback(),
+            "fake ONVIF only binds to loopback IPv4 addresses"
+        );
+        anyhow::ensure!(
             !self.username.is_empty() && self.username.len() <= 128 && self.password.len() <= 256,
             "invalid fake ONVIF credentials"
         );
@@ -210,6 +298,13 @@ impl FakeOnvif {
     /// Uses Digest authentication with the fixture credentials `test` / `test`.
     pub fn builder() -> Builder {
         Builder {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            bind_port: 0,
+            allow_non_loopback: false,
+            continuous: false,
+            advertise_origin: None,
+            device_media: None,
+            tapo_smart_events: false,
             username: "test".to_owned(),
             password: "test".to_owned(),
             lease: Duration::from_secs(90),
@@ -258,7 +353,23 @@ impl FakeOnvif {
     pub fn push(&self, notification: impl Into<String>) -> anyhow::Result<()> {
         let notification = notification.into();
         let mut state = self.shared.state.lock().unwrap();
-        state.check_queue_capacity(notification.len())?;
+        if self.shared.config.continuous {
+            anyhow::ensure!(!state.stopped, "fake ONVIF device stopped");
+            anyhow::ensure!(
+                notification.len() <= QUEUE_BYTES_MAX,
+                "fake ONVIF queue bytes exceeded"
+            );
+            while state.notifications.len() >= QUEUE_COUNT_MAX
+                || state.notifications.iter().map(String::len).sum::<usize>() + notification.len()
+                    > QUEUE_BYTES_MAX
+            {
+                if state.notifications.pop_front().is_none() {
+                    break;
+                }
+            }
+        } else {
+            state.check_queue_capacity(notification.len())?;
+        }
         state.notifications.push_back(notification);
         self.shared.changed.notify_all();
         Ok(())
@@ -459,6 +570,16 @@ struct Shared {
     config: Builder,
     address: SocketAddr,
     started: Instant,
+    snapshot_jpeg: Vec<u8>,
+}
+
+impl Shared {
+    pub(super) fn advertised_origin(&self) -> String {
+        self.config
+            .advertise_origin
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", self.address))
+    }
 }
 
 #[derive(Default)]

@@ -1,103 +1,50 @@
-// This example pulls messages related to the RuleEngine topic.
-// RuleEngine topic consists of events related to motion detection.
-// Tested on Dahua, uniview, reolink and axis ip cameras.
-// Don't forget to set the camera's IP address, username and password.
+use std::time::Duration;
 
-use onvif::soap::client::{ClientBuilder, Credentials};
-use schema::event::{self, CreatePullPointSubscription, PullMessages};
-use url::Url;
+use onvif::{
+    event::{Client, Endpoint, Operation, Pull, Request, Subscription},
+    soap::client::Credentials,
+};
 
-#[derive(Debug, Clone)]
-pub struct Camera {
-    pub device_service_url: String,
-    pub username: String,
-    pub password: String,
-    pub event_service_url: String,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            device_service_url: "http://192.168.1.100/onvif/device_service".to_string(),
-            username: "admin".to_string(),
-            password: "admin".to_string(),
-            event_service_url: "http://192.168.1.100/onvif/event_service".to_string(),
-        }
-    }
-}
+const POLL_ITERATIONS_MAX: usize = 64;
 
 fn main() {
-    let camera_ip = "192.168.1.50";
-    let username = "admin";
-    let password = "admin";
-
-    let camera: Camera = Camera {
-        device_service_url: format!("http://{camera_ip}/onvif/device_service"),
-        username: username.to_string(),
-        password: password.to_string(),
-        event_service_url: format!("http://{camera_ip}/onvif/event_service"),
+    let device_endpoint = Endpoint::new("http://192.168.1.50/onvif/device_service").unwrap();
+    let creds = Credentials {
+        username: "admin".to_owned(),
+        password: "admin".to_owned(),
     };
 
-    let creds: Credentials = Credentials {
-        username: camera.username.to_string(),
-        password: camera.password.to_string(),
+    let mut client = Client::new(device_endpoint, creds).unwrap();
+    let Some(service) = client.discover(Duration::from_secs(5)).unwrap() else {
+        println!("Camera does not advertise an ONVIF event service");
+        return;
     };
-    let event_client = ClientBuilder::new(&Url::parse(&camera.event_service_url).unwrap())
-        .credentials(Some(creds))
-        .build();
-    let create_pull_sub_request = CreatePullPointSubscription {
-        initial_termination_time: None,
-        filter: Some(b_2::FilterType {
-            topic_expression: Some(b_2::TopicExpressionType {
-                dialect: "http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet".to_string(),
-                inner_text: "tns1:RuleEngine//.".to_string(),
-            }),
-        }),
-        subscription_policy: None,
-    };
-    let create_pull_puint_sub_response =
-        event::create_pull_point_subscription(&event_client, &create_pull_sub_request);
-    let camera_sub = match create_pull_puint_sub_response {
-        Ok(sub) => sub,
-        Err(e) => {
-            println!("Error: {e:?}");
-            return;
+
+    let create_req = Request::create(service.endpoint(), Duration::from_secs(60)).unwrap();
+    let create_bytes = client.execute(&create_req, Duration::from_secs(5)).unwrap();
+    let subscription = Subscription::parse(service.endpoint(), &create_bytes).unwrap();
+
+    for _ in 0..POLL_ITERATIONS_MAX {
+        let pull_req = subscription
+            .request(Operation::Pull {
+                timeout: Duration::from_secs(2),
+                limit: 32,
+            })
+            .unwrap();
+        match client.execute(&pull_req, Duration::from_secs(5)) {
+            Ok(bytes) => match Pull::parse(&bytes) {
+                Ok(pull) if !pull.notifications.is_empty() => {
+                    println!("Notification Message: {:?}", pull.notifications[0]);
+                }
+                Ok(_) => println!("No new notification message"),
+                Err(err) => println!("Parse error: {err}"),
+            },
+            Err(err) => println!("Request error: {err}"),
         }
-    };
+        std::thread::sleep(Duration::from_secs(1));
+    }
 
-    let uri: Url = Url::parse(&camera_sub.subscription_reference.address).unwrap();
-    let creds: Credentials = Credentials {
-        username: camera.username.to_string(),
-        password: camera.password,
-    };
-    let pull_msg_client = ClientBuilder::new(&uri)
-        .credentials(Some(creds))
-        .auth_type(onvif::soap::client::AuthType::Digest)
-        .build();
-    let pull_messages_request = PullMessages {
-        message_limit: 256,
-        timeout: xsd_types::types::Duration {
-            seconds: 1.0,
-            ..Default::default()
-        },
-    };
-
-    // Main Loop
-    loop {
-        let pull_messages_response = event::pull_messages(&pull_msg_client, &pull_messages_request);
-        let msg = match pull_messages_response {
-            Ok(msg) => msg,
-            Err(e) => {
-                println!("Error: {e:?}");
-                continue;
-            }
-        };
-        if !msg.notification_message.is_empty() {
-            println!("Notification Message: {:?}", msg.notification_message[0]);
-        } else {
-            println!("No new notification message");
-        }
-
-        std::thread::sleep(std::time::Duration::from_secs(3));
+    if let Ok(unsub) = subscription.request(Operation::Unsubscribe) {
+        let _ = client.execute(&unsub, Duration::from_secs(5));
     }
 }

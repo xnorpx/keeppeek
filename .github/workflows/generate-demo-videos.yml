@@ -88,7 +88,7 @@ jobs:
         run: bun run demo:render:camera-lifecycle && bun run demo:render:nine-camera
 
       - name: Sign in to Azure
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -107,7 +107,7 @@ jobs:
           test -n "$AZURE_SPEECH_REGION"
           test -n "$AZURE_SPEECH_RESOURCE_ID"
           case "$AZURE_SPEECH_REGION" in
-            eastus|westeurope|southeastasia) ;;
+            eastus|eastus2|westeurope|southeastasia) ;;
             *) echo "Unsupported DragonHD Speech region: $AZURE_SPEECH_REGION" >&2; exit 1 ;;
           esac
           AZURE_SPEECH_AUTH_TOKEN="$(az account get-access-token \

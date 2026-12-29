@@ -6,3 +6,7 @@ protocol = "sparse"
 
 [env]
 OPENSSL_NO_VENDOR = "1"
+
+[target.x86_64-pc-windows-msvc]
+# Use the bundled LLVM lld-link linker instead of MSVC link.exe.
+linker = "rust-lld"

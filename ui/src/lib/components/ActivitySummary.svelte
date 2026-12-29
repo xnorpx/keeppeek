@@ -581,7 +581,9 @@
 								<tr>
 									<th scope="row" class="p-1 text-left font-medium">{dayLabel}</th>
 									{#each heatmapGrid.rows[dayIndex] ?? [] as count, hour (`${dayIndex}-${hour}`)}
-										{@const intensity = count === 0 ? 0 : Math.max(0.15, count / heatmapGrid.peak)}
+										{const intensity = $derived(
+											count === 0 ? 0 : Math.max(0.15, count / heatmapGrid.peak)
+										)}
 										<td
 											class="border border-border/40 p-1 font-mono tabular-nums {count === 0
 												? 'text-text-faint'

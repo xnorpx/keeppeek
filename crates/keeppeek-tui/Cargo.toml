@@ -1,0 +1,23 @@
+[package]
+name = "keeppeek-tui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+clap = { version = "4.6.6", default-features = false, features = [
+  "std",
+  "derive",
+] }
+crossterm = { version = "0.29.0", default-features = false, features = [
+  "events",
+  "windows",
+] }
+ratatui = { version = "0.30.2", default-features = false, features = [
+  "crossterm_0_29",
+] }
+
+[lints]
+workspace = true

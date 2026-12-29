@@ -180,7 +180,7 @@
 	{#if error}<p role="alert" class="p-4 text-sm text-destructive">{error}</p>{/if}
 	<div class="divide-y divide-hairline">
 		{#each records as item (eventWorkflowKey(item))}
-			{@const current = workflow.stateFor(item) ?? item}
+			{const current = $derived(workflow.stateFor(item) ?? item)}
 			<article data-saved-bookmark={eventWorkflowKey(item)} class="min-w-0 px-4 py-3">
 				<div class="flex flex-wrap items-center gap-2 text-sm">
 					<h3 class="min-w-0 flex-1 font-medium break-words">

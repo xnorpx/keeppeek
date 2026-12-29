@@ -1550,7 +1550,8 @@ fn project_runtime_privacy(
             .ok_or_else(|| anyhow::anyhow!("camera profile source is unavailable"))
             .and_then(|(source, config)| {
                 state.privacy.decision(source, now)?;
-                state.privacy.observed_profile_policy(
+                crate::privacy::observed_profile_policy(
+                    &state.privacy,
                     source,
                     now,
                     config.recording_mode,

@@ -4,7 +4,7 @@ pub mod archive;
 #[doc(hidden)]
 pub mod benchmark;
 pub mod catalog;
-pub mod demand;
+pub use keeppeek_media_core::demand;
 pub mod engine;
 pub(crate) mod event_recording;
 pub mod events;
@@ -16,7 +16,7 @@ pub mod long_term;
 pub mod media_objects;
 pub mod medium_term;
 pub mod metadata;
-pub mod nal;
+pub use keeppeek_media_core::nal;
 pub mod playback;
 mod pre_record;
 mod recording_policy;

@@ -69,6 +69,7 @@ enum RelayCommand {
 }
 
 fn main() -> std::process::ExitCode {
+    keeppeek_supervisor::install_panic_hook_from_env();
     match run() {
         Ok(RunOutcome::Finished) => std::process::ExitCode::SUCCESS,
         Ok(RunOutcome::SupervisedRestart) => {
@@ -285,6 +286,17 @@ mod tests {
                 "camera-debug",
                 "--output",
                 "skills/keeppeek-camera-debug"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "keeppeek",
+                "mcp",
+                "skill",
+                "camera-share",
+                "--output",
+                "skills/keeppeek-camera-share"
             ])
             .is_ok()
         );

@@ -258,8 +258,8 @@ impl Handle {
     }
 
     pub fn health(&self) -> Health {
-        self.shared.health.lock().map_or_else(
-            |_| Health {
+        self.shared.health.lock().map_or(
+            Health {
                 available: false,
                 message: Some("Archive health is unavailable"),
                 probe_pending: false,

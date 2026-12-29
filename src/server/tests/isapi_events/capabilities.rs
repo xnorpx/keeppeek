@@ -459,6 +459,9 @@ fn sleeping_battery_camera_publishes_ingest_image_event_to_live_subscriber_and_a
         icon_key: "motion".to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     };
     let committed = store
         .commit_native_images(event, &[("ingest-0".to_owned(), Arc::from(jpeg))])

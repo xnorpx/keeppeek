@@ -19,7 +19,6 @@ use crate::{
     webrtc::Publisher,
 };
 use recording::{PendingCameraRecording, recording_request_state};
-use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     net::IpAddr,
@@ -205,26 +204,7 @@ pub(crate) fn is_reolink_battery_sleep_eligible(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StreamKind {
-    Main,
-    Sub,
-}
-
-impl Serialize for StreamKind {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_string())
-    }
-}
-
-impl std::fmt::Display for StreamKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Main => write!(f, "main"),
-            Self::Sub => write!(f, "sub"),
-        }
-    }
-}
+pub use keeppeek_media_core::StreamKind;
 
 mod events;
 mod isapi;
@@ -1566,8 +1546,8 @@ impl KeepPeekLoop {
                 .profiles
                 .get(idx)
                 .and_then(|profile| profile.video.as_ref())
-                .map_or_else(
-                    || VideoMeta {
+                .map_or(
+                    VideoMeta {
                         encoding: VideoEncoding::H264,
                         width: 0,
                         height: 0,
@@ -4392,6 +4372,9 @@ mod tests {
             icon_key: String::new(),
             rejected_icon_key: None,
             thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
         };
         let first = make("front-door", "bc-1", "doorbell_press", 10_000);
         let dup_onvif = make("front-door", "onvif-1", "doorbell_press", 11_200);

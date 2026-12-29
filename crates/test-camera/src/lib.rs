@@ -5,6 +5,7 @@ pub use test_dahua as dahua;
 /// Reusable loopback Hikvision ISAPI fixture, shared with the protocol and application tests.
 pub use test_hikvision as hikvision;
 
+pub mod fake_fleet;
 mod media;
 mod onvif;
 mod reo;

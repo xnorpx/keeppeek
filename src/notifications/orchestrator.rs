@@ -1045,13 +1045,33 @@ impl Store {
             return;
         }
         let queued = cloud.is_some_and(|runtime| {
-            runtime.stage_logical_event(
+            let suppress_snapshot =
+                candidate.privacy_active || action.attachment == AttachmentPolicy::Never;
+            let attachment_path = if suppress_snapshot {
+                None
+            } else {
+                context.attachment_path.map(str::to_owned)
+            };
+            runtime.stage_logical_event_with_context(
                 context.logical_id.as_str(),
                 &rule.id,
                 &candidate.source_identity,
                 &candidate.source_id,
                 candidate.revision,
                 candidate.occurred_at_ms,
+                super::cloud::StagedCloudContext {
+                    camera_name: candidate
+                        .source_name
+                        .clone()
+                        .or_else(|| Some(candidate.source_id.clone())),
+                    label: candidate
+                        .event_kind
+                        .clone()
+                        .or_else(|| Some(context.default_title.to_owned())),
+                    score: candidate.confidence,
+                    attachment_path,
+                    suppress_snapshot,
+                },
             )
         });
         if queued {
@@ -2137,6 +2157,194 @@ mod tests {
         );
         assert_eq!(history_count(&store, Some("created"), &[]), 2);
         drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn keeppeek_service_sets_suppress_snapshot_for_policy_and_privacy() {
+        use crate::config::cloud_notifications::{
+            E2eeRecipientConfig, KEEPPEEK_PUSH_E2EE_SECRET_KEY, KEEPPEEK_PUSH_E2EE_SECRET_REF,
+            KEEPPEEK_PUSH_RELAY_AUDIENCE, KEEPPEEK_PUSH_RELAY_ORIGIN, KEEPPEEK_PUSH_RELAY_SCOPE,
+            KEEPPEEK_PUSH_RELAY_SECRET_KEY, KEEPPEEK_PUSH_RELAY_SECRET_REF, RelayBearerToken,
+            Settings,
+        };
+        use crate::notifications::cloud::{CloudSignalRuntime, SignalTransport};
+        use crate::notifications::cloud_e2ee::{
+            E2eeRecipient, NvrE2eePrivateKey, generate_synthetic_test_jpeg,
+        };
+        use crate::notifications::cloud_protocol::CANONICAL_BODY_BYTES;
+        use crate::notifications::cloud_state::SignalDeliveryOutcome;
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct AcceptAll;
+        impl SignalTransport for AcceptAll {
+            fn send_signal(
+                &self,
+                _: &str,
+                _: &[u8; CANONICAL_BODY_BYTES],
+            ) -> SignalDeliveryOutcome {
+                panic!("expected bearer JSON");
+            }
+            fn send_bearer_json_signal(
+                &self,
+                _: &str,
+                _: &RelayBearerToken,
+                _: &[u8],
+            ) -> SignalDeliveryOutcome {
+                SignalDeliveryOutcome::Accepted
+            }
+        }
+
+        let directory = test_dir("notification-cloud-suppress-snapshot");
+        let config_path = directory.join("config.toml");
+        let secrets_path = directory.join("secrets.toml");
+        let nvr_id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let now_secs = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap();
+        let exp = now_secs + 3_600;
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({
+                "iss": KEEPPEEK_PUSH_RELAY_ORIGIN,
+                "aud": KEEPPEEK_PUSH_RELAY_AUDIENCE,
+                "sub": nvr_id,
+                "scope": KEEPPEEK_PUSH_RELAY_SCOPE,
+                "exp": exp,
+            }))
+            .unwrap(),
+        );
+        let jwt = format!("{header}.{payload}.sig");
+        let nvr_key = NvrE2eePrivateKey::generate().unwrap();
+        let app_key = NvrE2eePrivateKey::generate().unwrap();
+        let recipient =
+            E2eeRecipient::from_public_key_b64url(&app_key.public_key_b64url()).unwrap();
+        crate::config::secrets_store::set_secret_entry(
+            &secrets_path,
+            KEEPPEEK_PUSH_RELAY_SECRET_KEY,
+            &jwt,
+        )
+        .unwrap();
+        crate::config::secrets_store::set_secret_entry(
+            &secrets_path,
+            KEEPPEEK_PUSH_E2EE_SECRET_KEY,
+            nvr_key.to_b64url().as_str(),
+        )
+        .unwrap();
+
+        let resolver_calls = Arc::new(AtomicUsize::new(0));
+        let counter = resolver_calls.clone();
+        let jpeg = generate_synthetic_test_jpeg().unwrap();
+        let settings = Settings {
+            revision: 1,
+            enabled: true,
+            encrypted_details_enabled: true,
+            encrypted_snapshots_enabled: true,
+            nvr_id: Some(nvr_id),
+            relay_token: Some(KEEPPEEK_PUSH_RELAY_SECRET_REF.to_owned()),
+            relay_token_expires_at: Some(exp),
+            e2ee_private_key: Some(KEEPPEEK_PUSH_E2EE_SECRET_REF.to_owned()),
+            e2ee_recipients: vec![E2eeRecipientConfig {
+                key_id: recipient.key_id_hex(),
+                public_key: recipient.public_key_b64url(),
+            }],
+            ..Settings::default()
+        };
+        let cloud = CloudSignalRuntime::open_with_transport(
+            config_path.clone(),
+            &directory.join("cloud.db"),
+            settings,
+            Arc::new(AcceptAll),
+            2_000_000,
+        )
+        .unwrap()
+        .with_snapshot_resolver(Arc::new(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Some(jpeg.clone())
+        }));
+
+        let mut store = Store::open(&config_path).unwrap();
+        store.attach_cloud(cloud.clone());
+        let mut cloud_rule = rule(CooldownScope::Event);
+        cloud_rule.cooldowns.clear();
+        cloud_rule.rate_limits.clear();
+        cloud_rule.actions = vec![Action {
+            enabled: true,
+            channel: Channel::KeeppeekService,
+            destination: String::new(),
+            template: Template {
+                title: "Motion".to_owned(),
+                body: String::new(),
+            },
+            attachment: AttachmentPolicy::Never,
+            allow_second_delivery: false,
+        }];
+        activate(&store, cloud_rule.clone());
+
+        store
+            .process(candidate(
+                Trigger::EventCreated,
+                "front-door",
+                "event-none",
+                1,
+                Stage::Preliminary,
+                2_000_000,
+            ))
+            .unwrap();
+        assert!(cloud.step_once(2_000_000, 0.5).unwrap());
+        assert_eq!(resolver_calls.load(Ordering::SeqCst), 0);
+
+        let current = store.rules("owner-1").unwrap().remove(0);
+        cloud_rule.actions[0].attachment = AttachmentPolicy::WhenAvailable;
+        let saved = store
+            .save_draft(cloud_rule, current.draft_revision, 2_001_000)
+            .unwrap();
+        store
+            .activate(
+                &saved.id,
+                &saved.owner_id,
+                saved.active_revision,
+                saved.draft_revision,
+                2_001_100,
+            )
+            .unwrap();
+
+        let mut private_event = candidate(
+            Trigger::EventCreated,
+            "front-door",
+            "event-private",
+            1,
+            Stage::Preliminary,
+            2_040_000,
+        );
+        private_event.privacy_active = true;
+        store.process(private_event).unwrap();
+        assert!(cloud.step_once(2_040_000, 0.5).unwrap());
+        assert_eq!(resolver_calls.load(Ordering::SeqCst), 0);
+
+        store
+            .process(candidate(
+                Trigger::EventCreated,
+                "front-door",
+                "event-allowed",
+                1,
+                Stage::Preliminary,
+                2_080_000,
+            ))
+            .unwrap();
+        assert!(cloud.step_once(2_080_000, 0.5).unwrap());
+        assert_eq!(resolver_calls.load(Ordering::SeqCst), 1);
+
+        drop(store);
+        drop(cloud);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

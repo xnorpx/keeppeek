@@ -59,6 +59,7 @@ pub struct Registry {
     snapshot_endpoints: Arc<Mutex<HashMap<IpAddr, onvif::event::Endpoint>>>,
     rtsp_jpeg_endpoints: Arc<Mutex<HashMap<IpAddr, String>>>,
     analytics_catalog: Arc<Mutex<Option<RecordingCatalogHandle>>>,
+    live_metadata: Arc<Mutex<Option<crate::webrtc::stream_metadata::LiveMetadataStore>>>,
 }
 
 #[derive(Default)]
@@ -86,6 +87,16 @@ pub(super) struct Slot {
     camera_id: String,
     analytics_catalog: Option<RecordingCatalogHandle>,
     last_analytics_health: Mutex<Option<ExpectedSourceState>>,
+    live_metadata: Option<crate::webrtc::stream_metadata::LiveMetadataStore>,
+    camera_ip: IpAddr,
+}
+
+impl Slot {
+    pub(super) fn record_live_hint(&self, kind: &str, active: bool, now: Instant) {
+        if let Some(store) = &self.live_metadata {
+            store.record_hint(self.camera_ip, kind, active, now);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -357,6 +368,35 @@ impl Registry {
             .get(&ip)
             .map_or(fallback, |policy| policy.record_motion)
     }
+    pub(crate) fn set_live_metadata(
+        &self,
+        store: crate::webrtc::stream_metadata::LiveMetadataStore,
+    ) {
+        *self
+            .live_metadata
+            .lock()
+            .expect("event live metadata store lock is not poisoned") = Some(store);
+    }
+
+    fn live_metadata_store(&self) -> Option<crate::webrtc::stream_metadata::LiveMetadataStore> {
+        self.live_metadata
+            .lock()
+            .expect("event live metadata store lock is not poisoned")
+            .clone()
+    }
+
+    pub(crate) fn set_live_hints(&self, ip: IpAddr, hint_flags: u16, now: Instant) {
+        if let Some(store) = self.live_metadata_store() {
+            store.set_camera_hints(ip, hint_flags, now);
+        }
+    }
+
+    pub(crate) fn record_live_hint(&self, ip: IpAddr, kind: &str, active: bool, now: Instant) {
+        if let Some(store) = self.live_metadata_store() {
+            store.record_hint(ip, kind, active, now);
+        }
+    }
+
     pub(super) fn install(
         &self,
         ip: IpAddr,
@@ -385,6 +425,8 @@ impl Registry {
             camera_id: ip.to_string(),
             analytics_catalog: self.analytics_catalog(),
             last_analytics_health: Mutex::new(None),
+            live_metadata: self.live_metadata_store(),
+            camera_ip: ip,
         });
         let mut slots = self
             .slots

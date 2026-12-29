@@ -22,6 +22,7 @@ pub use wire::CapturedRequest;
 const REQUESTS_MAX: usize = 256;
 const CONNECTIONS_MAX: usize = 16;
 const SCRIPT_BYTES_MAX: usize = 16 * 1024 * 1024;
+const LIVE_ALERTS_MAX: usize = 256;
 
 /// A scripted response with optional delayed fragments or an indefinitely idle body.
 #[derive(Clone, Debug)]
@@ -110,7 +111,31 @@ impl EventPart {
     }
     /// Creates a standard synthetic classified motion notification on channel one.
     pub fn motion(active: bool) -> Self {
-        Self::new("application/xml", format!("<EventNotificationAlert><eventType>VMD</eventType><eventState>{}</eventState><channelID>1</channelID><detectionTarget>human</detectionTarget></EventNotificationAlert>", if active { "active" } else { "inactive" }).into_bytes())
+        Self::classified(active, "human")
+    }
+    /// Creates a classified `VMD` notification (`"human"` or `"vehicle"`) on channel one.
+    pub fn classified(active: bool, target: &str) -> Self {
+        let target = xml::escape::escape_str_pcdata(target);
+        Self::new(
+            "application/xml",
+            format!(
+                "<EventNotificationAlert><eventType>VMD</eventType><eventState>{}</eventState><channelID>1</channelID><detectionTarget>{target}</detectionTarget></EventNotificationAlert>",
+                if active { "active" } else { "inactive" }
+            )
+            .into_bytes(),
+        )
+    }
+    /// Creates an ISAPI heartbeat part (`videoloss` / `inactive`) to keep long-lived alert streams alive.
+    pub fn heartbeat() -> Self {
+        Self::new(
+            "application/xml",
+            b"<EventNotificationAlert><eventType>videoloss</eventType><eventState>inactive</eventState><channelID>1</channelID></EventNotificationAlert>".to_vec(),
+        )
+    }
+    pub(crate) fn render_bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.append(&mut bytes);
+        bytes
     }
     /// Encodes a complete multipart/form-data callback with a fixed fixture boundary.
     pub fn callback_body(parts: impl IntoIterator<Item = Self>) -> Vec<u8> {
@@ -141,6 +166,10 @@ impl EventPart {
 
 /// Builds a stateful fake device or a scripted protocol-fault scenario.
 pub struct Builder {
+    bind_ip: Ipv4Addr,
+    bind_port: u16,
+    allow_non_loopback: bool,
+    continuous: bool,
     observe_upload_closure: bool,
     username: String,
     password: String,
@@ -150,6 +179,26 @@ pub struct Builder {
 }
 
 impl Builder {
+    /// Sets the IPv4 address to bind (`127.0.0.1` by default).
+    pub const fn bind_ip(mut self, bind_ip: Ipv4Addr) -> Self {
+        self.bind_ip = bind_ip;
+        self
+    }
+    /// Sets the TCP port to bind (`0` for an OS-assigned ephemeral port).
+    pub const fn bind_port(mut self, port: u16) -> Self {
+        self.bind_port = port;
+        self
+    }
+    /// Allows binding non-loopback addresses for containerized fake cameras.
+    pub const fn allow_non_loopback(mut self, allow: bool) -> Self {
+        self.allow_non_loopback = allow;
+        self
+    }
+    /// Enables bounded ring-buffer history and live `/ISAPI/Event/notification/alertStream` streaming.
+    pub const fn continuous(mut self, enabled: bool) -> Self {
+        self.continuous = enabled;
+        self
+    }
     /// Sets fixture-only credentials accepted by the fake Digest verifier.
     pub fn credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.username = username.into();
@@ -179,6 +228,10 @@ impl Builder {
     /// Starts on an OS-assigned IPv4 loopback port and never contacts a physical camera.
     pub fn start(self) -> anyhow::Result<FakeHikvision> {
         anyhow::ensure!(
+            self.allow_non_loopback || self.bind_ip.is_loopback(),
+            "fake-hikvision only binds to loopback IPv4 addresses"
+        );
+        anyhow::ensure!(
             !self.username.is_empty() && self.username.len() <= 128 && self.password.len() <= 256,
             "invalid fake credentials"
         );
@@ -194,7 +247,7 @@ impl Builder {
                     <= SCRIPT_BYTES_MAX,
             "fake-camera script exceeds limits"
         );
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let listener = TcpListener::bind((self.bind_ip, self.bind_port))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let shared = Arc::new(Shared {
@@ -215,11 +268,14 @@ impl Builder {
                 audio_uploads_closed_by_peer: 0,
                 audio_input: vec![0xff; 160],
                 audio_input_after_output: 0,
+                live_alerts: VecDeque::new(),
+                next_live_alert_seq: 0,
             }),
             username: self.username,
             password: self.password,
             digest: self.digest,
             observe_upload_closure: self.observe_upload_closure,
+            continuous: self.continuous,
         });
         let worker = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
@@ -253,6 +309,10 @@ impl FakeHikvision {
     /// Uses Digest authentication and the fixture credentials `test` / `test` by default.
     pub fn builder() -> Builder {
         Builder {
+            bind_ip: Ipv4Addr::LOCALHOST,
+            bind_port: 0,
+            allow_non_loopback: false,
+            continuous: false,
             observe_upload_closure: false,
             username: "test".to_owned(),
             password: "test".to_owned(),
@@ -436,6 +496,20 @@ impl FakeHikvision {
         );
         Ok(())
     }
+
+    /// Publishes one live alert part to active continuous `alertStream` subscribers.
+    pub fn publish_alert(&self, part: EventPart) {
+        let rendered = part.render_bytes();
+        let mut state = self.shared.state.lock().unwrap();
+        state.next_live_alert_seq = state.next_live_alert_seq.saturating_add(1);
+        let seq = state.next_live_alert_seq;
+        if state.live_alerts.len() >= LIVE_ALERTS_MAX {
+            state.live_alerts.pop_front();
+        }
+        state.live_alerts.push_back((seq, rendered));
+        drop(state);
+        self.shared.changed.notify_all();
+    }
 }
 
 impl fmt::Debug for FakeHikvision {
@@ -462,6 +536,7 @@ impl Drop for FakeHikvision {
 
 struct Shared {
     observe_upload_closure: bool,
+    continuous: bool,
     state: Mutex<State>,
     changed: Condvar,
     stopped: AtomicBool,
@@ -498,6 +573,8 @@ struct State {
     audio_uploads_closed_by_peer: u64,
     audio_input: Vec<u8>,
     audio_input_after_output: usize,
+    live_alerts: VecDeque<(u64, Vec<u8>)>,
+    next_live_alert_seq: u64,
 }
 
 impl Shared {

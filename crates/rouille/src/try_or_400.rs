@@ -46,10 +46,23 @@ macro_rules! try_or_400 {
     };
 }
 
-#[derive(Serialize)]
 pub struct ErrJson {
     description: String,
     cause: Option<Box<Self>>,
+}
+
+impl serde::Serialize for ErrJson {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+
+        let mut state = serializer.serialize_struct("ErrJson", 2)?;
+        state.serialize_field("description", &self.description)?;
+        state.serialize_field("cause", &self.cause)?;
+        state.end()
+    }
 }
 
 impl ErrJson {

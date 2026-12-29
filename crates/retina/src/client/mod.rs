@@ -1,9 +1,13 @@
 //! Runtime-neutral RTSP client data types and protocol components.
 
 pub use self::timeline::Timeline;
-use std::num::{NonZeroU16, NonZeroU32};
+use std::{
+    fmt,
+    num::{NonZeroU16, NonZeroU32},
+};
 use url::Url;
 
+mod auth;
 mod channel_mapping;
 pub mod core;
 mod parse;
@@ -12,77 +16,105 @@ mod sanitize;
 mod timeline;
 
 /// Policy for interpreting the `rtptime` field in a `PLAY` response.
-#[derive(Copy, Clone, Debug, Default, derive_more::Display)]
+#[derive(Copy, Clone, Debug, Default)]
 pub enum InitialTimestampPolicy {
     /// Require timestamps only when multiple streams are configured.
     #[default]
-    #[display("default")]
     Default,
     /// Require an RTP timestamp for every configured stream.
-    #[display("require")]
     Require,
     /// Start each stream's timeline from its first received RTP packet.
-    #[display("ignore")]
     Ignore,
     /// Use RTP timestamps only when every configured stream supplies one.
-    #[display("permissive")]
     Permissive,
 }
 
+impl fmt::Display for InitialTimestampPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Default => "default",
+            Self::Require => "require",
+            Self::Ignore => "ignore",
+            Self::Permissive => "permissive",
+        })
+    }
+}
+
 /// Policy for interpreting the `seq` field in a `PLAY` response.
-#[derive(Copy, Clone, Debug, Default, derive_more::Display)]
+#[derive(Copy, Clone, Debug, Default)]
 #[non_exhaustive]
 pub enum InitialSequenceNumberPolicy {
     /// Ignore suspicious zero and one sequence numbers.
     #[default]
-    #[display("default")]
     Default,
     /// Respect a server-provided sequence number.
-    #[display("respect")]
     Respect,
     /// Ignore zero and one sequence numbers.
-    #[display("ignore-suspicious-values")]
     IgnoreSuspiciousValues,
     /// Derive the sequence number from observed RTP packets.
-    #[display("ignore")]
     Ignore,
 }
 
+impl fmt::Display for InitialSequenceNumberPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Default => "default",
+            Self::Respect => "respect",
+            Self::IgnoreSuspiciousValues => "ignore-suspicious-values",
+            Self::Ignore => "ignore",
+        })
+    }
+}
+
 /// Policy for RTCP packets whose SSRC differs from the RTP stream.
-#[derive(Copy, Clone, Debug, Default, derive_more::Display)]
+#[derive(Copy, Clone, Debug, Default)]
 #[non_exhaustive]
 pub enum UnknownRtcpSsrcPolicy {
     /// Drop RTCP packets from unknown SSRCs.
     #[default]
-    #[display("default")]
     Default,
     /// Fail the stream on an unknown RTCP SSRC.
-    #[display("abort-session")]
     AbortSession,
     /// Drop RTCP packets from unknown SSRCs.
-    #[display("drop-packets")]
     DropPackets,
     /// Process RTCP packets despite an unknown SSRC.
-    #[display("process-packets")]
     ProcessPackets,
 }
 
+impl fmt::Display for UnknownRtcpSsrcPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Default => "default",
+            Self::AbortSession => "abort-session",
+            Self::DropPackets => "drop-packets",
+            Self::ProcessPackets => "process-packets",
+        })
+    }
+}
+
 /// Policy for TCP interleaved data on an unassigned channel.
-#[derive(Copy, Clone, Debug, Default, derive_more::Display)]
+#[derive(Copy, Clone, Debug, Default)]
 pub enum UnassignedChannelDataPolicy {
     /// Ignore unassigned data unless a known live555 issue is detected.
     #[default]
-    #[display("auto")]
     Auto,
     /// Treat unassigned data as a stale live555 session.
-    #[display("assume-stale-session")]
     AssumeStaleSession,
     /// Treat unassigned data as a protocol error.
-    #[display("error")]
     Error,
     /// Ignore unassigned data.
-    #[display("ignore")]
     Ignore,
+}
+
+impl fmt::Display for UnassignedChannelDataPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "auto",
+            Self::AssumeStaleSession => "assume-stale-session",
+            Self::Error => "error",
+            Self::Ignore => "ignore",
+        })
+    }
 }
 
 /// Configuration shared by RTP and RTCP validation.

@@ -39,6 +39,9 @@ fn event(bytes: &[u8]) -> TimelineEvent {
         icon_key: "person".into(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

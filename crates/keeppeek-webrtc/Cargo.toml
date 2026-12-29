@@ -1,0 +1,54 @@
+[package]
+name = "keeppeek-webrtc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow = "1.0.104"
+audio-transcode = { workspace = true }
+bytes = { version = "1.12.1" }
+chrono = { workspace = true }
+crossbeam-channel = "0.5.16"
+keeppeek-ice-client = { workspace = true }
+keeppeek-media-core = { workspace = true }
+keeppeek-proto = { workspace = true }
+mp4 = { path = "../mp4" }
+network-interface = "2.0.5"
+plurality = { workspace = true }
+polling = "3.11.0"
+prost = "0.14"
+prost-types = "0.14"
+rand = { version = "0.10.2" }
+retina = { path = "../retina" }
+serde = { workspace = true, features = ["derive"] }
+socket2 = { version = "0.6", features = ["all"] }
+# TODO: Switch str0m and str0m-apple-crypto back to crates.io once a release > 0.26.0 ships Rtc::recycle (algesten/str0m#1173).
+str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false }
+tracing = "0.1.44"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
+  "wincrypto-dimpl",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+str0m-apple-crypto = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+str0m = { git = "https://github.com/algesten/str0m", rev = "c4459022b3982a115ac1b1049aa6dfb85f688f90", default-features = false, features = [
+  "openssl-dimpl",
+] }
+
+[dev-dependencies]
+hdrhistogram = { version = "7.6.0", default-features = false }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

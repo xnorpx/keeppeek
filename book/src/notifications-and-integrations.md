@@ -69,7 +69,14 @@ Titles cap at 250 characters, bodies at 1,024, deep links at 512, and JPEG attac
 
 When the server advertises `keeppeek.cloud-notifications.v1`, Administrators can enable the optional `keeppeek_service` rule action (**Keeppeek Service** in the UI) for compact mobile push signaling. Both signaling and direct still-image previews default to off (`enabled = false`, `image_previews_enabled = false`) under `[cloud_notifications]` in `config.toml`.
 
-Pairing requires a canonical HTTPS `service_origin`, a 16-byte `nvr_id`, and **either** Ed25519 mode (`signing_key_version >= 1` plus `signing_key = "{secret:KEY}"`) **or** bearer relay mode (`relay_token = "{secret:KEY}"`). Both modes are mutually exclusive, and secret values live only in `secrets.toml`.
+Production builds always send outbound signals to the hardcoded HTTPS origin `https://keeppeek.app`. The configuration rejects `service_origin`. Pairing requires a 16-byte `nvr_id` and **either** Ed25519 mode (`signing_key_version >= 1` plus `signing_key = "{secret:KEY}"`) **or** bearer relay mode (`relay_token = "{secret:KEY}"`, with optional `relay_token_expires_at`). Both modes are mutually exclusive, and secret values live only in `secrets.toml`.
+
+Authenticated users (User or Administrator role) can also manage bearer pairing over HTTP (`Cache-Control: no-store`, CSRF-protected for cookie sessions):
+
+- `GET /cloud-notifications/status`: returns pairing status, lazily generated stable `nvr_id`, token expiry metadata, and rolling counters.
+- `PUT /cloud-notifications/pairing`: checks a compact ES256 Relay JWT (`iss`, `aud`, `scope`, `nvr_id`, `exp`), writes it to `secrets.toml` as `KEEPPEEK_PUSH_RELAY_TOKEN`, and updates `config.toml` atomically with `expected_revision`.
+- `DELETE /cloud-notifications/pairing`: clears pairing, disables signaling, and deletes `KEEPPEEK_PUSH_RELAY_TOKEN` from `secrets.toml`.
+- `POST /cloud-notifications/test`: sends one media-free test signal (separate `3`/hour cap) and returns the generated `cloud_event_id`.
 
 Manage the runtime in **Settings → Notifications** under **Bounded mobile push signaling**:
 
@@ -112,7 +119,7 @@ Configure, test, and monitor MQTT forwarding in **Settings → Integrations** (*
 - **Delivery & bounds:** Defaults to QoS `1` (`0`, `1`, and `2` supported, though QoS `2` does not survive restart) and `clean_start = false` with 24-hour session expiry. KeepPeek bounds delivery to 1 in-flight publish, a 256-command queue, and a 100,000-key process-local deduplication set. The default **64 MiB** in-memory outbox fails visibly as `outbox_full` while recording continues, and reconnect backoff runs `250 ms` → `30 s`. Restarting KeepPeek discards queued publications and deduplication history without replaying `recordings.db`.
 - **Observability:** Settings and Prometheus (`/metrics` `keeppeek_mqtt_forwarder_*`) expose state, redacted errors, pending items/bytes, retries, duplicates, last received/delivered times, and oldest unacknowledged work.
 
-For Home Assistant, the [direct camera card](./home-assistant.md) renders live video only. Configure MQTT topics and deduplication independently in Home Assistant automations (see `examples/integrations/home-assistant/mqtt-porch-light-automation.yaml` in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples)).
+Use the [direct camera card](./home-assistant.md) for live video, audio, talkback, PTZ, events, and timeline scrubbing in Home Assistant. Enable `[event_forwarder.mqtt.home_assistant]` to register NVR and camera binary sensors over MQTT 5. You can also write custom automations from `examples/integrations/home-assistant/mqtt-porch-light-automation.yaml` in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
 
 ## Troubleshooting
 

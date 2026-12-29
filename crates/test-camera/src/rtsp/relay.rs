@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -24,8 +24,79 @@ const METADATA_INTERVAL: Duration = Duration::from_millis(100);
 const METADATA_TIMESTAMP_STEP: u32 = 9000;
 const METADATA_SSRC: u32 = 0x4d45_5441;
 const SESSION_ID: &str = "test-camera-metadata";
+const LIVE_SESSIONS_MAX: usize = 16;
+const LIVE_DOCUMENTS_MAX: usize = 256;
 
-pub(super) struct Relay {
+#[derive(Default)]
+pub struct LiveMetadataHub {
+    state: Mutex<LiveMetadataState>,
+}
+
+#[derive(Default)]
+struct LiveMetadataState {
+    next_seq: u64,
+    documents: VecDeque<(u64, Vec<u8>)>,
+}
+
+impl LiveMetadataHub {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn publish(&self, document: Vec<u8>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_seq = state.next_seq.saturating_add(1);
+        let seq = state.next_seq;
+        if state.documents.len() >= LIVE_DOCUMENTS_MAX {
+            state.documents.pop_front();
+        }
+        state.documents.push_back((seq, document));
+    }
+
+    fn latest_seq(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_seq
+    }
+
+    fn drain_since(&self, cursor: &mut u64) -> Vec<Vec<u8>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Vec::new();
+        for (seq, doc) in &state.documents {
+            if *seq > *cursor {
+                out.push(doc.clone());
+                *cursor = *seq;
+            }
+        }
+        out
+    }
+}
+
+enum MetadataSource {
+    Static(Arc<Metadata>),
+    Live {
+        encoding: String,
+        hub: Arc<LiveMetadataHub>,
+    },
+}
+
+impl MetadataSource {
+    fn encoding(&self) -> &str {
+        match self {
+            Self::Static(meta) => &meta.encoding,
+            Self::Live { encoding, .. } => encoding,
+        }
+    }
+}
+
+pub struct Relay {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -38,6 +109,7 @@ impl Relay {
         let address = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let source = MetadataSource::Static(metadata);
         let worker = thread::Builder::new()
             .name("test-camera-metadata".to_owned())
             .spawn(move || {
@@ -45,7 +117,7 @@ impl Relay {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             if let Err(error) = Session::new(stream, upstream)
-                                .and_then(|mut session| session.run(&metadata, &stopped))
+                                .and_then(|mut session| session.run(&source, &stopped))
                             {
                                 tracing::debug!(%error, "metadata RTSP session ended");
                             }
@@ -67,7 +139,69 @@ impl Relay {
         })
     }
 
-    pub(super) const fn address(&self) -> SocketAddr {
+    pub(crate) fn start_live(
+        bind_addr: SocketAddr,
+        upstream: SocketAddr,
+        encoding: String,
+        hub: Arc<LiveMetadataHub>,
+    ) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind(bind_addr)?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let worker = thread::Builder::new()
+            .name("test-camera-live-metadata".to_owned())
+            .spawn(move || {
+                let mut sessions: Vec<JoinHandle<()>> = Vec::with_capacity(LIVE_SESSIONS_MAX);
+                while !stopped.load(Ordering::Relaxed) {
+                    for index in (0..sessions.len()).rev() {
+                        if sessions[index].is_finished() {
+                            let _ = sessions.remove(index).join();
+                        }
+                    }
+                    match listener.accept() {
+                        Ok((stream, _)) if sessions.len() < LIVE_SESSIONS_MAX => {
+                            let session_stop = Arc::clone(&stopped);
+                            let source = MetadataSource::Live {
+                                encoding: encoding.clone(),
+                                hub: Arc::clone(&hub),
+                            };
+                            if let Ok(handle) = thread::Builder::new()
+                                .name("test-camera-live-metadata-session".to_owned())
+                                .spawn(move || {
+                                    if let Err(error) = Session::new(stream, upstream)
+                                        .and_then(|mut session| session.run(&source, &session_stop))
+                                    {
+                                        tracing::debug!(%error, "live metadata RTSP session ended");
+                                    }
+                                })
+                            {
+                                sessions.push(handle);
+                            }
+                        }
+                        Ok((stream, _)) => drop(stream),
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            thread::park_timeout(POLL_INTERVAL);
+                        }
+                        Err(error) => {
+                            tracing::error!(%error, "live metadata RTSP listener failed");
+                            break;
+                        }
+                    }
+                }
+                for handle in sessions {
+                    let _ = handle.join();
+                }
+            })?;
+        Ok(Self {
+            address,
+            stop,
+            worker: Some(worker),
+        })
+    }
+
+    pub(crate) const fn address(&self) -> SocketAddr {
         self.address
     }
 }
@@ -180,7 +314,7 @@ impl Session {
         })
     }
 
-    fn run(&mut self, metadata: &Metadata, stop: &AtomicBool) -> anyhow::Result<()> {
+    fn run(&mut self, metadata: &MetadataSource, stop: &AtomicBool) -> anyhow::Result<()> {
         let setup_deadline = Instant::now() + SETUP_TIMEOUT;
         let mut upstream_closed = false;
         while !stop.load(Ordering::Relaxed) {
@@ -323,7 +457,7 @@ impl Session {
         &mut self,
         message: msg::Message,
         body: &[u8],
-        metadata: &Metadata,
+        metadata: &MetadataSource,
     ) -> anyhow::Result<()> {
         let msg::Message::Response(mut response) = message else {
             return self.client.send(&message, body);
@@ -344,7 +478,7 @@ impl Session {
             if request.method == msg::Method::DESCRIBE {
                 let track = format!(
                     "m=application 0 RTP/AVP 107\r\na=rtpmap:107 {}/90000\r\na=control:trackID=1\r\n",
-                    metadata.encoding
+                    metadata.encoding()
                 );
                 amended_body.reserve_exact(body.len() + track.len());
                 amended_body.extend_from_slice(body);
@@ -368,12 +502,19 @@ impl Session {
                         )
                         .try_into()?,
                     );
+                    let live_cursor = match metadata {
+                        MetadataSource::Static(_) => 0,
+                        MetadataSource::Live { hub, .. } => hub.latest_seq(),
+                    };
                     self.progress = Some(Progress {
                         channel,
                         document: 0,
                         offset: 0,
                         sequence: 1,
                         ready_at: Instant::now(),
+                        live_cursor,
+                        live_timestamp: 0,
+                        live_queue: VecDeque::new(),
                     });
                 }
             }
@@ -409,28 +550,74 @@ struct Progress {
     offset: usize,
     sequence: u16,
     ready_at: Instant,
+    live_cursor: u64,
+    live_timestamp: u32,
+    live_queue: VecDeque<Vec<u8>>,
 }
 
 impl Progress {
-    const fn done(&self, metadata: &Metadata) -> bool {
-        self.document == metadata.documents.len()
+    fn done(&self, metadata: &MetadataSource) -> bool {
+        match metadata {
+            MetadataSource::Static(static_meta) => self.document == static_meta.documents.len(),
+            MetadataSource::Live { .. } => self.live_queue.is_empty(),
+        }
     }
 
     fn send_ready(
         &mut self,
         stream: &mut TcpStream,
-        metadata: &Metadata,
+        metadata: &MetadataSource,
         stop: &AtomicBool,
     ) -> anyhow::Result<()> {
-        if self.done(metadata) || Instant::now() < self.ready_at {
-            return Ok(());
+        match metadata {
+            MetadataSource::Static(static_meta) => {
+                if self.document == static_meta.documents.len() || Instant::now() < self.ready_at {
+                    return Ok(());
+                }
+                let document = &static_meta.documents[self.document];
+                let timestamp = u32::try_from(self.document)? * METADATA_TIMESTAMP_STEP;
+                if self.write_fragments(stream, document, timestamp, stop)? {
+                    self.document += 1;
+                    self.offset = 0;
+                    self.ready_at = Instant::now() + METADATA_INTERVAL;
+                }
+            }
+            MetadataSource::Live { hub, .. } => {
+                for doc in hub.drain_since(&mut self.live_cursor) {
+                    if self.live_queue.len() >= LIVE_DOCUMENTS_MAX {
+                        self.live_queue.pop_front();
+                    }
+                    self.live_queue.push_back(doc);
+                }
+                while let Some(document) = self.live_queue.front().cloned() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let finished =
+                        self.write_fragments(stream, &document, self.live_timestamp, stop)?;
+                    if !finished {
+                        break;
+                    }
+                    self.live_queue.pop_front();
+                    self.offset = 0;
+                    self.live_timestamp = self.live_timestamp.wrapping_add(METADATA_TIMESTAMP_STEP);
+                }
+            }
         }
-        let document = &metadata.documents[self.document];
-        let timestamp = u32::try_from(self.document)? * METADATA_TIMESTAMP_STEP;
+        Ok(())
+    }
+
+    fn write_fragments(
+        &mut self,
+        stream: &mut TcpStream,
+        document: &[u8],
+        timestamp: u32,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<bool> {
         let mut packet = [0; 4 + 12 + METADATA_PAYLOAD_MAX];
         for _ in 0..METADATA_PACKET_BATCH {
             if stop.load(Ordering::Relaxed) {
-                break;
+                return Ok(false);
             }
             let end = (self.offset + METADATA_PAYLOAD_MAX).min(document.len());
             let final_fragment = end == document.len();
@@ -446,12 +633,9 @@ impl Progress {
             self.sequence = self.sequence.wrapping_add(1);
             self.offset = end;
             if final_fragment {
-                self.document += 1;
-                self.offset = 0;
-                self.ready_at = Instant::now() + METADATA_INTERVAL;
-                break;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 }

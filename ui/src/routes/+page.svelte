@@ -1699,8 +1699,7 @@
 	{/if}
 	<div
 		data-peek-view-content
-		class="peek-view-content"
-		class:wall-toolbar-space={!cameraViewActive}
+		class={['peek-view-content', { 'wall-toolbar-space': !cameraViewActive }]}
 	>
 		{#if loading}
 			<div data-peek-layout-loading class="size-full" role="status" aria-label="Loading live view"
@@ -1765,8 +1764,8 @@
 										</div>
 									</div>
 								{:else if isBatterySleepingOnWall(focusedCamera.id)}
-									{@const sleepingFrame = peekViewState.cameraFrame(focusedCamera.id)}
-									{@const sleepingCameraId = focusedCamera.id}
+									{const sleepingFrame = $derived(peekViewState.cameraFrame(focusedCamera.id))}
+									{const sleepingCameraId = $derived(focusedCamera.id)}
 									<div
 										data-peek-focus-sleeping={sleepingCameraId}
 										class="relative flex size-full flex-col overflow-hidden bg-surface"
@@ -2056,7 +2055,7 @@
 												<span class="text-2xs font-medium text-primary-soft">PRIVACY ACTIVE</span>
 											</div>
 										{:else if isBatterySleepingOnWall(camera.id)}
-											{@const sleepingFrame = peekViewState.cameraFrame(camera.id)}
+											{const sleepingFrame = $derived(peekViewState.cameraFrame(camera.id))}
 											{#if sleepingFrame}
 												<img src={sleepingFrame} alt="" class="size-full bg-video object-contain" />
 											{:else}
@@ -2124,7 +2123,9 @@
 					>
 						{#if activeLayout}
 							{#each activeLayout.items as item, cameraIndex (item.cameraId)}
-								{@const camera = cameras.find((candidate) => candidate.id === item.cameraId)}
+								{const camera = $derived(
+									cameras.find((candidate) => candidate.id === item.cameraId)
+								)}
 								<div
 									class="layout-tile wall-tile-slot min-w-0 {cameraIndex === 0
 										? 'col-span-2 md:col-span-1'

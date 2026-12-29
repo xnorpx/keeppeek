@@ -6,9 +6,3 @@ license = "AGPL-3.0-only"
 
 [lints]
 workspace = true
-
-[dependencies]
-openh264 = { version = "0.9.8" }
-
-[dev-dependencies]
-image = { version = "0.25.9", default-features = false }

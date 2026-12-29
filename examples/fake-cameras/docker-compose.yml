@@ -1,0 +1,252 @@
+# End-to-end KeepPeek sandbox with five emulated camera protocols and optional AI detectors.
+#
+# Quick start (KeepPeek + 5 fake cameras with precomputed native person/vehicle events):
+#   docker compose up
+#
+# Optional free Linux GPU object detection with KeepPeek+ (pick your GPU vendor):
+#   docker compose --profile keeppeek-plus-nvidia up
+#   docker compose --profile keeppeek-plus-nvidia-legacy up
+#   docker compose --profile keeppeek-plus-intel up
+#   docker compose --profile keeppeek-plus-amd up
+#
+# Optional local CPU Python reference detector (requires KEEPPEEK_ACCESS_KEY):
+#   KEEPPEEK_ACCESS_KEY=<uuid> docker compose --profile python-detector up --build
+
+x-fake-camera-common: &fake-camera-common
+  image: ${KEEPPEEK_FAKE_CAMERAS_IMAGE:-ghcr.io/xnorpx/keeppeek-fake-cameras:master}
+  restart: unless-stopped
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+x-keeppeek-plus-common: &keeppeek-plus-common
+  restart: unless-stopped
+  ports:
+    - "8788:8788"
+  environment:
+    KEEPPEEK_ENDPOINT: http://keeppeek:8081
+    KEEPPEEK_PLUS_BIND_ADDRESS: 0.0.0.0
+    KEEPPEEK_PLUS_AUTO_TOKEN: "1"
+  volumes:
+    - keeppeek-plus-config:/config
+    - keeppeek-plus-models:/models
+    - keeppeek-plus-cache:/cache
+  depends_on:
+    keeppeek:
+      condition: service_started
+
+services:
+  keeppeek-init:
+    image: busybox:1.37
+    restart: "no"
+    command:
+      - sh
+      - -eu
+      - -c
+      - |
+        mkdir -p /config/keeppeek
+        if [ ! -f /config/keeppeek/config.toml ]; then
+          cp /seed/config.toml /config/keeppeek/config.toml
+        fi
+        if [ ! -f /config/keeppeek/secrets.toml ]; then
+          cp /seed/secrets.toml /config/keeppeek/secrets.toml
+          chmod 600 /config/keeppeek/secrets.toml
+        fi
+        chown -R 65532:65532 /config/keeppeek
+    volumes:
+      - keeppeek-data:/config
+      - ./config.toml:/seed/config.toml:ro
+      - ./secrets.toml.example:/seed/secrets.toml:ro
+
+  cam-dahua:
+    <<: *fake-camera-common
+    environment:
+      FAKE_CAMERA_PROTOCOL: dahua
+      FAKE_CAMERA_ID: dahua_street
+      FAKE_CAMERA_NAME: Dahua Street
+      FAKE_CAMERA_ADVERTISE_IP: 172.28.0.11
+      FAKE_CAMERA_USERNAME: admin
+      FAKE_CAMERA_PASSWORD: keeppeek-demo
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.11
+
+  cam-hikvision:
+    <<: *fake-camera-common
+    environment:
+      FAKE_CAMERA_PROTOCOL: hikvision
+      FAKE_CAMERA_ID: hikvision_lot
+      FAKE_CAMERA_NAME: Hikvision Lot
+      FAKE_CAMERA_ADVERTISE_IP: 172.28.0.12
+      FAKE_CAMERA_USERNAME: admin
+      FAKE_CAMERA_PASSWORD: keeppeek-demo
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.12
+
+  cam-reolink:
+    <<: *fake-camera-common
+    environment:
+      FAKE_CAMERA_PROTOCOL: reo-proto
+      FAKE_CAMERA_ID: reolink_walkway
+      FAKE_CAMERA_NAME: Reolink Walkway
+      FAKE_CAMERA_ADVERTISE_IP: 172.28.0.13
+      FAKE_CAMERA_USERNAME: admin
+      FAKE_CAMERA_PASSWORD: keeppeek-demo
+      FAKE_CAMERA_UID: KEEPPEEKFAKE0001
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.13
+
+  cam-rtsp:
+    <<: *fake-camera-common
+    environment:
+      FAKE_CAMERA_PROTOCOL: rtsp
+      FAKE_CAMERA_ID: rtsp_corridor
+      FAKE_CAMERA_NAME: RTSP Corridor
+      FAKE_CAMERA_ADVERTISE_IP: 172.28.0.14
+      FAKE_CAMERA_USERNAME: admin
+      FAKE_CAMERA_PASSWORD: keeppeek-demo
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.14
+
+  cam-tapo:
+    <<: *fake-camera-common
+    environment:
+      FAKE_CAMERA_PROTOCOL: tapo
+      FAKE_CAMERA_ID: tapo_entryway
+      FAKE_CAMERA_NAME: Tapo Entryway
+      FAKE_CAMERA_ADVERTISE_IP: 172.28.0.15
+      FAKE_CAMERA_USERNAME: admin
+      FAKE_CAMERA_PASSWORD: keeppeek-demo
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.15
+
+  keeppeek:
+    image: ${KEEPPEEK_IMAGE:-ghcr.io/xnorpx/keeppeek:master}
+    restart: unless-stopped
+    user: "65532:65532"
+    ports:
+      - "8081:8081"
+    volumes:
+      - keeppeek-data:/config
+    environment:
+      XDG_CONFIG_HOME: /config
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      keeppeek-init:
+        condition: service_completed_successfully
+      cam-dahua:
+        condition: service_started
+      cam-hikvision:
+        condition: service_started
+      cam-reolink:
+        condition: service_started
+      cam-rtsp:
+        condition: service_started
+      cam-tapo:
+        condition: service_started
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.10
+
+  keeppeek-plus-nvidia:
+    <<: *keeppeek-plus-common
+    profiles:
+      - keeppeek-plus-nvidia
+    image: ghcr.io/xnorpx/keeppeek-plus:nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities:
+                - gpu
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.20
+
+  keeppeek-plus-nvidia-legacy:
+    <<: *keeppeek-plus-common
+    profiles:
+      - keeppeek-plus-nvidia-legacy
+    image: ghcr.io/xnorpx/keeppeek-plus:nvidia-legacy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities:
+                - gpu
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.20
+
+  keeppeek-plus-intel:
+    <<: *keeppeek-plus-common
+    profiles:
+      - keeppeek-plus-intel
+    image: ghcr.io/xnorpx/keeppeek-plus:intel
+    devices:
+      - /dev/dri:/dev/dri
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.20
+
+  keeppeek-plus-amd:
+    <<: *keeppeek-plus-common
+    profiles:
+      - keeppeek-plus-amd
+    image: ghcr.io/xnorpx/keeppeek-plus:amd
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.20
+
+  python-detector:
+    profiles:
+      - python-detector
+    build:
+      context: ../..
+      dockerfile: examples/fake-cameras/Dockerfile.object-detection
+    restart: unless-stopped
+    environment:
+      KEEPPEEK_URL: http://keeppeek:8081
+      KEEPPEEK_SOURCE_ID: ${KEEPPEEK_SOURCE_ID:-dahua_street}
+      KEEPPEEK_ACCESS_KEY: ${KEEPPEEK_ACCESS_KEY:-}
+    depends_on:
+      keeppeek:
+        condition: service_started
+    networks:
+      keeppeek-demo:
+        ipv4_address: 172.28.0.21
+
+networks:
+  keeppeek-demo:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  keeppeek-data:
+  keeppeek-plus-config:
+  keeppeek-plus-models:
+  keeppeek-plus-cache:

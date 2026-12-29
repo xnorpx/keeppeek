@@ -57,6 +57,7 @@ struct Key {
 pub struct Outcome {
     pub changes: Vec<KeepPeekEvent>,
     pub activity: bool,
+    pub live_hint: Option<(&'static str, bool)>,
 }
 
 /// Stateful per-camera, per-channel lifecycle tracker for Dahua CGI events.
@@ -93,6 +94,7 @@ impl Tracker {
         let mut outcome = Outcome {
             changes: Vec::new(),
             activity: false,
+            live_hint: None,
         };
         if !matches_channel(event, self.channel) {
             return Ok(outcome);
@@ -110,10 +112,13 @@ impl Tracker {
         };
         match event.action.as_ref() {
             Some(EventAction::Stop) => {
+                outcome.live_hint = Some((kind, false));
                 self.clear(&key, time_ms, received, &mut outcome.changes);
                 return Ok(outcome);
             }
-            Some(EventAction::Start | EventAction::Pulse) => {}
+            Some(EventAction::Start | EventAction::Pulse) => {
+                outcome.live_hint = Some((kind, true));
+            }
             None | Some(_) => return Ok(outcome),
         }
         if key.kind == "motion" && !self.record_generic_motion {
@@ -534,5 +539,8 @@ fn timeline_event(
         icon_key: event_icon(None, kind).key.to_owned(),
         rejected_icon_key: None,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     })
 }

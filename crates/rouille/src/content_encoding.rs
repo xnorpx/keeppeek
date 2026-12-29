@@ -88,8 +88,22 @@ pub fn compress_bytes(encoding: Encoding, data: &[u8]) -> Vec<u8> {
             out
         }
         #[cfg(feature = "gzip")]
-        Encoding::Gzip => deflate::deflate_bytes_gzip(data),
+        Encoding::Gzip => gzip_compress_bytes(data),
     }
+}
+
+#[cfg(feature = "gzip")]
+fn gzip_compress_bytes(data: &[u8]) -> Vec<u8> {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    let mut encoder = GzEncoder::new(Vec::with_capacity(data.len() / 2), Compression::default());
+    encoder
+        .write_all(data)
+        .expect("in-memory gzip compression must not fail");
+    encoder
+        .finish()
+        .expect("finishing in-memory gzip stream must not fail")
 }
 
 /// Applies content encoding to the response.
@@ -178,7 +192,6 @@ fn response_is_text(response: &Response) -> bool {
 #[cfg(feature = "gzip")]
 fn gzip(response: &mut Response) {
     use crate::ResponseBody;
-    use deflate::deflate_bytes_gzip;
     use std::io;
     use std::mem;
 
@@ -187,13 +200,13 @@ fn gzip(response: &mut Response) {
         .push(("Content-Encoding".into(), "gzip".into()));
     let previous_body = mem::replace(&mut response.data, ResponseBody::empty());
     if let Some(bytes) = previous_body.as_bytes() {
-        response.data = ResponseBody::from_data(deflate_bytes_gzip(bytes));
+        response.data = ResponseBody::from_data(gzip_compress_bytes(bytes));
         return;
     }
     let (mut raw_data, size) = previous_body.into_reader_and_size();
     let mut src = size.map_or_else(Vec::new, Vec::with_capacity);
     io::copy(&mut raw_data, &mut src).expect("Failed reading response body while gzipping");
-    let zipped = deflate_bytes_gzip(&src);
+    let zipped = gzip_compress_bytes(&src);
     response.data = ResponseBody::from_data(zipped);
 }
 
@@ -371,20 +384,21 @@ mod tests {
 
     #[test]
     fn gzip_encoding() {
+        use std::io::Read as _;
+
+        let html = "<html><head><title>Hello world</title><body><p>Hello world</p></body></html>";
         let request = {
             let h = vec![("Accept-Encoding".to_owned(), "gzip".to_owned())];
             Request::fake_http("GET", "/", h, vec![])
         };
-        let response = Response::html(
-            "<html><head><title>Hello world</title><body><p>Hello world</p></body></html>",
-        );
+        let response = Response::html(html);
 
         let encoded_response = content_encoding::apply(&request, response);
         assert!(
             encoded_response
                 .headers
                 .contains(&("Content-Encoding".into(), "gzip".into()))
-        ); // gzip Content-Encoding header
+        );
         let mut encoded_content = vec![];
         encoded_response
             .data
@@ -393,18 +407,11 @@ mod tests {
             .read_to_end(&mut encoded_content)
             .unwrap();
 
-        // The 10-byte Gzip header contains an OS ID and a 4 byte timestamp
-        // which are not stable, so we skip them in this comparison. Doing a
-        // literal compare here is slightly silly, but the `deflate` crate has
-        // no public decompressor functions for us to test a round-trip
-        assert_eq!(
-            encoded_content[10..],
-            vec![
-                179, 201, 40, 201, 205, 177, 179, 201, 72, 77, 76, 177, 179, 41, 201, 44, 201, 73,
-                181, 243, 72, 205, 201, 201, 87, 40, 207, 47, 202, 73, 177, 209, 135, 8, 217, 36,
-                229, 167, 84, 218, 217, 20, 160, 202, 21, 216, 217, 232, 67, 36, 244, 193, 166, 0,
-                0, 202, 239, 44, 120, 76, 0, 0, 0
-            ]
-        ); // Applied proper gzip encoding
+        assert!(encoded_content.starts_with(&[0x1f, 0x8b]));
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(encoded_content.as_slice())
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, html);
     }
 }

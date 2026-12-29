@@ -576,6 +576,9 @@ fn build_ring_event(
         icon_key: icon.key.to_owned(),
         rejected_icon_key: icon.rejected,
         thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
     }
 }
 

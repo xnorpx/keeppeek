@@ -15,6 +15,7 @@
 		fit?: 'cover' | 'contain';
 		showBoundingBox?: boolean;
 		digitalZoom?: boolean;
+		loading?: 'eager' | 'lazy';
 		onretry?: () => void;
 	};
 
@@ -25,6 +26,7 @@
 		fit = 'cover',
 		showBoundingBox = false,
 		digitalZoom = false,
+		loading = 'lazy',
 		onretry
 	}: Props = $props();
 	let imageWidth = $state(0);
@@ -56,7 +58,7 @@
 			bind:naturalHeight={imageHeight}
 			src={event.thumbnail_url}
 			alt={`${eventLabel} from ${cameraLabel}`}
-			loading="lazy"
+			{loading}
 			decoding="async"
 			class="size-full {fit === 'contain' ? 'object-contain' : 'object-cover'}"
 		/>
@@ -75,10 +77,21 @@
 					style:left={`${event.bbox[0] * 100}%`}
 					style:top={`calc(${event.bbox[1] * 100}% - 20px)`}
 				>
-					{event.kind}
+					{event.object?.person?.name ?? event.object?.label ?? event.kind}
 					{event.confidence.toFixed(2)}
 				</span>
 			{/if}
+		{/if}
+		{#if showBoundingBox && eventOwnsCanonicalBoundingBox(event) && event.object?.person?.face_bbox}
+			{const fbox = $derived(event.object.person.face_bbox)}
+			<span
+				data-event-face-bounding-box
+				class="pointer-events-none absolute border-2 border-healthy"
+				style:left={`${fbox[0] * 100}%`}
+				style:top={`${fbox[1] * 100}%`}
+				style:width={`${fbox[2] * 100}%`}
+				style:height={`${fbox[3] * 100}%`}
+			></span>
 		{/if}
 	{:else if !hasImage}
 		<div

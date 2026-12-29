@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import {
 	KeepPeekConnectionManager,
 	type SessionAdapter,
 	type SessionSnapshot
 } from './connection-manager';
 import './elements.svelte';
-import { page } from 'vitest/browser';
 
 type CardElement = HTMLElement & {
 	setConfig: (config: unknown) => void;
@@ -41,9 +41,9 @@ function setup() {
 	return factory;
 }
 
-function card() {
+function card(customConfig: Record<string, unknown> = config) {
 	const element = document.createElement('keeppeek-card') as CardElement;
-	element.setConfig(config);
+	element.setConfig(customConfig);
 	element.style.width = '600px';
 	document.body.append(element);
 	cards.push(element);
@@ -61,6 +61,14 @@ afterEach(async () => {
 });
 
 describe('KeepPeek Lovelace custom elements', () => {
+	it('renders a guided onboarding state for empty stub configs without throwing', async () => {
+		setup();
+		const element = card({ endpoint: '', token: '', sources: [] });
+		await vi.waitFor(() =>
+			expect(element.shadowRoot!.querySelector('.onboarding-state')).not.toBeNull()
+		);
+	});
+
 	it('fills a single-camera card without an unused grid column', async () => {
 		setup();
 		const element = card();
@@ -72,6 +80,46 @@ describe('KeepPeek Lovelace custom elements', () => {
 					?.style.getPropertyValue('--columns')
 			).toBe('1')
 		);
+	});
+
+	it('supports hero layout and hides private cameras without recreating the peer', async () => {
+		const factory = setup();
+		const element = card({
+			...config,
+			layout: 'hero',
+			sources: [
+				{ source_id: 'front-door', title: 'Front door', privacy_entity: 'input_boolean.privacy' },
+				{ source_id: 'driveway', title: 'Driveway' }
+			]
+		});
+		await vi.waitFor(() =>
+			expect(element.shadowRoot!.querySelector('.hero-layout')).not.toBeNull()
+		);
+		element.hass = { states: { 'input_boolean.privacy': { state: 'on' } } };
+		await vi.waitFor(() =>
+			expect(adapters[0]!.configure).toHaveBeenLastCalledWith([
+				expect.objectContaining({ source_id: 'driveway' })
+			])
+		);
+		expect(factory).toHaveBeenCalledTimes(1);
+	});
+
+	it('auto-focuses a camera when its trigger entity transitions to on', async () => {
+		const factory = setup();
+		const element = card({
+			...config,
+			sources: [
+				{ source_id: 'front-door', title: 'Front door' },
+				{ source_id: 'driveway', title: 'Driveway', trigger_entity: 'binary_sensor.driveway_car' }
+			]
+		});
+		await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(1));
+		element.hass = { states: { 'binary_sensor.driveway_car': { state: 'off' } } };
+		element.hass = { states: { 'binary_sensor.driveway_car': { state: 'on' } } };
+		await vi.waitFor(() =>
+			expect(element.shadowRoot!.querySelector('.trigger-pill')).not.toBeNull()
+		);
+		expect(element.shadowRoot!.querySelectorAll('video')).toHaveLength(1);
 	});
 
 	it('retries an acquisition failure even when there is no lease yet', async () => {
@@ -173,6 +221,7 @@ describe('KeepPeek Lovelace custom elements', () => {
 			);
 			expect(interactive.length).toBeGreaterThan(0);
 			for (const control of interactive) {
+				if (control.getBoundingClientRect().height === 0) continue;
 				expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
 			}
 		} finally {

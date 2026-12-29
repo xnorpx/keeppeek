@@ -652,7 +652,12 @@
 		saving = true;
 		error = null;
 		try {
-			saved = await controlClient.updateCamera(draft.ip, update);
+			const result = await controlClient.updateCamera(draft.ip, update);
+			// Reconnect the control session so cached initialCapabilities includes the new camera.
+			if (typeof controlClient.close === 'function') {
+				await controlClient.close().catch(() => undefined);
+			}
+			saved = result;
 			draft = { ...draft, password: '' };
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : 'Camera settings were not saved.';
@@ -1237,13 +1242,13 @@
 									{/if}
 								</div>
 								<div
-									class="grid gap-2 lg:grid-cols-4 sm:grid-cols-2"
+									class="grid gap-2 sm:grid-cols-2"
 									role="group"
 									aria-label="Free public demo cameras"
 								>
 									{#each PUBLIC_DEMO_CAMERAS as camera (camera.ip)}
-										{@const alreadyAdded = configuredDemoIps.has(camera.ip)}
-										{@const selected = !alreadyAdded && selectedDemoIps.has(camera.ip)}
+										{const alreadyAdded = $derived(configuredDemoIps.has(camera.ip))}
+										{const selected = $derived(!alreadyAdded && selectedDemoIps.has(camera.ip))}
 										<button
 											type="button"
 											class="flex min-h-14 items-center gap-2.5 rounded-sm border px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55 {selected

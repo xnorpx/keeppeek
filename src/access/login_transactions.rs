@@ -1,11 +1,11 @@
 //! Binds single-use OIDC login state to the initiating browser and configuration.
 
-use super::{external::Oidc, oidc_transport::Policy};
-use anyhow::{Result, anyhow, ensure};
-use oauth2::{
-    AuthUrl, ClientId, CsrfToken, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
-    basic::BasicClient,
+use super::{
+    external::Oidc,
+    oauth2_pkce::{CsrfToken, PkceCodeChallenge, PkceCodeVerifier, build_authorization_url},
+    oidc_transport::Policy,
 };
+use anyhow::{Result, anyhow, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -80,25 +80,16 @@ impl Transactions {
             "login origin mismatch"
         );
         Policy::new(config)?.endpoint(authorization_url)?;
-        let client = BasicClient::new(ClientId::new(config.client_id.clone()))
-            .set_auth_uri(AuthUrl::new(authorization_url.to_owned())?)
-            .set_redirect_uri(RedirectUrl::new(config.redirect_uri.clone())?);
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let nonce = CsrfToken::new_random();
-        let (url, state) = client
-            .authorize_url(CsrfToken::new_random)
-            .add_extra_param("nonce", nonce.secret())
-            .add_scope(Scope::new("openid".into()))
-            .add_scopes(
-                config
-                    .scopes
-                    .iter()
-                    .filter(|scope| scope.as_str() != "openid")
-                    .cloned()
-                    .map(Scope::new),
-            )
-            .set_pkce_challenge(challenge)
-            .url();
+        let (url, state) = build_authorization_url(
+            authorization_url,
+            &config.client_id,
+            &config.redirect_uri,
+            &config.scopes,
+            &nonce,
+            &challenge,
+        )?;
         let digest: [u8; 32] = Sha256::digest(state.secret().as_bytes()).into();
         let transaction = Transaction {
             browser: input.browser,

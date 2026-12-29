@@ -620,8 +620,10 @@
 	>
 		<div class="flex {paperFrame ? 'gap-1.5' : 'gap-1'}">
 			{#each filterPills as filter (filter)}
-				{@const supported = supportedTimelineFilters ? supportedTimelineFilters.has(filter) : true}
-				{@const label = filterLabel(filter)}
+				{const supported = $derived(
+					supportedTimelineFilters ? supportedTimelineFilters.has(filter) : true
+				)}
+				{const label = $derived(filterLabel(filter))}
 				<button
 					type="button"
 					disabled={!supported}
@@ -704,7 +706,7 @@
 				onkeydown={scrollFromKeyboard}
 			></button>
 			{#if !paperFrame && hoverTopPx !== null && dragPointerId === null}
-				{@const hoverTimestampMs = timestampAtTop(hoverTopPx)}
+				{const hoverTimestampMs = $derived(timestampAtTop(hoverTopPx))}
 				<div
 					data-timeline-hover
 					class="pointer-events-none absolute inset-x-0 z-20 flex items-center"
@@ -727,7 +729,7 @@
 					style={`top: ${tick.top}px`}
 				>
 					{#if tick.major}
-						{@const tickLabel = formatTime(tick.timestampMs)}
+						{const tickLabel = $derived(formatTime(tick.timestampMs))}
 						<span
 							class="{tickLabel.length > 5
 								? 'w-14 text-[9px] whitespace-nowrap'

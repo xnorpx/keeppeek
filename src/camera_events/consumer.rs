@@ -152,11 +152,26 @@ impl Consumer {
             };
             let changes = match work {
                 Work::Notification(notification, received, received_ms) => {
+                    if let Some((kind, active)) = self.tracker.live_hint_from_notification(
+                        &notification,
+                        received,
+                        received_ms,
+                    ) {
+                        self.slot.record_live_hint(kind, active, received);
+                    }
                     self.tracker.apply(&notification, received, received_ms)
                 }
-                Work::MetadataNotification(notification, received, received_ms) => self
-                    .tracker
-                    .apply_metadata(&notification, received, received_ms),
+                Work::MetadataNotification(notification, received, received_ms) => {
+                    if let Some((kind, active)) = self.tracker.live_hint_from_notification(
+                        &notification,
+                        received,
+                        received_ms,
+                    ) {
+                        self.slot.record_live_hint(kind, active, received);
+                    }
+                    self.tracker
+                        .apply_metadata(&notification, received, received_ms)
+                }
                 Work::Frame(frame, received, received_ms) => {
                     self.tracker.frame(&frame, received, received_ms)
                 }

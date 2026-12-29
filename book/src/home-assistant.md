@@ -11,17 +11,17 @@ flowchart LR
 
 ![KeepPeek direct WebRTC Lovelace card in Home Assistant](./images/screens/09-home-assistant-and-integrations.png)
 
-| Scope                | Details                                                                                                                                                                                                                                                                      |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Supported**        | Live video, visual editor (**Load sources**), camera selection, `grid` and `single` layouts, focus, shared connections, and HA theme matching.                                                                                                                               |
-| **Not in this card** | Audio, PTZ, event ribbons, timeline playback, and Home Assistant entity discovery. Use KeepPeek for playback ([Recording and evidence](./recording-and-evidence.md)) and MQTT for automation events ([Notifications and integrations](./notifications-and-integrations.md)). |
+| Scope                | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Supported**        | Direct WebRTC live video (`grid`, `single`, and `hero` layouts). Kiosk mode, adaptive focus quality, H.265 preference, single-camera fullscreen, PiP, and snapshots. Live audio (RTP and AAC), two-way talkback, doorbell quick replies, and chimes. Hardware PTZ, presets, and digital pan/zoom. Live event strip and timeline scrubbing (`0.5×`–`8×`). Home Assistant triggers, privacy, badges, and actions. Sectioned visual editor (**Load sources**, **Add all cameras**). Optional MQTT Auto-Discovery. |
+| **Not in this card** | Home Assistant backend media proxy and server-side video transcoding.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Prepare KeepPeek
 
 1. Verify that the target cameras play in KeepPeek.
 2. Create a dedicated **User** credential with the required camera grants in **Settings → Access** ([Authentication and access control](./authentication.md)).
 3. Make the KeepPeek HTTP endpoint and its advertised WebRTC addresses reachable from the dashboard browser. Home Assistant Cloud does not relay card media, so prefer a private VPN over public exposure.
-4. Add every exact Home Assistant browser origin (`scheme://host[:port]`, no path or trailing slash) to `[direct_card]` in `config.toml`, then restart KeepPeek:
+4. Add each exact Home Assistant browser origin (`scheme://host[:port]`, no path or trailing slash) to `[direct_card]` in `config.toml`. KeepPeek reloads this allowlist automatically within about 1 second with no restart:
 
 ```toml
 [direct_card]
@@ -37,25 +37,26 @@ Use browser-trusted HTTPS in normal deployments. KeepPeek allows HTTP only for `
 
 Each release ships `keeppeek.js` (a self-contained ES module bundling Svelte, protobuf runtime, icons, and CSS with zero third-party runtime fetches) and `keeppeek-card.json` (version, SHA-256, and byte counts).
 
-### HACS installation
+### Marketplace / HACS installation
 
-1. Select a [KeepPeek release](https://github.com/xnorpx/keeppeek/releases) that includes `keeppeek.js` and `keeppeek-card.json`.
-2. In HACS, add `https://github.com/xnorpx/keeppeek` as a custom **Dashboard** repository.
-3. Download the release. If HACS does not auto-register it, add `/hacsfiles/keeppeek/keeppeek.js` as a **JavaScript module** dashboard resource.
-4. Reload the dashboard and pick **KeepPeek** in the card picker.
+1. In Home Assistant **Settings → Marketplace** (2026.11+) or **HACS**, add `https://github.com/xnorpx/keeppeek-card` as a custom **Dashboard** repository (until accepted into the default catalog).
+2. Download the latest release of **KeepPeek Card** (`keeppeek-card.js`). If Home Assistant does not auto-register it, add `/local/community/keeppeek-card/keeppeek-card.js` (or `/hacsfiles/keeppeek-card/keeppeek-card.js` on older HACS) as a **JavaScript module** dashboard resource.
+3. Reload the dashboard and pick **KeepPeek** in the card picker.
 
-`hacs.json` targets release assets and hides default-branch downloads. HACS cannot install a local build, and custom-repository installation differs from HACS default-store inclusion.
+Releases on [xnorpx/keeppeek-card](https://github.com/xnorpx/keeppeek-card/releases) are built directly from `xnorpx/keeppeek` and verified against emulated cameras and Home Assistant in CI.
 
 ### Manual installation
 
-1. Download `keeppeek.js` and `keeppeek-card.json` from a release, or build locally from the repo root with `bun run --cwd ui build:home-assistant` (writes to `target/home-assistant-card/dist/`).
-2. Verify `keeppeek.js` SHA-256 against `keeppeek-card.json`.
-3. Copy `keeppeek.js` into Home Assistant's `www/` folder. Restart Home Assistant if you created `www/` for the first time.
-4. Register `/local/keeppeek.js?v=VERSION` as a **JavaScript module** resource and reload.
+1. Download `keeppeek-card.js` (or `keeppeek.js`) and `keeppeek-card.json` from a release, or build locally from the repo root with `bun run --cwd ui build:home-assistant` (writes to `target/home-assistant-card/dist/`).
+2. Verify the bundle SHA-256 against `keeppeek-card.json`.
+3. Copy the module into Home Assistant's `www/` folder. Restart Home Assistant if you created `www/` for the first time.
+4. Register `/local/keeppeek-card.js?v=VERSION` (or `/local/keeppeek.js?v=VERSION`) as a **JavaScript module** resource and reload.
 
-### Upgrade and rollback
+### Upgrade, versioning, and rollback
 
-Switch versions in HACS, or replace `www/keeppeek.js` and update the `?v=` query suffix. Reload all open dashboard tabs to release old sessions. Keep the card and KeepPeek server on compatible pre-1.0 releases, and never register two resource versions together.
+The card negotiates compatibility over `POST /create` using `X-KeepPeek-Protocol-Version` and `X-KeepPeek-Card-Version`, reading KeepPeek's `X-KeepPeek-Server-Version` and protocol version response headers. Incompatible wire protocols fail cleanly with HTTP `426 Upgrade Required` instead of looping retries; pre-1.0 minor version drift displays a dismissible notice without blocking live video, and optional features stay gated on `ServerCapabilities.capability_ids`.
+
+Switch versions in Marketplace/HACS, or replace the manual file in `www/` and update the `?v=` query suffix. Reload all open dashboard tabs to release old sessions, and never register two resource versions together.
 
 ## Configure the card
 
@@ -81,22 +82,54 @@ show_name: true
 
 In the visual editor, enter the endpoint and key, then select **Load sources** to list visible cameras without subscribing to video. For storage-mode dashboards, enter the key directly in the editor. The editor never reads the existing key back. Leaving the placeholder field blank keeps it, while entering a new key or clearing updates it. Always use KeepPeek's stable `source_id`, not camera titles or Home Assistant entity IDs.
 
-| Option                | Default           | Limits & behavior                                                                                             |
-| --------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| `endpoint`            | Required          | HTTPS base URL (`<= 2,048` chars, no userinfo/query/fragment). HTTP works only on loopback dev hosts.         |
-| `token`               | Required          | Resolved KeepPeek access key. Home Assistant resolves `!secret`, not the card.                                |
-| `sources`             | Required          | 1 to 16 unique source objects. Start with 1 camera, since 16 valid entries do not guarantee 16-stream decode. |
-| `sources[].source_id` | Required          | Nonblank stable source ID (`<= 160` chars).                                                                   |
-| `sources[].title`     | Camera name or ID | Optional nonblank label below video (`<= 160` chars).                                                         |
-| `sources[].quality`   | `auto`            | `auto`, `low`, or `high` from server-advertised variants.                                                     |
-| `title`               | `KeepPeek`        | Optional card heading (`<= 160` chars).                                                                       |
-| `layout`              | `grid`            | `grid` renders all selected sources. `single` adds a camera selector.                                         |
-| `columns`             | `2`               | Integer `1..4`, capped at visible camera count. Stacks to 1 column below `440 px`.                            |
-| `aspect_ratio`        | `16:9`            | `16:9`, `4:3`, or `1:1` (contained, never cropped).                                                           |
-| `show_name`           | `true`            | Renders camera names below video.                                                                             |
-| `view`                | `live`            | Supports `live` only.                                                                                         |
+| Option                | Default           | Limits & behavior                                                                                               |
+| --------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------- |
+| `endpoint`            | Required          | HTTPS base URL (`<= 2,048` chars, no userinfo/query/fragment). HTTP works only on loopback dev hosts.           |
+| `token`               | Required          | Resolved KeepPeek access key. Home Assistant resolves `!secret`, not the card.                                  |
+| `sources`             | Required          | 1 to 16 unique source objects. Start with 1 camera, since 16 valid entries do not guarantee 16-stream decode.   |
+| `sources[].source_id` | Required          | Nonblank stable source ID (`<= 160` chars).                                                                     |
+| `sources[].title`     | Camera name or ID | Optional nonblank label below video (`<= 160` chars).                                                           |
+| `sources[].quality`   | `auto`            | `auto`, `low`, or `high` from server-advertised variants.                                                       |
+| `title`               | `KeepPeek`        | Optional card heading (`<= 160` chars).                                                                         |
+| `layout`              | `grid`            | `grid`, `single`, or `hero` (one large primary camera plus a clickable strip).                                  |
+| `columns`             | `2`               | Integer `1..4`, capped at visible camera count. Stacks to 1 column below `440 px`.                              |
+| `aspect_ratio`        | `16:9`            | `16:9`, `4:3`, `1:1`, or `auto`.                                                                                |
+| `fit`                 | `contain`         | `contain` or `cover`.                                                                                           |
+| `hide_header`         | `false`           | Hides the card heading for edge-to-edge kiosk walls.                                                            |
+| `controls_mode`       | `auto`            | `auto` (hover/tap), `always`, or `never`.                                                                       |
+| `show_name`           | `true`            | Renders camera names below video.                                                                               |
+| `show_status`         | `true`            | Shows live/offline status text.                                                                                 |
+| `show_stats`          | `false`           | Shows resolution, frame rate, codec, and bitrate while playing.                                                 |
+| `focus_quality`       | Same as source    | Optional `auto`, `low`, or `high` upgrade for the focused camera.                                               |
+| `cycle_seconds`       | `0`               | `0` (off) or integer `5..300` for kiosk rotation in `single` or `hero` mode.                                    |
+| `keeppeek_link`       | `false`           | Adds an **Open KeepPeek** link in the card header.                                                              |
+| `features`            | All `true`        | Toggles `audio`, `talkback`, `doorbell`, `ptz`, `digital_zoom`, `snapshot`, `fullscreen`, `events`, `timeline`. |
+| `view`                | `live`            | `live`, `timeline`, or `events`.                                                                                |
 
 The editor preserves source titles, quality choices, and unrelated Home Assistant layout metadata (such as `grid_options`). Ready-to-adapt Lovelace card and MQTT 5 automation examples (`examples/integrations/home-assistant/lovelace-card.yaml` and `examples/integrations/home-assistant/mqtt-porch-light-automation.yaml`) live in the [repository examples](https://github.com/xnorpx/keeppeek/tree/main/examples).
+
+## MQTT Auto-Discovery (optional)
+
+KeepPeek can register binary sensors in Home Assistant over your existing MQTT 5 broker connection. Add the `[event_forwarder.mqtt.home_assistant]` section to `config.toml`:
+
+```toml
+[event_forwarder.mqtt]
+enabled = true
+broker_url = "mqtt://127.0.0.1:1883"
+
+[event_forwarder.mqtt.home_assistant]
+enabled = true
+discovery_prefix = "homeassistant"
+event_expiry_secs = 30
+```
+
+KeepPeek publishes retained discovery payloads on connect and republishes them after each reconnect. It clears retained payloads when you remove a camera or when discovery disables live. If you disable discovery by editing `config.toml` and restarting, clear old retained discovery topics in your MQTT broker.
+
+- **NVR hub device:** `forwarder_connected` (`connectivity`, diagnostic).
+- **Per-camera device:** `motion`, `person`, `vehicle`, `animal`, `package`, and `doorbell_press` detection sensors (with `off_delay = event_expiry_secs`).
+- **Per-camera health:** `camera_offline` and `recording_interrupted` (`problem`, diagnostic). These sensors clear on recovery events.
+
+See [Configuration reference](./configuration-reference.md#home-assistant-mqtt-discovery) for all bounds and defaults.
 
 ## Video walkthrough
 

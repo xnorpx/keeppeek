@@ -11,7 +11,6 @@
 //!   views. Reserved for future use.
 
 use crate::mostly_ascii::MostlyAscii;
-use derive_more::Debug;
 use std::borrow::Cow;
 
 /// A parsed output slice from an [`Input`].
@@ -147,16 +146,28 @@ impl<'i> Input<'i> for Contiguous<'i> {
 // ---------------------------------------------------------------------------
 
 /// Discontiguous input from two slices, as from a ring buffer.
-#[derive(Copy, Clone, Debug)]
-#[debug(
-    "{first:?}<split>{second:?}",
-    first = MostlyAscii { bytes: self.first, escape_newline: true },
-    second = MostlyAscii { bytes: self.second, escape_newline: true }
-)]
+#[derive(Copy, Clone)]
 pub struct Split<'i> {
     first: &'i [u8],
     second: &'i [u8], // empty if first is empty.
     partial: bool,
+}
+
+impl std::fmt::Debug for Split<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{first:?}<split>{second:?}",
+            first = MostlyAscii {
+                bytes: self.first,
+                escape_newline: true,
+            },
+            second = MostlyAscii {
+                bytes: self.second,
+                escape_newline: true,
+            }
+        )
+    }
 }
 
 impl<'i> Split<'i> {

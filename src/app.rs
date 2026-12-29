@@ -285,6 +285,7 @@ pub fn run_with_dashboard(
         .with_recording_health(recording_health.clone())
         .with_storage_handle(storage_engine.handle())
         .with_battery_wake(battery_wake.as_ref().map(BatteryWakeService::handle));
+    let cloud_snapshot_state = server_state.clone();
     let cloud_notifications = match crate::notifications::cloud::CloudSignalRuntime::open(
         config_path.to_path_buf(),
         &storage_config.long_term_path.join("cloud-notifications.db"),
@@ -297,7 +298,11 @@ pub fn run_with_dashboard(
         )
         .unwrap_or(i64::MAX),
     ) {
-        Ok(runtime) => Some(runtime),
+        Ok(runtime) => Some(runtime.with_snapshot_resolver(Arc::new(
+            move |event_id, camera_id| {
+                cloud_snapshot_state.capture_cloud_push_event_snapshot(event_id, camera_id)
+            },
+        ))),
         Err(error) => {
             tracing::warn!(
                 event = "cloud_notification_runtime_unavailable",
@@ -322,6 +327,7 @@ pub fn run_with_dashboard(
     let mut server_state = server_state
         .with_notifications(notification_handle.clone())
         .with_event_forwarder(event_forwarder_handle.clone());
+    let cloud_notifications_for_rollback = cloud_notifications.clone();
     if let Some(cloud_runtime) = cloud_notifications {
         server_state = server_state.with_cloud_notifications(cloud_runtime);
     }
@@ -423,6 +429,9 @@ pub fn run_with_dashboard(
     keeppeek.set_recording_demand(recording_demand);
     keeppeek.set_privacy_registry(server_state.privacy_registry());
     keeppeek.set_event_store(event_store);
+    health_registry
+        .events
+        .set_live_metadata(webrtc.live_metadata());
     keeppeek.set_health_registry(health_registry);
     keeppeek.set_status_sender(router_tx.clone());
     keeppeek.set_notifications(notification_handle.clone());
@@ -548,6 +557,10 @@ pub fn run_with_dashboard(
                             "unable to signal supervisor readiness: {error}"
                         ));
                         shutdown.cancel();
+                    } else {
+                        dispatch_pending_supervisor_rollback_notice(
+                            cloud_notifications_for_rollback.as_ref(),
+                        );
                     }
                     camera_start_rx = None;
                 }
@@ -630,6 +643,76 @@ pub fn run_with_dashboard(
         };
     }
     Ok(restart.is_requested())
+}
+
+fn dispatch_pending_supervisor_rollback_notice(
+    cloud_notifications: Option<&crate::notifications::cloud::CloudSignalRuntime>,
+) {
+    let Some(root) = keeppeek_supervisor::supervisor_root_from_env() else {
+        return;
+    };
+    let store = keeppeek_supervisor::slots::SlotStore::new(&root);
+    let Ok(Some(notice)) =
+        store.peek_pending_rollback_notice(keeppeek_supervisor::manifest::ComponentKind::Core)
+    else {
+        return;
+    };
+    let (title, summary) = crate::notifications::cloud::format_rollback_alert(
+        notice.failed_slot.as_str(),
+        notice.restored_slot.as_ref().map(|slot| slot.as_str()),
+        &notice.reason,
+    );
+    let Some(cloud) = cloud_notifications else {
+        let _ = store.clear_pending_rollback_notice(
+            keeppeek_supervisor::manifest::ComponentKind::Core,
+            &notice.notice_id,
+        );
+        return;
+    };
+    let settings = cloud.settings();
+    if !settings.enabled || !settings.is_paired() {
+        let _ = store.clear_pending_rollback_notice(
+            keeppeek_supervisor::manifest::ComponentKind::Core,
+            &notice.notice_id,
+        );
+        return;
+    }
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(i64::MAX);
+    let logical_id = format!("supervisor-rollback-{}", notice.notice_id);
+    let staged = cloud.stage_logical_event_with_context(
+        &logical_id,
+        "system:supervisor-rollback",
+        &notice.notice_id,
+        "keeppeek-supervisor",
+        1,
+        now_ms,
+        crate::notifications::cloud::StagedCloudContext {
+            camera_name: Some(title),
+            label: Some(summary),
+            score: None,
+            attachment_path: None,
+            suppress_snapshot: false,
+        },
+    );
+    if staged {
+        let _ = cloud.flush_staged();
+        let _ = store.clear_pending_rollback_notice(
+            keeppeek_supervisor::manifest::ComponentKind::Core,
+            &notice.notice_id,
+        );
+        tracing::info!(
+            notice_id = %notice.notice_id,
+            failed_slot = %notice.failed_slot,
+            restored_slot = ?notice.restored_slot,
+            "queued KeepPeek Plus notification for automatic upgrade downgrade"
+        );
+    }
 }
 
 fn mark_pending_restore_healthy(config_path: &Path) -> anyhow::Result<()> {
@@ -777,7 +860,7 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
                 "maximum concurrent relay sessions reached"
             );
         }
-        let offer = str0m::change::SdpOffer::from_sdp_string(&sdp_offer)?;
+        let offer = crate::webrtc::SdpOffer::from_sdp_string(&sdp_offer)?;
         let sink_session_id = session_id.clone();
         let sink: crate::webrtc::interactive_ice::IceCandidateSink =
             Arc::new(move |candidate_opt| {
@@ -796,6 +879,14 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
                 );
                 let _ = candidate_tx.send(msg);
             });
+        let ice_servers: Vec<crate::webrtc::interactive_ice::IceServerConfig> = ice_servers
+            .into_iter()
+            .map(|s| crate::webrtc::interactive_ice::IceServerConfig {
+                urls: s.urls,
+                username: s.username,
+                credential: s.credential,
+            })
+            .collect();
         let prepared = self
             .webrtc
             .prepare_relayed_api_offer(offer, &ice_servers, sink, false)?;
@@ -826,7 +917,7 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         else {
             return;
         };
-        if let Ok(cand) = str0m::Candidate::from_sdp_string(candidate) {
+        if let Ok(cand) = crate::webrtc::Candidate::from_sdp_string(candidate) {
             let _ = self.webrtc.add_remote_candidate(rtc_id, cand);
         }
     }

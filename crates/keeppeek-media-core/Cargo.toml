@@ -1,0 +1,27 @@
+[package]
+name = "keeppeek-media-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1.0.104"
+bytes = { version = "1.12.1" }
+chrono = { workspace = true }
+chrono-tz = { package = "sad-chrono-tz", version = "0.11.1" }
+prost = "0.14"
+retina = { path = "../retina" }
+rouille = { path = "../rouille" }
+serde = { workspace = true, features = ["derive"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+keeppeek-proto = { workspace = true }
+serde_json = { workspace = true }
+toml = "1.1.4"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[lints]
+workspace = true
