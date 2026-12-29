@@ -538,17 +538,22 @@ describe('/viewer battery Sleep / Wake controls', () => {
 			}))
 		};
 		mockState.url = new URL('http://localhost/');
-		const view = await render(PeekPage, { props: { view: 'dashboard' } });
+		vi.useFakeTimers({
+			toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance']
+		});
 		try {
-			await vi.waitFor(() => {
+			const view = await render(PeekPage, { props: { view: 'dashboard' } });
+			try {
+				await vi.advanceTimersByTimeAsync(0);
 				const wall = view.container.querySelector('[data-peek-wall]');
 				expect(wall?.getAttribute('data-peek-wall-target-count')).toBe('5');
-			});
-			await new Promise((resolve) => setTimeout(resolve, 60));
-			const wall = view.container.querySelector('[data-peek-wall]');
-			expect(wall?.getAttribute('data-peek-wall-target-count')).toBe('5');
+				await vi.advanceTimersByTimeAsync(60);
+				expect(wall?.getAttribute('data-peek-wall-target-count')).toBe('5');
+			} finally {
+				await view.unmount();
+			}
 		} finally {
-			await view.unmount();
+			vi.useRealTimers();
 		}
 	});
 

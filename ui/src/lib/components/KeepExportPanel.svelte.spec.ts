@@ -79,31 +79,43 @@ describe('KeepExportPanel', () => {
 			downloadExport: vi.fn()
 		});
 
-		await render(KeepExportPanel, {
-			props: {
-				sourceId: 'cam-1',
-				sourceName: 'Front Door',
-				segment,
-				bitrateKbps: 2048,
-				jobPresentation: true
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			const view = await render(KeepExportPanel, {
+				props: {
+					sourceId: 'cam-1',
+					sourceName: 'Front Door',
+					segment,
+					bitrateKbps: 2048,
+					jobPresentation: true
+				}
+			});
+			try {
+				await vi.advanceTimersByTimeAsync(0);
+				await vi.advanceTimersByTimeAsync(750);
+				expect(getExport).toHaveBeenCalledTimes(1);
+				expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
+					'Gateway temporarily unavailable'
+				);
+
+				await vi.advanceTimersByTimeAsync(750);
+				expect(getExport).toHaveBeenCalledTimes(2);
+				expect(view.container.querySelector('[role="alert"]')).toBeNull();
+
+				await vi.advanceTimersByTimeAsync(750);
+				expect(getExport).toHaveBeenCalledTimes(3);
+				expect(view.container.textContent).toContain('Your file is ready');
+				expect(view.container.querySelector('[role="alert"]')).toBeNull();
+
+				const settledCount = getExport.mock.calls.length;
+				await vi.advanceTimersByTimeAsync(1_500);
+				expect(getExport.mock.calls.length).toBe(settledCount);
+			} finally {
+				await view.unmount();
 			}
-		});
-
-		await expect
-			.poll(() => getExport.mock.calls.length, { timeout: 8000 })
-			.toBeGreaterThanOrEqual(1);
-		await expect
-			.element(page.getByRole('alert'))
-			.toHaveTextContent('Gateway temporarily unavailable');
-
-		await expect
-			.poll(() => getExport.mock.calls.length, { timeout: 8000 })
-			.toBeGreaterThanOrEqual(3);
-		await expect.element(page.getByText('Your file is ready', { exact: true })).toBeVisible();
-		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-		const settledCount = getExport.mock.calls.length;
-		await new Promise((resolve) => setTimeout(resolve, 900));
-		expect(getExport.mock.calls.length).toBe(settledCount);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('discards an in-flight createExport result after sourceId changes', async () => {
