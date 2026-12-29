@@ -29,6 +29,7 @@ describe('server capability contract', () => {
 			'keeppeek.guest-range.v1',
 			'keeppeek.usage-reporting.v1',
 			'keeppeek.mcp-access.v1',
+			'keeppeek.remote-relay.v1',
 			'stored-media-keyframe-preview.v1',
 			'keeppeek.stored-media-channels.v1',
 			'keeppeek.stored-media-auto-stream.v1',

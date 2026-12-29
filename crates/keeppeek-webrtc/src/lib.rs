@@ -27,14 +27,16 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub use str0m::Candidate;
 pub use str0m::change::SdpOffer;
 
 pub mod audio;
+pub mod interactive_ice;
 use audio::{
     AudioCodec as WebRtcAudioCodec, AudioFrame as WebRtcAudioFrame, AudioQueue, decode_g711,
 };
 use str0m::{
-    Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
+    Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     bwe::{Bitrate, BweKind},
     change::SdpAnswer,
     channel::{ChannelConfig, ChannelId, Reliability},
@@ -542,6 +544,7 @@ impl PreparedApiSession {
             rtc,
             socket,
             answer,
+            interactive_ice,
         } = self
             .io
             .take()
@@ -571,6 +574,7 @@ impl PreparedApiSession {
                 let result = run_api_session(
                     rtc,
                     socket,
+                    interactive_ice,
                     channels,
                     thread_control.clone(),
                     shutdown,
@@ -818,6 +822,8 @@ enum ApiSessionCommand {
         reservation: PendingEventReservation,
         control: Weak<ApiSessionControl>,
     },
+    RemoteCandidate(Candidate),
+    RemoteCandidatesEnd,
 }
 
 struct PendingEventReservation {
@@ -1241,6 +1247,8 @@ struct ApiMediaRuntime {
     outbound_bytes: usize,
     control_notifications: VecDeque<GuardedMedia<keeppeek_proto::Notification>>,
     control_notification_bytes: usize,
+    interactive_ice: Option<interactive_ice::InteractiveIceRuntime>,
+    pending_remote_candidates: Vec<Candidate>,
 }
 
 enum QueuedApiData {
@@ -1857,6 +1865,34 @@ impl ApiSessionControl {
         if let Err(error) = self.poller.notify() {
             tracing::debug!(%error, "unable to wake API WebRTC session for shutdown");
         }
+    }
+
+    pub(crate) fn add_remote_candidate(&self, candidate: Candidate) -> bool {
+        if self.shutdown.load(Ordering::Acquire) {
+            return false;
+        }
+        let ok = self
+            .data_tx
+            .try_send(ApiSessionCommand::RemoteCandidate(candidate))
+            .is_ok();
+        if ok {
+            let _ = self.poller.notify();
+        }
+        ok
+    }
+
+    pub(crate) fn end_remote_candidates(&self) -> bool {
+        if self.shutdown.load(Ordering::Acquire) {
+            return false;
+        }
+        let ok = self
+            .data_tx
+            .try_send(ApiSessionCommand::RemoteCandidatesEnd)
+            .is_ok();
+        if ok {
+            let _ = self.poller.notify();
+        }
+        ok
     }
 
     fn finish(&self) {
@@ -4806,12 +4842,74 @@ impl WebRtc {
         })
     }
 
+    pub fn prepare_relayed_api_offer(
+        &self,
+        offer: SdpOffer,
+        ice_servers: &[interactive_ice::IceServerConfig],
+        candidate_sink: interactive_ice::IceCandidateSink,
+        allow_private_turn_for_tests: bool,
+    ) -> anyhow::Result<PreparedApiSession> {
+        self.live.inner.sessions.reap_finished();
+        let (io, channels) = accept_relayed_api_session(
+            offer,
+            ice_servers,
+            candidate_sink,
+            allow_private_turn_for_tests,
+        )?;
+        let session_id = next_session_id(&self.live.inner);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (data_tx, data_rx) = bounded(API_DATA_QUEUE_CAPACITY);
+        let control = Arc::new(ApiSessionControl {
+            session_id,
+            inner: self.live.inner.clone(),
+            recording_demand: self.recording_demand.clone(),
+            poller: io.socket.poller().clone(),
+            shutdown: shutdown.clone(),
+            completion: SessionCompletion::default(),
+            control_handler: self.live.inner.control_handler.clone(),
+            data_tx,
+            pending_event_bytes: Arc::new(AtomicUsize::new(0)),
+            pending_event_count: Arc::new(AtomicUsize::new(0)),
+            camera_updates: Default::default(),
+            media_camera_ips: Mutex::new(HashSet::new()),
+            background_operation_in_flight: Arc::new(AtomicBool::new(false)),
+            share_inspection_in_flight: Arc::new(AtomicBool::new(false)),
+            telemetry: ApiSessionTelemetry::default(),
+        });
+        Ok(PreparedApiSession {
+            inner: self.live.inner.clone(),
+            session_id,
+            io: Some(io),
+            channels,
+            control,
+            shutdown,
+            data_rx: Some(data_rx),
+            registered: false,
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn accept_api_offer(&self, offer: SdpOffer) -> anyhow::Result<Session> {
         let prepared = self.prepare_api_offer(offer)?;
         let id = prepared.id();
         let answer = prepared.start()?;
         Ok(Session { id, answer })
+    }
+
+    pub fn add_remote_candidate(&self, session_id: SessionId, candidate: Candidate) -> bool {
+        self.live
+            .inner
+            .sessions
+            .get_api(session_id)
+            .is_some_and(|control| control.add_remote_candidate(candidate))
+    }
+
+    pub fn end_remote_candidates(&self, session_id: SessionId) -> bool {
+        self.live
+            .inner
+            .sessions
+            .get_api(session_id)
+            .is_some_and(|control| control.end_remote_candidates())
     }
 
     pub fn close_api_session(&self, session_id: SessionId) -> bool {
@@ -5122,6 +5220,7 @@ impl WebRtc {
             rtc,
             socket,
             answer,
+            interactive_ice: _,
         } = accept_session(offer)?;
         let (tx, rx) = bounded(FRAME_QUEUE_CAPACITY);
         let latest_keyframe = Arc::new(Mutex::new(None));
@@ -5276,6 +5375,7 @@ struct SessionIo {
     rtc: Rtc,
     socket: PolledSocket,
     answer: SdpAnswer,
+    interactive_ice: Option<interactive_ice::InteractiveIceRuntime>,
 }
 
 const WEBRTC_UDP_SOCKET_BUFFER_BYTES: usize = 1024 * 1024;
@@ -5305,6 +5405,7 @@ fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
         rtc,
         socket,
         answer,
+        interactive_ice: None,
     })
 }
 
@@ -5326,6 +5427,54 @@ fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChan
             rtc,
             socket,
             answer,
+            interactive_ice: None,
+        },
+        channels,
+    ))
+}
+
+fn accept_relayed_api_session(
+    offer: SdpOffer,
+    ice_servers: &[interactive_ice::IceServerConfig],
+    candidate_sink: interactive_ice::IceCandidateSink,
+    allow_private_turn_for_tests: bool,
+) -> anyhow::Result<(SessionIo, SessionChannels)> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    configure_webrtc_udp_socket(&socket)?;
+    let port = socket.local_addr()?.port();
+    let now = Instant::now();
+    let mut rtc = rtc_config()
+        .set_ice_lite(false)
+        .set_mtu(interactive_ice::INTERACTIVE_ICE_MTU..=interactive_ice::INTERACTIVE_ICE_MTU)
+        .build(now);
+    let channels = configure_session_channels(&mut rtc);
+    let mut local_base_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    for ip in candidate_addresses() {
+        let addr = SocketAddr::new(IpAddr::V4(ip), port);
+        local_base_addr = addr;
+        let candidate = Candidate::host(addr, "udp")?;
+        if rtc.add_local_candidate(candidate.clone()).is_some() {
+            candidate_sink(Some(candidate));
+        }
+    }
+    let answer = rtc.sdp_api().accept_offer(offer)?;
+    let poller = Arc::new(Poller::new()?);
+    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
+    let mut ice = interactive_ice::InteractiveIceRuntime::new(
+        local_base_addr,
+        ice_servers,
+        candidate_sink,
+        allow_private_turn_for_tests,
+        socket.poller(),
+        now,
+    );
+    ice.flush_outputs(socket.socket(), socket.poller());
+    Ok((
+        SessionIo {
+            rtc,
+            socket,
+            answer,
+            interactive_ice: Some(ice),
         },
         channels,
     ))
@@ -5536,12 +5685,16 @@ fn run_session(
 fn run_api_session(
     mut rtc: Rtc,
     socket: PolledSocket,
+    interactive_ice: Option<interactive_ice::InteractiveIceRuntime>,
     channels: SessionChannels,
     control: Arc<ApiSessionControl>,
     shutdown: Arc<AtomicBool>,
     data_rx: Receiver<ApiSessionCommand>,
 ) -> anyhow::Result<()> {
-    let mut media = ApiMediaRuntime::default();
+    let mut media = ApiMediaRuntime {
+        interactive_ice,
+        ..ApiMediaRuntime::default()
+    };
     let (dispatch_tx, dispatch_rx) = bounded(MAX_BACKGROUND_CONTROL_DISPATCHES);
     let mut control_runtime = ApiControlRuntime {
         selection: Default::default(),
@@ -5628,12 +5781,28 @@ fn drive_api_session(
 
     loop {
         if deps.shutdown.load(Ordering::Acquire) {
+            if let Some(ice) = media.interactive_ice.as_mut() {
+                ice.shutdown(socket, poller, Instant::now());
+            }
             send_rtc_close_notify(rtc, socket, &media.permits);
             break;
         }
         let mut now = Instant::now();
         map_api_transport_end(transport.check_expired(now), &media.permits)?;
         drain_api_session_commands(deps.data_rx, media);
+        if !media.pending_remote_candidates.is_empty() {
+            for candidate in media.pending_remote_candidates.drain(..) {
+                rtc.add_remote_candidate(candidate);
+            }
+            next_timeout = drain_api_outputs(
+                rtc,
+                drain_target,
+                media,
+                &mut transport,
+                control_runtime,
+                now,
+            )?;
+        }
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
                 rtc,
@@ -5728,6 +5897,11 @@ fn drive_api_session(
         let poll_now = Instant::now();
         let wake_at =
             map_api_transport_end(transport.apply_deadline(wake_at, poll_now), &media.permits)?;
+        let wake_at = media
+            .interactive_ice
+            .as_ref()
+            .and_then(interactive_ice::InteractiveIceRuntime::next_timeout)
+            .map_or(wake_at, |t| wake_at.min(t));
         poller.wait(
             &mut events,
             Some(wake_at.saturating_duration_since(poll_now)),
@@ -5743,27 +5917,51 @@ fn drive_api_session(
             )?;
         }
         if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
-            receive_udp_datagrams(
+            receive_api_udp_datagrams(
                 rtc,
                 socket,
                 poller,
                 &mut udp_buffer,
                 &mut peer_destinations,
-                |rtc, batch_now| {
+                media,
+                &mut transport,
+                control_runtime,
+                drain_target,
+                &mut next_timeout,
+            )?;
+        }
+        if events
+            .iter()
+            .any(|event| event.key == interactive_ice::TURN_TCP_EVENT_KEY)
+            && let Some(ice) = media.interactive_ice.as_mut()
+        {
+            let now = Instant::now();
+            let packets = ice.handle_tcp_event(rtc, poller, now);
+            for (source, destination, payload) in packets {
+                if let Ok(contents) = payload.as_slice().try_into() {
+                    let receive = Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination,
+                        contents,
+                    };
+                    let _ = rtc.handle_input(Input::Receive(now, receive));
                     next_timeout = drain_api_outputs(
                         rtc,
                         drain_target,
                         media,
                         &mut transport,
                         control_runtime,
-                        batch_now,
+                        now,
                     )?;
-                    Ok(())
-                },
-            )?;
+                }
+            }
         }
 
         let now = Instant::now();
+        if let Some(ice) = media.interactive_ice.as_mut() {
+            ice.handle_timeout(socket, poller, now);
+        }
         if next_timeout <= now {
             rtc.handle_input(Input::Timeout(now))?;
             next_timeout = drain_api_outputs(
@@ -5975,6 +6173,14 @@ fn drain_api_session_commands(data_rx: &Receiver<ApiSessionCommand>, media: &mut
                     tracing::warn!(%error, "dropping invalid live event delivery");
                 }
             }
+            ApiSessionCommand::RemoteCandidate(candidate) => {
+                if media.pending_remote_candidates.len()
+                    < interactive_ice::MAX_CANDIDATES_PER_DIRECTION
+                {
+                    media.pending_remote_candidates.push(candidate);
+                }
+            }
+            ApiSessionCommand::RemoteCandidatesEnd => {}
         }
     }
 }
@@ -6613,6 +6819,20 @@ fn drain_api_outputs(
             }
             Output::Transmit(transmit) => {
                 flushed_pending = false;
+                let relayed = media.interactive_ice.as_mut().is_some_and(|ice| {
+                    ice.try_send_relayed(
+                        transmit.source,
+                        transmit.destination,
+                        &transmit.contents,
+                        socket,
+                        control.poller.as_ref(),
+                        now,
+                    )
+                });
+                if relayed {
+                    rtc.recycle(transmit);
+                    continue;
+                }
                 let sent = send_datagram(
                     &media.permits,
                     socket,
@@ -7388,6 +7608,100 @@ fn drive_session(
         }
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_api_udp_datagrams(
+    rtc: &mut Rtc,
+    socket: &UdpSocket,
+    poller: &Poller,
+    udp_buffer: &mut [u8],
+    peer_destinations: &mut HashMap<IpAddr, SocketAddr>,
+    media: &mut ApiMediaRuntime,
+    transport: &mut TransportState,
+    control_runtime: &mut ApiControlRuntime,
+    drain_target: ApiDrainTarget<'_>,
+    next_timeout: &mut Instant,
+) -> anyhow::Result<()> {
+    assert_eq!(udp_buffer.len(), UDP_PACKET_CAPACITY);
+    let mut batch_now = None;
+    for received in 0..MAX_UDP_DATAGRAMS_PER_WAKE {
+        let (length, source) = match socket.recv_from(udp_buffer) {
+            Ok(received) => received,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let now = if received & 15 == 0 {
+            *batch_now.insert(Instant::now())
+        } else {
+            batch_now.expect("batch timestamp is initialized on the first datagram")
+        };
+        let packet = &udp_buffer[..length];
+        if let Some(ice) = media.interactive_ice.as_mut() {
+            match ice.handle_udp_packet(packet, rtc, now) {
+                Ok(None) => {
+                    ice.flush_outputs(socket, poller);
+                    continue;
+                }
+                Ok(Some((peer_source, relay_dest, payload))) => {
+                    ice.flush_outputs(socket, poller);
+                    if let Ok(contents) = payload.as_slice().try_into() {
+                        let receive = Receive {
+                            proto: Protocol::Udp,
+                            source: peer_source,
+                            destination: relay_dest,
+                            contents,
+                        };
+                        let _ = rtc.handle_input(Input::Receive(now, receive));
+                        *next_timeout = drain_api_outputs(
+                            rtc,
+                            drain_target,
+                            media,
+                            transport,
+                            control_runtime,
+                            now,
+                        )?;
+                    }
+                    continue;
+                }
+                Err(()) => {}
+            }
+        }
+        let destination = if let Some(destination) = peer_destinations.get(&source.ip()) {
+            *destination
+        } else {
+            let destination = route_local_address(source, socket.local_addr()?.port())?;
+            if peer_destinations.len() >= MAX_PEER_DESTINATIONS {
+                peer_destinations.clear();
+            }
+            peer_destinations.insert(source.ip(), destination);
+            destination
+        };
+        let receive = Receive {
+            proto: Protocol::Udp,
+            source,
+            destination,
+            contents: packet.try_into()?,
+        };
+        rtc.handle_input(Input::Receive(now, receive))?;
+        *next_timeout =
+            drain_api_outputs(rtc, drain_target, media, transport, control_runtime, now)?;
+    }
+    assert!(peer_destinations.len() <= MAX_PEER_DESTINATIONS);
+    if !poller.supports_level() {
+        poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+    }
     Ok(())
 }
 
@@ -11142,6 +11456,8 @@ mod tests {
             outbound_bytes: 0,
             control_notifications: VecDeque::new(),
             control_notification_bytes: 0,
+            interactive_ice: None,
+            pending_remote_candidates: Vec::new(),
         };
         let request = keeppeek_proto::SubscribeMedia {
             live_audio_preview_offset_ms: None,

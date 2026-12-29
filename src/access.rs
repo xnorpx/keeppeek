@@ -254,6 +254,7 @@ pub enum ClientClassificationReason {
     UntrustedForwarding,
     MissingForwardedClient,
     MalformedForwardedClient,
+    RelayRemote,
     UnknownSession,
 }
 
@@ -267,6 +268,7 @@ impl ClientClassificationReason {
             Self::UntrustedForwarding => "untrusted_forwarding",
             Self::MissingForwardedClient => "missing_forwarded_client",
             Self::MalformedForwardedClient => "malformed_forwarded_client",
+            Self::RelayRemote => "relay_remote",
             Self::UnknownSession => "unknown_session",
         }
     }
@@ -549,6 +551,8 @@ struct StoredCredential {
     endpoint_kind: EndpointKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paired_nvr_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ed25519_pubkey_b64: Option<String>,
 }
 
 impl StoredCredential {
@@ -911,6 +915,7 @@ impl AccessManager {
             initial_secret_pending: false,
             endpoint_kind: EndpointKind::Standard,
             paired_nvr_id: None,
+            ed25519_pubkey_b64: None,
         };
         let metadata = credential.metadata();
         self.mutate_catalog(|catalog| {
@@ -969,6 +974,7 @@ impl AccessManager {
             initial_secret_pending: false,
             endpoint_kind: EndpointKind::PairedMobile,
             paired_nvr_id: Some(canonical_nvr_id),
+            ed25519_pubkey_b64: None,
         };
         let metadata = credential.metadata();
         self.mutate_catalog(|catalog| {
@@ -988,6 +994,32 @@ impl AccessManager {
             metadata,
             access_key,
         })
+    }
+
+    /// Returns the raw Ed25519 public key bytes for an active paired mobile credential.
+    pub(crate) fn paired_mobile_pubkey(
+        &self,
+        key_id: &str,
+        nvr_id: &str,
+        now_ms: i64,
+    ) -> Option<Vec<u8>> {
+        let encoded = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .catalog
+            .credentials
+            .iter()
+            .find(|c| {
+                c.endpoint_kind == EndpointKind::PairedMobile
+                    && c.revoked_at_ms.is_none()
+                    && !c.disabled
+                    && c.expires_at_ms.is_none_or(|exp| exp > now_ms)
+                    && (c.id.to_string() == key_id || c.name == key_id)
+                    && c.paired_nvr_id.as_deref() == Some(nvr_id)
+            })
+            .and_then(|c| c.ed25519_pubkey_b64.clone())?;
+        crate::relay::security::decode_base64_flexible(&encoded).ok()
     }
 
     /// Returns the bound canonical NVR ID only when the credential is an active paired mobile endpoint.
@@ -1333,6 +1365,7 @@ fn legacy_credential(access_key: AccessKey, created_at_ms: i64) -> StoredCredent
         initial_secret_pending: true,
         endpoint_kind: EndpointKind::Standard,
         paired_nvr_id: None,
+        ed25519_pubkey_b64: None,
     }
 }
 

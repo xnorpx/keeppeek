@@ -359,6 +359,50 @@ pub fn run_with_dashboard(
     if let Some(service) = &homekit_service {
         server_state = server_state.with_homekit(service.handle());
     }
+    let _remote_relay_service = if cfg.remote_relay.enabled && cfg.remote_relay.is_paired() {
+        let secrets = crate::config::load_secrets(config_path).unwrap_or_default();
+        let token = secrets
+            .get(crate::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY)
+            .map(|v| zeroize::Zeroizing::new(v.to_owned()));
+        let key_opt = secrets.get(crate::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
+        let (kp_opt, pub_b64) = match crate::relay::load_or_generate_ed25519_keypair(key_opt) {
+            Ok((kp, _, pub_b64)) => (Some(Arc::new(kp)), pub_b64),
+            Err(error) => {
+                tracing::warn!(%error, "remote relay Ed25519 key unavailable");
+                (None, String::new())
+            }
+        };
+        let handler = Arc::new(ServerRelaySessionHandler {
+            nvr_id: cfg.remote_relay.nvr_id.clone().unwrap_or_default(),
+            server_state: server_state.clone(),
+            webrtc: webrtc.clone(),
+            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            rate_limiter: std::sync::Mutex::new(crate::relay::CredentialRateLimiter::new(
+                10,
+                std::time::Duration::from_secs(60),
+            )),
+        });
+        let relay_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(shutdown.is_cancelled()));
+        match crate::relay::RemoteRelayService::start(
+            cfg.remote_relay.clone(),
+            token,
+            kp_opt,
+            pub_b64,
+            handler,
+            relay_shutdown,
+        ) {
+            Ok(service) => {
+                server_state = server_state.with_remote_relay(service.handle());
+                Some(service)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "remote relay service failed to start");
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let (mut router, router_tx) = Router::new()?;
     for camera in cameras.values() {
@@ -755,6 +799,159 @@ fn with_camera_events(state: ServerState, keeppeek: &mut KeepPeekLoop) -> Server
         status_publisher.publish_runtime_profile_status();
     });
     state
+}
+
+struct ServerRelaySessionHandler {
+    nvr_id: String,
+    server_state: ServerState,
+    webrtc: WebRtc,
+    sessions: std::sync::Mutex<std::collections::HashMap<String, crate::webrtc::SessionId>>,
+    rate_limiter: std::sync::Mutex<crate::relay::CredentialRateLimiter>,
+}
+
+impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
+    fn on_incoming_offer(
+        &self,
+        session_id: String,
+        sdp_offer: String,
+        ice_servers: Vec<crate::relay::IceServerConfig>,
+        e2e_auth: crate::relay::E2eAuth,
+        candidate_tx: std::sync::mpsc::Sender<crate::relay::SignalMessage>,
+    ) -> anyhow::Result<String> {
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
+        let now_secs = now_ms / 1000;
+        {
+            let mut limiter = self
+                .rate_limiter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            anyhow::ensure!(
+                limiter.allow(&e2e_auth.key_id, std::time::Instant::now()),
+                "relay session rate limit exceeded"
+            );
+        }
+        let pubkey = self
+            .server_state
+            .access_manager()
+            .paired_mobile_pubkey(&e2e_auth.key_id, &self.nvr_id, now_ms)
+            .ok_or_else(|| anyhow::anyhow!("unknown or revoked paired mobile key"))?;
+        // Verify E2E Ed25519 signature BEFORE allocating a WebRTC session or TURN relay.
+        crate::relay::verify_offer_e2e_auth(
+            &pubkey,
+            &self.nvr_id,
+            &session_id,
+            &sdp_offer,
+            &e2e_auth,
+            now_secs,
+        )?;
+        {
+            let guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            anyhow::ensure!(
+                guard.len() < crate::relay::MAX_RELAY_SESSIONS,
+                "maximum concurrent relay sessions reached"
+            );
+        }
+        let offer = crate::webrtc::SdpOffer::from_sdp_string(&sdp_offer)?;
+        let sink_session_id = session_id.clone();
+        let sink: crate::webrtc::interactive_ice::IceCandidateSink =
+            Arc::new(move |candidate_opt| {
+                let msg = candidate_opt.map_or_else(
+                    || crate::relay::SignalMessage::IceEnd {
+                        v: crate::relay::PROTOCOL_VERSION,
+                        session_id: sink_session_id.clone(),
+                    },
+                    |cand| crate::relay::SignalMessage::IceCandidate {
+                        v: crate::relay::PROTOCOL_VERSION,
+                        session_id: sink_session_id.clone(),
+                        candidate: cand.to_sdp_string(),
+                        sdp_mid: None,
+                        sdp_mline_index: None,
+                    },
+                );
+                let _ = candidate_tx.send(msg);
+            });
+        let ice_servers: Vec<crate::webrtc::interactive_ice::IceServerConfig> = ice_servers
+            .into_iter()
+            .map(|s| crate::webrtc::interactive_ice::IceServerConfig {
+                urls: s.urls,
+                username: s.username,
+                credential: s.credential,
+            })
+            .collect();
+        let prepared = self
+            .webrtc
+            .prepare_relayed_api_offer(offer, &ice_servers, sink, false)?;
+        let rtc_session_id = prepared.id();
+        self.server_state
+            .register_relayed_session_owner(rtc_session_id, &e2e_auth.key_id);
+        let answer = prepared.start()?;
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id, rtc_session_id);
+        Ok(answer.to_sdp_string())
+    }
+
+    fn on_remote_candidate(
+        &self,
+        session_id: &str,
+        candidate: &str,
+        _sdp_mid: Option<&str>,
+        _sdp_m_line_index: Option<u16>,
+    ) {
+        let Some(rtc_id) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .copied()
+        else {
+            return;
+        };
+        if let Ok(cand) = crate::webrtc::Candidate::from_sdp_string(candidate) {
+            let _ = self.webrtc.add_remote_candidate(rtc_id, cand);
+        }
+    }
+
+    fn on_remote_ice_end(&self, session_id: &str) {
+        let Some(rtc_id) = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(session_id)
+            .copied()
+        else {
+            return;
+        };
+        let _ = self.webrtc.end_remote_candidates(rtc_id);
+    }
+
+    fn on_session_close(&self, session_id: &str) {
+        let removed = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(session_id);
+        if let Some(rtc_id) = removed {
+            let _ = self.webrtc.close_api_session(rtc_id);
+        }
+    }
+
+    fn active_session_count(&self) -> u32 {
+        self.sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len() as u32
+    }
 }
 
 #[cfg(test)]

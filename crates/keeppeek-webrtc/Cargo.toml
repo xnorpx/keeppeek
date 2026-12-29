@@ -15,6 +15,7 @@ audio-transcode = { workspace = true }
 bytes = { version = "1.12.1" }
 chrono = { workspace = true }
 crossbeam-channel = "0.5.16"
+keeppeek-ice-client = { workspace = true }
 keeppeek-media-core = { workspace = true }
 keeppeek-proto = { workspace = true }
 mp4 = { path = "../mp4" }

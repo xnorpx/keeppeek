@@ -172,6 +172,15 @@ export const serverCapabilityCatalog = {
 		failureGuarantee:
 			'Bearer access-key credentials cannot enable MCP, silence the 7-day warning, or escalate trust policy via backup restore; disabling cuts off new /mcp requests live'
 	},
+	'keeppeek.remote-relay.v1': {
+		delivery: 'ships',
+		serverOwns:
+			'Administrator-only outbound encrypted relay signaling configuration, single-use pairing code redemption, and unpair cleanup with secret storage in secrets.toml',
+		unlocks: 'Remote relay pairing and status controls in Settings -> Integrations',
+		whenMissing: 'Remote relay controls stay hidden; direct HTTP access continues unchanged',
+		failureGuarantee:
+			'Relayed sessions stay remote, verify end-to-end Ed25519 signatures before allocating WebRTC state, and never replace direct HTTP signaling'
+	},
 	'stored-media-keyframe-preview.v1': {
 		delivery: 'ships',
 		serverOwns:

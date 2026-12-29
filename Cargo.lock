@@ -2382,6 +2382,7 @@ dependencies = [
  "jsonwebtoken",
  "keeppeek-client",
  "keeppeek-event-forwarder",
+ "keeppeek-ice-client",
  "keeppeek-media-core",
  "keeppeek-proto",
  "keeppeek-supervisor",
@@ -2475,6 +2476,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keeppeek-ice-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hmac",
+ "md-5",
+ "sha1",
+ "sha2",
+]
+
+[[package]]
 name = "keeppeek-media-core"
 version = "0.1.0"
 dependencies = [
@@ -2542,6 +2554,7 @@ dependencies = [
  "bytes",
  "crossbeam-channel",
  "hdrhistogram",
+ "keeppeek-ice-client",
  "keeppeek-media-core",
  "keeppeek-proto",
  "mp4",

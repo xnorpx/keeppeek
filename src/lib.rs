@@ -28,6 +28,7 @@ pub mod notifications;
 pub(crate) mod operational_events;
 pub mod privacy;
 pub mod profiles;
+pub mod relay;
 pub mod reolink;
 pub mod rtsp;
 pub mod runtime;

@@ -70,6 +70,7 @@ import { RecordingMaintenanceClient } from './control-client-maintenance';
 import { SharingControlClient } from './control-client-sharing';
 import { UsageReportingControlClient } from './control-client-usage-reporting';
 import { McpAccessControlClient } from './control-client-mcp-access';
+import { RemoteRelayControlClient } from './control-client-remote-relay';
 import { PeekLayoutControlClient } from './control-client-peek-layouts';
 import {
 	RetentionBookmarkControlClient,
@@ -891,6 +892,9 @@ export class ControlClient {
 		this.request(command, timeout)
 	);
 	readonly mcpAccess = new McpAccessControlClient((command, timeout) =>
+		this.request(command, timeout)
+	);
+	readonly remoteRelay = new RemoteRelayControlClient((command, timeout) =>
 		this.request(command, timeout)
 	);
 	readonly recordingMaintenance = new RecordingMaintenanceClient((command) =>

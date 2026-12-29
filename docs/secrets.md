@@ -28,7 +28,9 @@ KEEPPEEK_ACCESS_KEY = "replace-with-a-UUID"
 ```
 
 The values can hold camera credentials, tokens, private hostnames, path fragments, or other strings
-consumed by a KeepPeek configuration field.
+consumed by a KeepPeek configuration field. Optional remote relay pairing stores
+`REMOTE_RELAY_TOKEN` and `REMOTE_RELAY_NVR_ED25519_KEY` in `secrets.toml` and references them from
+`[remote_relay]` in `config.toml`.
 
 ## References
 

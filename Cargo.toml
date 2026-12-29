@@ -10,6 +10,7 @@ members = [
   "crates/isapi",
   "crates/keeppeek-client",
   "crates/keeppeek-event-forwarder",
+  "crates/keeppeek-ice-client",
   "crates/keeppeek-media-core",
   "crates/keeppeek-proto",
   "crates/keeppeek-supervisor",
@@ -69,6 +70,7 @@ isapi = { path = "crates/isapi", version = "0.1.0" }
 tapo = { path = "crates/tapo", version = "0.1.0" }
 keeppeek-client = { path = "crates/keeppeek-client", version = "0.1.0" }
 keeppeek-event-forwarder = { path = "crates/keeppeek-event-forwarder", version = "0.1.0" }
+keeppeek-ice-client = { path = "crates/keeppeek-ice-client", version = "0.1.0" }
 keeppeek-media-core = { path = "crates/keeppeek-media-core", version = "0.1.0" }
 keeppeek-proto = { path = "crates/keeppeek-proto", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
@@ -267,6 +269,7 @@ hap-video = { workspace = true }
 isapi = { workspace = true }
 keeppeek-client = { workspace = true }
 keeppeek-event-forwarder = { workspace = true }
+keeppeek-ice-client = { workspace = true }
 keeppeek-media-core = { workspace = true }
 keeppeek-proto = { workspace = true }
 keeppeek-supervisor = { workspace = true }

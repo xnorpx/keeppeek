@@ -60,6 +60,14 @@ impl SessionRegistry {
             .insert(session_id, control);
     }
 
+    pub fn get_api(&self, session_id: SessionId) -> Option<Arc<ApiSessionControl>> {
+        self.api_sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&session_id)
+            .cloned()
+    }
+
     pub fn remove_api(&self, session_id: SessionId) -> Option<Arc<ApiSessionControl>> {
         self.api_sessions
             .write()

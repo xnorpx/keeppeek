@@ -1,0 +1,22 @@
+[package]
+name = "keeppeek-ice-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sans-IO STUN discovery and TURN UDP/TCP client for WebRTC ICE"
+repository = "https://github.com/xnorpx/keeppeek"
+
+[package.metadata.cargo-machete]
+ignored = ["md-5"]
+
+[dependencies]
+base64 = "0.23.1"
+hmac = "0.13.0"
+md-5 = "0.11.0"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+
+[lints]
+workspace = true

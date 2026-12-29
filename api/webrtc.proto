@@ -59,6 +59,7 @@ message Request {
     MqttIntegrationCommand mqtt_integration_command = 40;
     RetentionBookmarkCommand retention_bookmark_command = 41;
     ReportWorkerMetrics report_worker_metrics = 42;
+    RemoteRelayCommand remote_relay_command = 43;
   }
   reserved 4, 7, 10, 11, 14, 19, 20;
   reserved "subscribe_data", "publication_command", "group_command", "publication_report", "recording_command", "live_session_command";
@@ -3536,6 +3537,7 @@ message Ok {
     RetentionBookmarkResult retention_bookmark_result = 67;
     SetUpdateSettingsResult set_update_settings_result = 68;
     ApplyUpdateResult apply_update_result = 69;
+    RemoteRelayResult remote_relay_result = 70;
   }
   reserved 3, 5, 8, 17, 18;
   reserved "group_list", "publication_state", "group_state", "recording_activity_result", "live_session_result";
@@ -6484,6 +6486,90 @@ message RetentionBookmarkResult {
     RetentionBookmark bookmark = 1;
     RetentionBookmarkList list = 2;
     RetentionBookmarkDeleteResult delete_result = 3;
+  }
+}
+
+message RemoteRelayCommand {
+  oneof action {
+    GetRemoteRelaySettings get_remote_relay_settings = 1;
+    UpdateRemoteRelaySettings update_remote_relay_settings = 2;
+    GetRemoteRelayStatus get_remote_relay_status = 3;
+    RedeemPairingCode redeem_pairing_code = 4;
+    UnpairRemoteRelay unpair_remote_relay = 5;
+  }
+}
+
+message GetRemoteRelaySettings {}
+
+message UpdateRemoteRelaySettings {
+  uint64 expected_revision = 1;
+  bool enabled = 2;
+  optional string service_origin = 3;
+  optional uint32 keepalive_secs = 4;
+}
+
+message GetRemoteRelayStatus {}
+
+message RedeemPairingCode {
+  string code = 1;
+  optional string service_origin = 2;
+}
+
+message UnpairRemoteRelay {}
+
+enum RemoteRelayState {
+  REMOTE_RELAY_STATE_UNSPECIFIED = 0;
+  REMOTE_RELAY_STATE_DISABLED = 1;
+  REMOTE_RELAY_STATE_UNPAIRED = 2;
+  REMOTE_RELAY_STATE_CONNECTING = 3;
+  REMOTE_RELAY_STATE_CONNECTED = 4;
+  REMOTE_RELAY_STATE_BACKING_OFF = 5;
+  REMOTE_RELAY_STATE_STOPPED_SUBSCRIPTION_INACTIVE = 6;
+  REMOTE_RELAY_STATE_REVOKED = 7;
+  REMOTE_RELAY_STATE_ERROR = 8;
+}
+
+message RemoteRelaySettings {
+  uint64 revision = 1;
+  bool enabled = 2;
+  string service_origin = 3;
+  uint32 keepalive_secs = 4;
+  string nvr_id = 5;
+  bool paired = 6;
+  uint32 static_ice_server_count = 7;
+}
+
+message RemoteRelayStatus {
+  RemoteRelayState state = 1;
+  bool paired = 2;
+  string nvr_id = 3;
+  uint32 active_sessions = 4;
+  uint32 max_sessions = 5;
+  optional int64 last_connected_at_ms = 6;
+  optional int64 last_error_at_ms = 7;
+  string last_error = 8;
+  uint32 reconnect_attempts = 9;
+  string public_key_ed25519 = 10;
+}
+
+message RemoteRelayPairingResult {
+  string nvr_id = 1;
+  string signaling_url = 2;
+  string public_key_ed25519 = 3;
+  optional int64 expires_at_ms = 4;
+  optional int64 rotate_after_ms = 5;
+}
+
+message RemoteRelayUnpairResult {
+  bool unpaired = 1;
+}
+
+message RemoteRelayResult {
+  oneof result {
+    RemoteRelaySettings settings = 1;
+    RemoteRelayStatus status = 2;
+    RemoteRelayPairingResult pairing = 3;
+    RemoteRelayUnpairResult unpair = 4;
   }
 }
 

@@ -4,6 +4,7 @@ pub mod mcp;
 pub(crate) mod metadata;
 #[cfg(test)]
 mod recorded_audio_tests;
+pub mod remote_relay;
 pub(crate) mod reporting;
 pub mod secrets_store;
 pub(crate) mod sharing;
@@ -86,6 +87,12 @@ impl Secrets {
         self.0.keys().cloned().collect()
     }
 
+    /// Returns a stored secret value for `key` when present.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
     pub(crate) fn redaction_values(&self) -> Vec<String> {
         self.0
             .iter()
@@ -153,6 +160,8 @@ pub struct Config {
 
     #[serde(default, skip_serializing_if = "is_default_cloud_notifications")]
     pub(crate) cloud_notifications: cloud_notifications::Settings,
+    #[serde(default, skip_serializing_if = "is_default_remote_relay")]
+    pub remote_relay: remote_relay::Settings,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) external_auth: Option<crate::access::external::Config>,
@@ -1471,6 +1480,10 @@ fn is_default_cloud_notifications(settings: &cloud_notifications::Settings) -> b
     *settings == cloud_notifications::Settings::default()
 }
 
+fn is_default_remote_relay(settings: &remote_relay::Settings) -> bool {
+    *settings == remote_relay::Settings::default()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -1483,6 +1496,7 @@ impl Default for Config {
             reporting: None,
             usage_reporting: usage_reporting::UsageReportingConfig::default(),
             cloud_notifications: cloud_notifications::Settings::default(),
+            remote_relay: remote_relay::Settings::default(),
             external_auth: None,
             direct_card: DirectCardConfig::default(),
             updates: UpdatesConfig::default(),
@@ -2694,6 +2708,11 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
         .map(cloud_notifications::parse_settings)
         .transpose()?
         .unwrap_or_default();
+    let remote_relay = runtime
+        .remove("remote_relay")
+        .map(remote_relay::parse_settings)
+        .transpose()?
+        .unwrap_or_default();
     if let Some(value) = runtime.get_mut("runtime_profiles") {
         *value = runtime_profile_value_without_identity_schema(value)?;
     }
@@ -2716,6 +2735,7 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     config.mcp.validate()?;
     config.homekit.validate()?;
     config.cloud_notifications = cloud_notifications;
+    config.remote_relay = remote_relay;
     config.runtime_profiles.validate()?;
     config.sharing.validate()?;
     config.storage.validate_memory_budgets()?;
@@ -3295,6 +3315,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "reporting"
             | "usage_reporting"
             | "cloud_notifications"
+            | "remote_relay"
             | "external_auth"
             | "external_identities"
             | "access_credentials"
