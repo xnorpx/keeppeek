@@ -6,15 +6,38 @@ use super::state_store::{
 };
 use prost::Message as _;
 use prost_types::Duration;
+use std::collections::HashMap;
 use std::path::Path;
 
 const SCHEMA_VERSION: i64 = 1;
 // Authenticated owners are UUIDs or the local-administrator marker.
 const MAX_RESTORED_OWNER_BYTES: usize = 256;
 
+#[derive(Clone, Copy, Debug)]
+struct NamespaceMeta {
+    revision: u64,
+    entries: u32,
+    leases: u32,
+}
+
+enum StagedState {
+    Unchanged,
+    Single {
+        namespace: String,
+        meta: NamespaceMeta,
+        stored_bytes: u64,
+    },
+    All {
+        namespaces: HashMap<String, NamespaceMeta>,
+        stored_bytes: u64,
+    },
+}
+
 pub struct DurableStore {
     connection: turso::Connection,
     stored_bytes: u64,
+    max_total_value_bytes: u64,
+    namespaces: HashMap<String, NamespaceMeta>,
 }
 
 #[derive(Clone, Debug)]
@@ -26,6 +49,23 @@ pub struct NamespaceExport {
 
 impl DurableStore {
     pub fn open(path: &Path, now_ms: u64) -> anyhow::Result<Self> {
+        Self::open_with_quota(path, now_ms, MAX_TOTAL_VALUE_BYTES)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_with_max_total_value_bytes(
+        path: &Path,
+        now_ms: u64,
+        max_total_value_bytes: u64,
+    ) -> anyhow::Result<Self> {
+        Self::open_with_quota(path, now_ms, max_total_value_bytes)
+    }
+
+    fn open_with_quota(
+        path: &Path,
+        now_ms: u64,
+        max_total_value_bytes: u64,
+    ) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -34,14 +74,24 @@ impl DurableStore {
             .ok_or_else(|| anyhow::anyhow!("state-store path is not valid UTF-8"))?;
         let database = pollster::block_on(turso::Builder::new_local(path).build())?;
         let connection = database.connect()?;
+        pollster::block_on(connection.execute_batch(
+            "PRAGMA cache_size = -16384;
+             PRAGMA temp_store = MEMORY;",
+        ))?;
+        #[cfg(test)]
+        // ponytail: NORMAL keeps WAL frames durable across reopens without per-commit disk flushes.
+        pollster::block_on(connection.execute_batch("PRAGMA synchronous = NORMAL;"))?;
         pollster::block_on(initialize_schema(&connection))?;
-        pollster::block_on(validate_restored_store(&connection))?;
+        pollster::block_on(validate_restored_store(&connection, max_total_value_bytes))?;
         pollster::block_on(purge_expired(&connection, now_ms))?;
         pollster::block_on(truncate_write_ahead_log(&connection))?;
         let stored_bytes = pollster::block_on(stored_value_bytes(&connection))?;
+        let namespaces = pollster::block_on(load_namespace_meta(&connection))?;
         Ok(Self {
             connection,
             stored_bytes,
+            max_total_value_bytes,
+            namespaces,
         })
     }
 
@@ -74,12 +124,18 @@ impl DurableStore {
             .transpose()?;
         authorize_write(&layout, owner_id, writer_admin)?;
         super::state_store_schema::validate_value(schema, &value)?;
-        let value_bytes = encoded_bytes(&value)?;
+        let encoded = value.encode_to_vec();
+        if encoded.len() > MAX_VALUE_BYTES {
+            return Err(Error::Invalid(Invalid::ValueTooLarge));
+        }
+        let value_bytes =
+            u64::try_from(encoded.len()).map_err(|_| Error::Invalid(Invalid::ValueTooLarge))?;
         pollster::block_on(self.put_transaction(
             namespace,
             key,
             schema,
             &value,
+            &encoded,
             value_bytes,
             expected_revision,
             expires_ms,
@@ -192,19 +248,15 @@ impl DurableStore {
         &mut self,
         now_ms: u64,
     ) -> Result<Vec<ExpiredEntry>, TransactionError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE").await?;
+        exec_cached(&self.connection, "BEGIN IMMEDIATE", ()).await?;
+        let mut staged_namespaces = self.namespaces.clone();
         let result = async {
-            let mut namespaces = Vec::new();
-            let mut namespace_rows = self
-                .connection
-                .query("SELECT namespace FROM namespaces ORDER BY namespace", ())
-                .await?;
-            while let Some(row) = namespace_rows.next().await? {
-                namespaces.push(row.get::<String>(0)?);
-            }
             let mut due = Vec::new();
-            for namespace in namespaces {
-                for key in self.expired_keys(&namespace, now_ms).await? {
+            for (namespace, meta) in &staged_namespaces {
+                if meta.leases == 0 {
+                    continue;
+                }
+                for key in self.expired_keys(namespace, now_ms).await? {
                     due.push((namespace.clone(), key));
                 }
             }
@@ -212,13 +264,23 @@ impl DurableStore {
             let mut expired = Vec::new();
             let mut freed_bytes = 0u64;
             for (namespace, key) in due {
-                let Some((entry, freed)) = self.expire_one(&namespace, &key, now_ms).await? else {
+                let meta = staged_namespaces
+                    .get_mut(&namespace)
+                    .expect("namespace must exist for expired key");
+                let Some((entry, freed)) = self.expire_one(&namespace, &key, now_ms, meta).await?
+                else {
                     continue;
                 };
                 freed_bytes = freed_bytes.saturating_add(freed);
                 expired.push(entry);
             }
-            Ok((expired, self.stored_bytes.saturating_sub(freed_bytes)))
+            Ok((
+                expired,
+                StagedState::All {
+                    namespaces: staged_namespaces,
+                    stored_bytes: self.stored_bytes.saturating_sub(freed_bytes),
+                },
+            ))
         }
         .await;
         self.finish_transaction(result).await
@@ -230,20 +292,33 @@ impl DurableStore {
         keys: &[String],
         now_ms: u64,
     ) -> Result<Vec<ExpiredEntry>, TransactionError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE").await?;
+        exec_cached(&self.connection, "BEGIN IMMEDIATE", ()).await?;
+        let current_meta = self.namespaces.get(namespace).copied();
         let result = async {
+            let Some(mut meta) = current_meta else {
+                return Ok((Vec::new(), StagedState::Unchanged));
+            };
             let mut sorted: Vec<&str> = keys.iter().map(String::as_str).collect();
             sorted.sort_unstable();
             let mut expired = Vec::new();
             let mut freed_bytes = 0u64;
             for key in sorted {
-                let Some((entry, freed)) = self.expire_one(namespace, key, now_ms).await? else {
+                let Some((entry, freed)) =
+                    self.expire_one(namespace, key, now_ms, &mut meta).await?
+                else {
                     continue;
                 };
                 freed_bytes = freed_bytes.saturating_add(freed);
                 expired.push(entry);
             }
-            Ok((expired, self.stored_bytes.saturating_sub(freed_bytes)))
+            Ok((
+                expired,
+                StagedState::Single {
+                    namespace: namespace.to_owned(),
+                    meta,
+                    stored_bytes: self.stored_bytes.saturating_sub(freed_bytes),
+                },
+            ))
         }
         .await;
         self.finish_transaction(result).await
@@ -254,18 +329,24 @@ impl DurableStore {
         namespace: &str,
         key: &str,
         now_ms: u64,
+        meta: &mut NamespaceMeta,
     ) -> Result<Option<(ExpiredEntry, u64)>, TransactionError> {
         let Some(entry) = self.read_entry(namespace, key).await? else {
             return Ok(None);
         };
         let freed_bytes = encoded_bytes(&entry.value)?;
-        self.connection
-            .execute(
-                "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
-                turso::params![namespace, key],
-            )
-            .await?;
-        let revision = self.bump_namespace_revision(namespace).await?;
+        exec_cached(
+            &self.connection,
+            "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
+            turso::params![namespace, key],
+        )
+        .await?;
+        meta.entries = meta.entries.checked_sub(1).expect("entry count underflow");
+        if entry.expires_ms.is_some() {
+            meta.leases = meta.leases.checked_sub(1).expect("lease count underflow");
+        }
+        debug_assert!(meta.leases <= meta.entries);
+        let revision = self.advance_namespace_revision(namespace, meta, 1).await?;
         Ok(Some((
             ExpiredEntry {
                 namespace: namespace.to_owned(),
@@ -290,28 +371,34 @@ impl DurableStore {
         key: &str,
         schema: &str,
         value: &prost_types::Struct,
+        encoded_value: &[u8],
         value_bytes: u64,
         expected_revision: Option<u64>,
         expires_ms: Option<u64>,
         owner_id: &str,
         now_ms: u64,
     ) -> Result<StoredEntry, TransactionError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE").await?;
+        exec_cached(&self.connection, "BEGIN IMMEDIATE", ()).await?;
+        let max_total_value_bytes = self.max_total_value_bytes;
+        let namespace_count = self.namespaces.len();
+        let mut meta = self.namespaces.get(namespace).copied();
         let result = async {
-            let mut freed_bytes = self.expire_key_if_due(namespace, key, now_ms).await?;
-            let current = self.entry_revision(namespace, key).await?;
-            check_expected(expected_revision, current)?;
-            let old_bytes = self.entry_bytes(namespace, key).await?;
-            if current.is_none() {
-                freed_bytes =
-                    freed_bytes.saturating_add(self.admit_namespace(namespace, now_ms).await?);
-            }
+            let (live, mut freed_bytes) = self
+                .live_entry_meta(namespace, key, now_ms, &mut meta)
+                .await?;
+            check_expected(expected_revision, live.map(|(revision, _, _)| revision))?;
+            let old_bytes = live.map_or(0, |(_, bytes, _)| bytes);
+            let reclaimed = self
+                .prepare_namespace_for_put(namespace, live, namespace_count, now_ms, &mut meta)
+                .await?;
+            freed_bytes = freed_bytes.saturating_add(reclaimed);
+            let active_meta = meta.as_mut().expect("put prepares namespace metadata");
             let total_bytes = self
                 .stored_bytes
                 .saturating_add(value_bytes)
                 .saturating_sub(old_bytes)
                 .saturating_sub(freed_bytes);
-            if total_bytes > MAX_TOTAL_VALUE_BYTES {
+            if total_bytes > max_total_value_bytes {
                 return Err(Error::Invalid(Invalid::StoreFull).into());
             }
             #[cfg(test)]
@@ -325,7 +412,16 @@ impl DurableStore {
                 ));
             }
             let revision = self
-                .insert_entry(namespace, key, schema, value, expires_ms, owner_id, now_ms)
+                .insert_entry(
+                    namespace,
+                    key,
+                    schema,
+                    encoded_value,
+                    expires_ms,
+                    owner_id,
+                    now_ms,
+                    active_meta,
+                )
                 .await?;
             Ok((
                 StoredEntry {
@@ -338,11 +434,65 @@ impl DurableStore {
                     expires_ms,
                     owner_id: owner_id.to_owned(),
                 },
-                total_bytes,
+                StagedState::Single {
+                    namespace: namespace.to_owned(),
+                    meta: *active_meta,
+                    stored_bytes: total_bytes,
+                },
             ))
         }
         .await;
         self.finish_transaction(result).await
+    }
+
+    async fn prepare_namespace_for_put(
+        &self,
+        namespace: &str,
+        live: Option<(u64, u64, bool)>,
+        namespace_count: usize,
+        now_ms: u64,
+        meta: &mut Option<NamespaceMeta>,
+    ) -> Result<u64, TransactionError> {
+        match meta {
+            Some(existing) => {
+                if let Some((_, _, had_lease)) = live {
+                    existing.entries = existing
+                        .entries
+                        .checked_sub(1)
+                        .expect("entry count underflow");
+                    if had_lease {
+                        existing.leases = existing
+                            .leases
+                            .checked_sub(1)
+                            .expect("lease count underflow");
+                    }
+                    Ok(0)
+                } else {
+                    let reclaimed = self.reclaim_namespace(namespace, now_ms, existing).await?;
+                    if existing.entries as usize >= MAX_ENTRIES_PER_NAMESPACE {
+                        return Err(Error::Invalid(Invalid::NamespaceFull).into());
+                    }
+                    Ok(reclaimed)
+                }
+            }
+            None => {
+                if namespace_count >= MAX_NAMESPACES {
+                    return Err(Error::Invalid(Invalid::StoreFull).into());
+                }
+                exec_cached(
+                    &self.connection,
+                    "INSERT INTO namespaces(namespace, revision) VALUES(?1, 0)",
+                    turso::params![namespace],
+                )
+                .await?;
+                *meta = Some(NamespaceMeta {
+                    revision: 0,
+                    entries: 0,
+                    leases: 0,
+                });
+                Ok(0)
+            }
+        }
     }
 
     async fn get_transaction(
@@ -351,15 +501,21 @@ impl DurableStore {
         key: &str,
         now_ms: u64,
     ) -> Result<StoredEntry, TransactionError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE").await?;
+        exec_cached(&self.connection, "BEGIN IMMEDIATE", ()).await?;
+        let mut meta = self.namespaces.get(namespace).copied();
         let result = async {
-            let freed_bytes = self.expire_key_if_due(namespace, key, now_ms).await?;
+            let (live, _) = self
+                .live_entry_meta(namespace, key, now_ms, &mut meta)
+                .await?;
+            if live.is_none() {
+                return Err(Error::NotFound.into());
+            }
             let entry = self
                 .read_entry(namespace, key)
                 .await?
                 .ok_or(Error::NotFound)
                 .map_err(TransactionError::from)?;
-            Ok((entry, self.stored_bytes.saturating_sub(freed_bytes)))
+            Ok((entry, StagedState::Unchanged))
         }
         .await;
         self.finish_transaction(result).await
@@ -372,13 +528,15 @@ impl DurableStore {
         expected_revision: Option<u64>,
         now_ms: u64,
     ) -> Result<u64, TransactionError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE").await?;
+        exec_cached(&self.connection, "BEGIN IMMEDIATE", ()).await?;
+        let mut meta = self.namespaces.get(namespace).copied();
         let result = async {
-            let freed_bytes = self.expire_key_if_due(namespace, key, now_ms).await?;
-            let current = self.entry_revision(namespace, key).await?;
+            let (live, freed_bytes) = self
+                .live_entry_meta(namespace, key, now_ms, &mut meta)
+                .await?;
+            let current = live.map(|(revision, _, _)| revision);
             check_expected(expected_revision, current)?;
-            current.ok_or(Error::NotFound)?;
-            let removed_bytes = self.entry_bytes(namespace, key).await?;
+            let (_, removed_bytes, had_lease) = live.ok_or(Error::NotFound)?;
             #[cfg(test)]
             if super::state_store::commit_fault::take(
                 super::state_store::commit_fault::Path::Durable,
@@ -389,18 +547,39 @@ impl DurableStore {
                     "injected commit failure".to_owned(),
                 ));
             }
-            self.connection
-                .execute(
-                    "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
-                    turso::params![namespace, key],
-                )
+            exec_cached(
+                &self.connection,
+                "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
+                turso::params![namespace, key],
+            )
+            .await?;
+            let active_meta = meta.as_mut().expect("namespace must exist for live entry");
+            active_meta.entries = active_meta
+                .entries
+                .checked_sub(1)
+                .expect("entry count underflow");
+            if had_lease {
+                active_meta.leases = active_meta
+                    .leases
+                    .checked_sub(1)
+                    .expect("lease count underflow");
+            }
+            debug_assert!(active_meta.leases <= active_meta.entries);
+            let revision = self
+                .advance_namespace_revision(namespace, active_meta, 1)
                 .await?;
-            let revision = self.bump_namespace_revision(namespace).await?;
             let total_bytes = self
                 .stored_bytes
                 .saturating_sub(freed_bytes)
                 .saturating_sub(removed_bytes);
-            Ok((revision, total_bytes))
+            Ok((
+                revision,
+                StagedState::Single {
+                    namespace: namespace.to_owned(),
+                    meta: *active_meta,
+                    stored_bytes: total_bytes,
+                },
+            ))
         }
         .await;
         self.finish_transaction(result).await
@@ -408,76 +587,131 @@ impl DurableStore {
 
     async fn finish_transaction<T>(
         &mut self,
-        result: Result<(T, u64), TransactionError>,
+        result: Result<(T, StagedState), TransactionError>,
     ) -> Result<T, TransactionError> {
         match result {
-            Ok((value, staged_bytes)) => {
-                if let Err(error) = self.connection.execute_batch("COMMIT").await {
-                    let _ = self.connection.execute_batch("ROLLBACK").await;
+            Ok((value, staged)) => {
+                if let Err(error) = exec_cached(&self.connection, "COMMIT", ()).await {
+                    let _ = exec_cached(&self.connection, "ROLLBACK", ()).await;
                     return Err(TransactionError::Storage(error.to_string()));
                 }
-                self.stored_bytes = staged_bytes;
+                match staged {
+                    StagedState::Unchanged => {}
+                    StagedState::Single {
+                        namespace,
+                        meta,
+                        stored_bytes,
+                    } => {
+                        self.stored_bytes = stored_bytes;
+                        self.namespaces.insert(namespace, meta);
+                    }
+                    StagedState::All {
+                        namespaces,
+                        stored_bytes,
+                    } => {
+                        self.stored_bytes = stored_bytes;
+                        self.namespaces = namespaces;
+                    }
+                }
                 Ok(value)
             }
             Err(error) => {
-                let _ = self.connection.execute_batch("ROLLBACK").await;
+                let _ = exec_cached(&self.connection, "ROLLBACK", ()).await;
                 Err(error)
             }
         }
     }
 
-    async fn expire_key_if_due(
+    async fn live_entry_meta(
         &self,
         namespace: &str,
         key: &str,
         now_ms: u64,
-    ) -> Result<u64, TransactionError> {
-        let expired = self.entry_expires_ms(namespace, key).await?;
-        if expired.is_some_and(|expires_ms| expires_ms <= now_ms) {
-            let removed_bytes = self.entry_bytes(namespace, key).await?;
-            self.connection
-                .execute(
-                    "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
-                    turso::params![namespace, key],
-                )
+        meta: &mut Option<NamespaceMeta>,
+    ) -> Result<(Option<(u64, u64, bool)>, u64), TransactionError> {
+        let Some(active_meta) = meta.as_mut() else {
+            return Ok((None, 0));
+        };
+        let mut rows = query_cached(
+            &self.connection,
+            "SELECT revision, LENGTH(value), expires_ms FROM entries WHERE namespace = ?1 AND key = ?2",
+            turso::params![namespace, key],
+        )
+        .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok((None, 0));
+        };
+        let revision = to_u64(row.get::<i64>(0)?)?;
+        let bytes = to_u64(row.get::<i64>(1)?)?;
+        let expires_ms = row.get::<Option<i64>>(2)?.map(to_u64).transpose()?;
+        drop(rows);
+        if expires_ms.is_some_and(|due_ms| due_ms <= now_ms) {
+            exec_cached(
+                &self.connection,
+                "DELETE FROM entries WHERE namespace = ?1 AND key = ?2",
+                turso::params![namespace, key],
+            )
+            .await?;
+            active_meta.entries = active_meta
+                .entries
+                .checked_sub(1)
+                .expect("entry count underflow");
+            active_meta.leases = active_meta
+                .leases
+                .checked_sub(1)
+                .expect("lease count underflow");
+            debug_assert!(active_meta.leases <= active_meta.entries);
+            self.advance_namespace_revision(namespace, active_meta, 1)
                 .await?;
-            self.bump_namespace_revision(namespace).await?;
-            return Ok(removed_bytes);
+            return Ok((None, bytes));
         }
-        Ok(0)
-    }
-
-    async fn admit_namespace(&self, namespace: &str, now_ms: u64) -> Result<u64, TransactionError> {
-        if self.namespace_revision(namespace).await?.is_none() {
-            let count = self.namespace_count().await?;
-            if count >= MAX_NAMESPACES as u64 {
-                return Err(Error::Invalid(Invalid::StoreFull).into());
-            }
-            self.connection
-                .execute(
-                    "INSERT INTO namespaces(namespace, revision) VALUES(?1, 0)",
-                    turso::params![namespace],
-                )
-                .await?;
-            return Ok(0);
-        }
-        let freed_bytes = self.reclaim_namespace(namespace, now_ms).await?;
-        if self.entry_count(namespace).await? >= MAX_ENTRIES_PER_NAMESPACE as u64 {
-            return Err(Error::Invalid(Invalid::NamespaceFull).into());
-        }
-        Ok(freed_bytes)
+        Ok((Some((revision, bytes, expires_ms.is_some())), 0))
     }
 
     async fn reclaim_namespace(
         &self,
         namespace: &str,
         now_ms: u64,
+        meta: &mut NamespaceMeta,
     ) -> Result<u64, TransactionError> {
-        let expired = self.expired_keys(namespace, now_ms).await?;
-        let mut freed_bytes = 0u64;
-        for key in expired {
-            freed_bytes =
-                freed_bytes.saturating_add(self.expire_key_if_due(namespace, &key, now_ms).await?);
+        if meta.leases == 0 {
+            return Ok(0);
+        }
+        let cutoff = to_i64(now_ms)?;
+        let mut rows = query_cached(
+            &self.connection,
+            "SELECT COUNT(*), COALESCE(SUM(LENGTH(value)), 0) FROM entries
+             WHERE namespace = ?1 AND expires_ms IS NOT NULL AND expires_ms <= ?2",
+            turso::params![namespace, cutoff],
+        )
+        .await?;
+        let row = rows
+            .next()
+            .await?
+            .expect("aggregate query always returns one row");
+        let expired_count = to_u64(row.get::<i64>(0)?)?;
+        let freed_bytes = to_u64(row.get::<i64>(1)?)?;
+        drop(rows);
+        if expired_count > 0 {
+            exec_cached(
+                &self.connection,
+                "DELETE FROM entries
+                 WHERE namespace = ?1 AND expires_ms IS NOT NULL AND expires_ms <= ?2",
+                turso::params![namespace, cutoff],
+            )
+            .await?;
+            let removed = u32::try_from(expired_count).expect("expired count fits u32");
+            meta.entries = meta
+                .entries
+                .checked_sub(removed)
+                .expect("entry count underflow");
+            meta.leases = meta
+                .leases
+                .checked_sub(removed)
+                .expect("lease count underflow");
+            debug_assert!(meta.leases <= meta.entries);
+            self.advance_namespace_revision(namespace, meta, expired_count)
+                .await?;
         }
         Ok(freed_bytes)
     }
@@ -491,134 +725,55 @@ impl DurableStore {
         namespace: &str,
         key: &str,
         schema: &str,
-        value: &prost_types::Struct,
+        encoded_value: &[u8],
         expires_ms: Option<u64>,
         owner_id: &str,
         now_ms: u64,
+        meta: &mut NamespaceMeta,
     ) -> Result<u64, TransactionError> {
-        let revision = self.bump_namespace_revision(namespace).await?;
-        self.connection
-            .execute(
-                "INSERT OR REPLACE INTO entries(namespace, key, schema, value, revision, updated_ms, expires_ms, owner_id)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                turso::params![
-                    namespace,
-                    key,
-                    schema,
-                    value.encode_to_vec(),
-                    to_i64(revision)?,
-                    to_i64(now_ms)?,
-                    expires_ms.map(to_i64).transpose()?,
-                    owner_id
-                ],
-            )
-            .await?;
+        let revision = self.advance_namespace_revision(namespace, meta, 1).await?;
+        exec_cached(
+            &self.connection,
+            "INSERT OR REPLACE INTO entries(namespace, key, schema, value, revision, updated_ms, expires_ms, owner_id)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            turso::params![
+                namespace,
+                key,
+                schema,
+                encoded_value,
+                to_i64(revision)?,
+                to_i64(now_ms)?,
+                expires_ms.map(to_i64).transpose()?,
+                owner_id
+            ],
+        )
+        .await?;
+        meta.entries = meta.entries.checked_add(1).expect("entry count overflow");
+        if expires_ms.is_some() {
+            meta.leases = meta.leases.checked_add(1).expect("lease count overflow");
+        }
+        debug_assert!(meta.leases <= meta.entries);
         Ok(revision)
     }
 
-    async fn bump_namespace_revision(&self, namespace: &str) -> Result<u64, TransactionError> {
-        let revision = self
-            .namespace_revision(namespace)
-            .await?
-            .expect("namespace row must exist for mutation")
-            .checked_add(1)
+    async fn advance_namespace_revision(
+        &self,
+        namespace: &str,
+        meta: &mut NamespaceMeta,
+        delta: u64,
+    ) -> Result<u64, TransactionError> {
+        let revision = meta
+            .revision
+            .checked_add(delta)
             .expect("namespace revision overflow");
-        self.connection
-            .execute(
-                "UPDATE namespaces SET revision = ?1 WHERE namespace = ?2",
-                turso::params![to_i64(revision)?, namespace],
-            )
-            .await?;
+        exec_cached(
+            &self.connection,
+            "UPDATE namespaces SET revision = ?1 WHERE namespace = ?2",
+            turso::params![to_i64(revision)?, namespace],
+        )
+        .await?;
+        meta.revision = revision;
         Ok(revision)
-    }
-
-    async fn namespace_revision(&self, namespace: &str) -> Result<Option<u64>, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT revision FROM namespaces WHERE namespace = ?1",
-                turso::params![namespace],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            Ok(Some(to_u64(row.get::<i64>(0)?)?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn namespace_count(&self) -> Result<u64, TransactionError> {
-        let mut rows = self
-            .connection
-            .query("SELECT COUNT(*) FROM namespaces", ())
-            .await?;
-        let row = rows.next().await?.expect("COUNT(*) always returns one row");
-        to_u64(row.get::<i64>(0)?)
-    }
-
-    async fn entry_count(&self, namespace: &str) -> Result<u64, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT COUNT(*) FROM entries WHERE namespace = ?1",
-                turso::params![namespace],
-            )
-            .await?;
-        let row = rows.next().await?.expect("COUNT(*) always returns one row");
-        to_u64(row.get::<i64>(0)?)
-    }
-
-    async fn entry_revision(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> Result<Option<u64>, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT revision FROM entries WHERE namespace = ?1 AND key = ?2",
-                turso::params![namespace, key],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            Ok(Some(to_u64(row.get::<i64>(0)?)?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    async fn entry_bytes(&self, namespace: &str, key: &str) -> Result<u64, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT LENGTH(value) FROM entries WHERE namespace = ?1 AND key = ?2",
-                turso::params![namespace, key],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            Ok(to_u64(row.get::<i64>(0)?)?)
-        } else {
-            Ok(0)
-        }
-    }
-
-    async fn entry_expires_ms(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> Result<Option<u64>, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT expires_ms FROM entries WHERE namespace = ?1 AND key = ?2",
-                turso::params![namespace, key],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            row.get::<Option<i64>>(0)?.map(to_u64).transpose()
-        } else {
-            Ok(None)
-        }
     }
 
     async fn expired_keys(
@@ -626,13 +781,12 @@ impl DurableStore {
         namespace: &str,
         now_ms: u64,
     ) -> Result<Vec<String>, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT key FROM entries WHERE namespace = ?1 AND expires_ms IS NOT NULL AND expires_ms <= ?2",
-                turso::params![namespace, to_i64(now_ms)?],
-            )
-            .await?;
+        let mut rows = query_cached(
+            &self.connection,
+            "SELECT key FROM entries WHERE namespace = ?1 AND expires_ms IS NOT NULL AND expires_ms <= ?2",
+            turso::params![namespace, to_i64(now_ms)?],
+        )
+        .await?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next().await? {
             keys.push(row.get::<String>(0)?);
@@ -645,14 +799,13 @@ impl DurableStore {
         namespace: &str,
         key: &str,
     ) -> Result<Option<StoredEntry>, TransactionError> {
-        let mut rows = self
-            .connection
-            .query(
-                "SELECT schema, value, revision, updated_ms, expires_ms, owner_id
-                 FROM entries WHERE namespace = ?1 AND key = ?2",
-                turso::params![namespace, key],
-            )
-            .await?;
+        let mut rows = query_cached(
+            &self.connection,
+            "SELECT schema, value, revision, updated_ms, expires_ms, owner_id
+             FROM entries WHERE namespace = ?1 AND key = ?2",
+            turso::params![namespace, key],
+        )
+        .await?;
         if let Some(row) = rows.next().await? {
             let bytes = row.get::<Vec<u8>>(1)?;
             let value = prost_types::Struct::decode(bytes.as_slice()).map_err(|error| {
@@ -709,6 +862,22 @@ fn to_u64(value: i64) -> Result<u64, TransactionError> {
         .map_err(|_| TransactionError::Storage(format!("state-store integer {value} is negative")))
 }
 
+async fn exec_cached(
+    connection: &turso::Connection,
+    sql: &'static str,
+    params: impl turso::IntoParams,
+) -> turso::Result<u64> {
+    connection.prepare_cached(sql).await?.execute(params).await
+}
+
+async fn query_cached(
+    connection: &turso::Connection,
+    sql: &'static str,
+    params: impl turso::IntoParams,
+) -> turso::Result<turso::Rows> {
+    connection.prepare_cached(sql).await?.query(params).await
+}
+
 fn encoded_bytes(value: &prost_types::Struct) -> Result<u64, Error> {
     u64::try_from(value.encoded_len()).map_err(|_| Error::Invalid(Invalid::ValueTooLarge))
 }
@@ -737,6 +906,9 @@ async fn initialize_schema(connection: &turso::Connection) -> anyhow::Result<()>
                     owner_id TEXT NOT NULL,
                     PRIMARY KEY(namespace, key)
                 );
+                CREATE INDEX entries_namespace_expires_ms
+                    ON entries(namespace, expires_ms)
+                    WHERE expires_ms IS NOT NULL;
                 PRAGMA user_version = 1;",
             )
             .await;
@@ -755,6 +927,14 @@ async fn initialize_schema(connection: &turso::Connection) -> anyhow::Result<()>
         .await
         .map_err(|error| anyhow::anyhow!("state-store schema is unrecognized: {error}"))?;
     let _ = rows.next().await?;
+    drop(rows);
+    connection
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS entries_namespace_expires_ms
+                ON entries(namespace, expires_ms)
+                WHERE expires_ms IS NOT NULL;",
+        )
+        .await?;
     Ok(())
 }
 
@@ -861,8 +1041,37 @@ async fn stored_value_bytes(connection: &turso::Connection) -> anyhow::Result<u6
     u64::try_from(row.get::<i64>(0)?).map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-async fn validate_restored_store(connection: &turso::Connection) -> anyhow::Result<()> {
-    validate_restored_bounds(connection).await?;
+async fn load_namespace_meta(
+    connection: &turso::Connection,
+) -> anyhow::Result<HashMap<String, NamespaceMeta>> {
+    let mut rows = connection
+        .query(
+            "SELECT n.namespace, n.revision, COUNT(e.key), COUNT(e.expires_ms)
+             FROM namespaces AS n
+             LEFT JOIN entries AS e ON e.namespace = n.namespace
+             GROUP BY n.namespace, n.revision",
+            (),
+        )
+        .await?;
+    let mut namespaces = HashMap::new();
+    while let Some(row) = rows.next().await? {
+        namespaces.insert(
+            row.get::<String>(0)?,
+            NamespaceMeta {
+                revision: u64::try_from(row.get::<i64>(1)?)?,
+                entries: u32::try_from(row.get::<i64>(2)?)?,
+                leases: u32::try_from(row.get::<i64>(3)?)?,
+            },
+        );
+    }
+    Ok(namespaces)
+}
+
+async fn validate_restored_store(
+    connection: &turso::Connection,
+    max_total_value_bytes: u64,
+) -> anyhow::Result<()> {
+    validate_restored_bounds(connection, max_total_value_bytes).await?;
     let mut namespaces = connection
         .query("SELECT namespace FROM namespaces", ())
         .await?;
@@ -885,7 +1094,10 @@ async fn validate_restored_store(connection: &turso::Connection) -> anyhow::Resu
     Ok(())
 }
 
-async fn validate_restored_bounds(connection: &turso::Connection) -> anyhow::Result<()> {
+async fn validate_restored_bounds(
+    connection: &turso::Connection,
+    max_total_value_bytes: u64,
+) -> anyhow::Result<()> {
     let mut rows = connection
         .query(
             "SELECT
@@ -924,7 +1136,7 @@ async fn validate_restored_bounds(connection: &turso::Connection) -> anyhow::Res
         "restored state exceeds entry limit"
     );
     anyhow::ensure!(
-        row.get::<i64>(2)? <= MAX_TOTAL_VALUE_BYTES as i64,
+        row.get::<i64>(2)? <= i64::try_from(max_total_value_bytes)?,
         "restored state exceeds value byte limit"
     );
     anyhow::ensure!(
@@ -991,6 +1203,24 @@ mod tests {
 
     #[test]
     fn restored_database_rejects_invalid_entries_and_bounds() {
+        let template_dir = TempDir::new();
+        {
+            let mut template = DurableStore::open(&template_dir.db_path(), NOW_MS).unwrap();
+            template
+                .put(
+                    "service/transcoder-a/",
+                    "key",
+                    "keeppeek.media-intent.v1",
+                    Some(media_intent_value("publish")),
+                    None,
+                    None,
+                    "admin",
+                    true,
+                    NOW_MS,
+                )
+                .unwrap();
+            pollster::block_on(truncate_write_ahead_log(&template.connection)).unwrap();
+        }
         let mutations = [
             "UPDATE entries SET value = zeroblob(65537)",
             "UPDATE entries SET schema = 'unknown.schema'",
@@ -1011,23 +1241,21 @@ mod tests {
         ];
         for (index, mutation) in mutations.iter().enumerate() {
             let dir = TempDir::new();
-            let mut store = DurableStore::open(&dir.db_path(), NOW_MS).unwrap();
-            store
-                .put(
-                    "service/transcoder-a/",
-                    "key",
-                    "keeppeek.media-intent.v1",
-                    Some(media_intent_value("publish")),
-                    None,
-                    None,
-                    "admin",
-                    true,
-                    NOW_MS,
+            std::fs::copy(template_dir.db_path(), dir.db_path()).unwrap();
+            let mutation = expand_test_numbers(mutation);
+            {
+                let database = pollster::block_on(
+                    turso::Builder::new_local(dir.db_path().to_str().unwrap()).build(),
                 )
                 .unwrap();
-            let mutation = expand_test_numbers(mutation);
-            pollster::block_on(store.connection.execute_batch(&mutation)).unwrap();
-            drop(store);
+                let connection = database.connect().unwrap();
+                pollster::block_on(
+                    connection
+                        .execute_batch("PRAGMA cache_size = -16384; PRAGMA synchronous = NORMAL;"),
+                )
+                .unwrap();
+                pollster::block_on(connection.execute_batch(&mutation)).unwrap();
+            }
             let error = DurableStore::open(&dir.db_path(), NOW_MS)
                 .err()
                 .unwrap_or_else(|| panic!("restore accepted: {mutation}"));
@@ -1315,7 +1543,11 @@ mod tests {
             .expect("test dir must list")
             .filter_map(Result::ok)
             .filter_map(|entry| {
-                let metadata = entry.metadata().ok()?;
+                // Read live handle metadata so Windows NTFS reports unflushed WAL appends accurately.
+                let metadata = std::fs::File::open(entry.path())
+                    .and_then(|file| file.metadata())
+                    .or_else(|_| entry.metadata())
+                    .ok()?;
                 metadata.is_file().then(|| {
                     (
                         entry.file_name().to_string_lossy().into_owned(),
