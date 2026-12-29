@@ -650,6 +650,7 @@ pub struct KeepPeekLoop {
     doorbell_dedup: DoorbellPressDedup,
     tapo_doorbell: crate::tapo::doorbell::DoorbellManager,
     tapo_pullpoint_dedup: std::sync::Arc<crate::tapo::events::PullPointDedupIndex>,
+    stop_budget: Duration,
 }
 
 impl KeepPeekLoop {
@@ -712,7 +713,14 @@ impl KeepPeekLoop {
             tapo_pullpoint_dedup: std::sync::Arc::new(
                 crate::tapo::events::PullPointDedupIndex::new(),
             ),
+            stop_budget: CAMERA_STOP_BUDGET,
         }
+    }
+
+    #[cfg(test)]
+    const fn with_stop_budget(mut self, stop_budget: Duration) -> Self {
+        self.stop_budget = stop_budget;
+        self
     }
 
     pub fn control(&self) -> KeepPeekControl {
@@ -1304,7 +1312,7 @@ impl KeepPeekLoop {
         let cameras = self.begin_runtime_profiles(profiles, camera_ids)?;
         let mut applications = Vec::with_capacity(cameras.len());
         let mut pending = Vec::with_capacity(cameras.len());
-        let stop_deadline = std::time::Instant::now() + CAMERA_STOP_BUDGET;
+        let stop_deadline = std::time::Instant::now() + self.stop_budget;
         self.cancel_unavailable_camera_workers(&cameras)?;
         for camera in cameras {
             let recording = match self.configure_profile_recording(&camera) {
@@ -2082,7 +2090,7 @@ impl KeepPeekLoop {
         workers.event_shutdown.cancel();
         let handles = std::mem::take(&mut workers.event_handles);
         let finished = self.wait_for_camera_workers(
-            std::time::Instant::now() + CAMERA_STOP_BUDGET,
+            std::time::Instant::now() + self.stop_budget,
             None,
             || handles.iter().all(JoinHandle::is_finished),
         );
@@ -2112,7 +2120,7 @@ impl KeepPeekLoop {
             !self.retiring_workers.contains_key(&camera_ip),
             "previous camera workers are still stopping"
         );
-        let deadline = std::time::Instant::now() + CAMERA_STOP_BUDGET;
+        let deadline = std::time::Instant::now() + self.stop_budget;
         self.begin_camera_stop(camera_ip);
         self.finish_camera_stop(camera_ip, deadline)
     }
@@ -3783,7 +3791,8 @@ mod tests {
 
     #[test]
     fn profile_reports_all_blocked_stops_within_one_shared_deadline() {
-        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        let stop_budget = Duration::from_millis(150);
+        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None).with_stop_budget(stop_budget);
         let mut targets = BTreeMap::new();
         let mut releases = Vec::new();
         let mut cancellations = Vec::new();
@@ -3835,7 +3844,7 @@ mod tests {
                     .is_some_and(|reason| reason.contains("did not stop"))
         }));
         assert!(
-            elapsed < 3 * CAMERA_STOP_BUDGET,
+            elapsed < 3 * stop_budget,
             "four workers must share one stop budget, elapsed {elapsed:?}"
         );
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -4066,50 +4075,17 @@ mod tests {
 
     #[test]
     fn control_dispatches_a_new_camera_to_the_running_loop() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let camera = runtime_rtsp_camera(listener.local_addr().unwrap());
         let shutdown = Shutdown::new();
         let loop_ = KeepPeekLoop::new(shutdown.clone(), None);
         let control = loop_.control();
         let handle = std::thread::spawn(move || loop_.run());
 
-        control
-            .start_camera(Camera {
-                config: CameraConfig {
-                    events: Default::default(),
-                    ip: "192.0.2.88".parse().unwrap(),
-                    name: Some("runtime-camera".to_owned()),
-                    display_name: None,
-                    manufacturer: None,
-                    username: "operator".to_owned(),
-                    password: "secret".to_owned(),
-                    onvif_port: None,
-                    http_port: None,
-                    main_rtsp_url: None,
-                    sub_rtsp_url: None,
-                    uid: None,
-                    backend: CameraBackend::Retina,
-                    transport: CameraTransport::Tcp,
-                    record_generic_motion_events: false,
-                    recording_mode: Default::default(),
-                    event_recording_duration_secs: 60,
-                    event_pre_recording_duration_secs: 0,
-                    event_recording_stream: Default::default(),
-                    recorded_audio: Default::default(),
-                    live_audio: Default::default(),
-                    tapo: None,
-                },
-                device: DeviceInfo::default(),
-                reported_manufacturer: None,
-                hostname: None,
-                mac_address: None,
-                ports: CameraPorts::default(),
-                capabilities: CameraCapabilities::default(),
-                event_service: None,
-                profiles: Vec::new(),
-                is_reolink: false,
-                ptz: None,
-                imaging: None,
-            })
-            .unwrap();
+        control.start_camera(camera).unwrap();
+        let connection = accept_rtsp_connection(&listener);
+        drop(connection);
 
         shutdown.cancel();
         handle.join().unwrap();
@@ -4117,8 +4093,9 @@ mod tests {
 
     #[test]
     fn an_unresponsive_camera_worker_cannot_block_the_control_loop_or_be_replaced() {
+        let stop_budget = Duration::from_millis(150);
         let shutdown = Shutdown::new();
-        let mut recorder = KeepPeekLoop::new(shutdown.clone(), None);
+        let mut recorder = KeepPeekLoop::new(shutdown.clone(), None).with_stop_budget(stop_budget);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let camera = runtime_rtsp_camera(listener.local_addr().unwrap());
@@ -4136,7 +4113,7 @@ mod tests {
         let request = control.clone();
         let caller = std::thread::spawn(move || done.send(request.stop_camera(ip)).unwrap());
         let cancelled = stopping.wait_timeout(Duration::from_secs(5));
-        let outcome = result.recv_timeout(CAMERA_STOP_BUDGET + Duration::from_secs(2));
+        let outcome = result.recv_timeout(stop_budget + Duration::from_secs(2));
         let replacement = if matches!(outcome, Ok(Err(_))) {
             Some(control.start_camera(camera))
         } else {
@@ -4144,7 +4121,8 @@ mod tests {
         };
         assert!(listener.accept().is_err());
         release.send(()).unwrap();
-        let _connection = accept_rtsp_connection(&listener);
+        let connection = accept_rtsp_connection(&listener);
+        drop(connection);
         shutdown.cancel();
         caller.join().unwrap();
         loop_thread.join().unwrap();
@@ -4186,7 +4164,8 @@ mod tests {
 
     #[test]
     fn event_worker_timeout_keeps_its_handle_and_media_until_retry() {
-        let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+        let mut recorder =
+            KeepPeekLoop::new(Shutdown::new(), None).with_stop_budget(Duration::from_millis(150));
         let ip = Ipv4Addr::LOCALHOST.into();
         let mut workers = CameraWorkers::new();
         let media = workers.shutdown.clone();

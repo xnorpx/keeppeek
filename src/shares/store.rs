@@ -51,6 +51,38 @@ impl Store {
         self.create_with_evidence(intent, clock, false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_grants_for_test(
+        &mut self,
+        items: Vec<(CreateGrant, Clock)>,
+    ) -> Result<(), Error> {
+        let Some((_, first_clock)) = items.first() else {
+            return Ok(());
+        };
+        let first_clock = *first_clock;
+        let last_clock = items.last().map_or(first_clock, |(_, clock)| *clock);
+        self.tick(last_clock)?;
+        self.database.transaction(first_clock.unix_ms, |database| {
+            for (index, (intent, clock)) in items.into_iter().enumerate() {
+                validate_intent(&intent, clock.unix_ms)?;
+                let record = Record {
+                    intent,
+                    revision: 1,
+                    created_at_ms: clock.unix_ms,
+                    revoked_at_ms: None,
+                    revoke_reason: None,
+                    views: 0,
+                    downloads: 0,
+                    last_access_at_ms: None,
+                };
+                let mut token_hash = [0u8; 32];
+                token_hash[..8].copy_from_slice(&u64::try_from(index).unwrap().to_le_bytes());
+                database.insert(&record, &token_hash)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn create_with_evidence(
         &mut self,
         intent: CreateGrant,

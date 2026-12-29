@@ -521,6 +521,10 @@ enum Command {
         recording: CatalogRecording,
         reply: SyncSender<anyhow::Result<()>>,
     },
+    UpsertRecordings {
+        recordings: Vec<CatalogRecording>,
+        reply: SyncSender<anyhow::Result<()>>,
+    },
     InsertFragment {
         fragment: CatalogFragment,
         reply: SyncSender<anyhow::Result<()>>,
@@ -564,6 +568,10 @@ enum Command {
     InsertEvent {
         event: Box<TimelineEvent>,
         publication: Option<EventPublicationIdentity>,
+        reply: SyncSender<anyhow::Result<()>>,
+    },
+    InsertEvents {
+        events: Vec<TimelineEvent>,
         reply: SyncSender<anyhow::Result<()>>,
     },
     InsertEventPreservingAttachments {
@@ -1241,6 +1249,25 @@ impl RecordingCatalogHandle {
             .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
     }
 
+    /// Upserts a bounded batch of recordings in one catalog transaction.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub fn upsert_recordings(&self, recordings: Vec<CatalogRecording>) -> anyhow::Result<()> {
+        if recordings.is_empty() {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            recordings.len() <= 4_096,
+            "recording batch exceeds bounded limit"
+        );
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::UpsertRecordings { recordings, reply })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
     pub fn insert_fragment(&self, fragment: CatalogFragment) -> anyhow::Result<()> {
         let (reply, response) = mpsc::sync_channel(1);
         self.tx
@@ -1581,6 +1608,21 @@ impl RecordingCatalogHandle {
                 publication: None,
                 reply,
             })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    /// Inserts a bounded batch of events in one catalog transaction.
+    pub fn insert_events(&self, events: Vec<TimelineEvent>) -> anyhow::Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        anyhow::ensure!(events.len() <= 4_096, "event batch exceeds bounded limit");
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::InsertEvents { events, reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -2471,6 +2513,39 @@ fn run_catalog(
                 }
                 let _ = reply.send(result);
             }
+            Command::UpsertRecordings { recordings, reply } => {
+                let snapshots = recordings.clone();
+                let result = pollster::block_on(async {
+                    connection.execute_batch("BEGIN IMMEDIATE").await?;
+                    let outcome = async {
+                        for recording in recordings {
+                            readers::ensure_path_change_idle(
+                                &connection,
+                                &readers,
+                                &recording.id,
+                                &recording.path,
+                            )
+                            .await?;
+                            upsert_recording(&connection, recording).await?;
+                        }
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    match outcome {
+                        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+                        Err(error) => {
+                            let _ = connection.execute_batch("ROLLBACK").await;
+                            Err(error)
+                        }
+                    }
+                });
+                if result.is_ok() {
+                    for snapshot in &snapshots {
+                        read_cache.on_upsert_recording(snapshot);
+                    }
+                }
+                let _ = reply.send(result);
+            }
             Command::InsertFragment { fragment, reply } => {
                 let span = (
                     fragment.start_ms,
@@ -2642,6 +2717,13 @@ fn run_catalog(
                 reply,
             } => {
                 let result = pollster::block_on(insert_event(&connection, *event, publication));
+                if result.is_ok() {
+                    read_cache.invalidate_event_stats();
+                }
+                let _ = reply.send(result);
+            }
+            Command::InsertEvents { events, reply } => {
+                let result = pollster::block_on(event_write::insert_batch(&connection, events));
                 if result.is_ok() {
                     read_cache.invalidate_event_stats();
                 }
@@ -8184,22 +8266,22 @@ async fn replace_intrinsic_event_terms(
     event: &TimelineEvent,
 ) -> anyhow::Result<()> {
     let event_id = event.id.as_str();
-    connection
-        .execute(
-            "DELETE FROM recording_event_search_terms
-             WHERE event_id = ?1
-               AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
-            turso::params![event_id],
-        )
-        .await?;
-    connection
-        .execute(
-            "INSERT INTO recording_event_search_terms (
-                 event_id, field, normalized_value, display_value
-             ) VALUES (?1, 'event_type', lower(trim(?2)), ?3)",
-            turso::params![event_id, event.kind.as_str(), event.kind.as_str()],
-        )
-        .await?;
+    execute_cached(
+        connection,
+        "DELETE FROM recording_event_search_terms
+         WHERE event_id = ?1
+           AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
+        turso::params![event_id],
+    )
+    .await?;
+    execute_cached(
+        connection,
+        "INSERT INTO recording_event_search_terms (
+             event_id, field, normalized_value, display_value
+         ) VALUES (?1, 'event_type', lower(trim(?2)), ?3)",
+        turso::params![event_id, event.kind.as_str(), event.kind.as_str()],
+    )
+    .await?;
     if let Some(text) = event.text.as_deref() {
         insert_event_text_terms(connection, event_id, text).await?;
     }
@@ -8911,17 +8993,18 @@ const EVENT_DETAIL_COLUMNS: &str = "id, camera_id, stream, source, kind, start_t
                     canonical_attachment_id, icon_key, rejected_icon_key,
                     text, payload_json, object_json, related_objects_json, scene_json";
 
+const EVENT_BY_ID_SQL: &str = "SELECT id, camera_id, stream, source, kind, start_time_ms,
+                    end_time_ms, confidence, bbox_json, zone, thumbnail_filename,
+                    revision, bbox_attachment_id, attachments_json,
+                    canonical_attachment_id, icon_key, rejected_icon_key,
+                    text, payload_json, object_json, related_objects_json, scene_json
+                    FROM recording_events WHERE id = ?1";
+
 async fn event_by_id(
     connection: &turso::Connection,
     id: &str,
 ) -> anyhow::Result<Option<TimelineEvent>> {
-    let mut rows = connection
-        .query(
-            format!("SELECT {EVENT_DETAIL_COLUMNS} FROM recording_events WHERE id = ?1"),
-            turso::params![id],
-        )
-        .await?;
-    rows.next()
+    query_optional_row_cached(connection, EVENT_BY_ID_SQL, turso::params![id])
         .await?
         .map(|row| event_from_row(&row, true))
         .transpose()
@@ -13395,34 +13478,53 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-            for chunk_start in (0..2_000_i64).step_by(50) {
-                let mut rf_vals = Vec::with_capacity(50);
-                let mut alloc_vals = Vec::with_capacity(50);
-                let mut cov_vals = Vec::with_capacity(50);
-                for i in chunk_start..(chunk_start + 50) {
-                    let id = format!("rec-{i:05}");
-                    let start = i * 1000;
-                    let end = start + 900;
-                    let p = format!("/tmp/v1/f{i:05}.mp4");
-                    rf_vals.push(format!(
-                        "('{id}','s1',{start},{end},'{p}',0,100,1,{end},1000)"
-                    ));
-                    alloc_vals.push(format!(
-                        "('op-{i:05}','recording','{id}','v1',1,'f{i:05}.mp4','{p}',1000,1000,'published')"
-                    ));
-                    cov_vals.push(format!("('{id}','s1',1,1000,900,1)"));
-                }
-                conn.execute_batch(&format!(
-                    "INSERT INTO recording_files(id,stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes) VALUES {};
-                     INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state) VALUES {};
-                     INSERT INTO recording_coverage_files(recording_id,stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES {};",
-                    rf_vals.join(","),
-                    alloc_vals.join(","),
-                    cov_vals.join(","),
-                ))
+            let mut insert_rf = conn
+                .prepare(
+                    "INSERT INTO recording_files(id,stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes)
+                     VALUES (?1,'s1',?2,?3,?4,0,100,1,?3,1000)",
+                )
                 .await
                 .unwrap();
+            let mut insert_alloc = conn
+                .prepare(
+                    "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state)
+                     VALUES (?1,'recording',?2,'v1',1,?3,?4,1000,1000,'published')",
+                )
+                .await
+                .unwrap();
+            let mut insert_cov = conn
+                .prepare(
+                    "INSERT INTO recording_coverage_files(recording_id,stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms)
+                     VALUES (?1,'s1',1,1000,900,1)",
+                )
+                .await
+                .unwrap();
+            for i in 0..2_000_i64 {
+                let id = format!("rec-{i:05}");
+                let op = format!("op-{i:05}");
+                let rel = format!("f{i:05}.mp4");
+                let p = format!("/tmp/v1/{rel}");
+                let start = i * 1000;
+                let end = start + 900;
+                insert_rf
+                    .execute(turso::params![id.as_str(), start, end, p.as_str()])
+                    .await
+                    .unwrap();
+                insert_alloc
+                    .execute(turso::params![
+                        op.as_str(),
+                        id.as_str(),
+                        rel.as_str(),
+                        p.as_str()
+                    ])
+                    .await
+                    .unwrap();
+                insert_cov
+                    .execute(turso::params![id.as_str()])
+                    .await
+                    .unwrap();
             }
+            drop((insert_rf, insert_alloc, insert_cov));
             // Simulate a pre-fix catalog that carried the legacy `(kind)`-only partial index.
             conn.execute_batch(
                 "DROP INDEX storage_active_recording_allocations;
@@ -14004,32 +14106,28 @@ mod turso_profile_tests {
         let mut recordings = Vec::with_capacity(500);
         for index in 0..500 {
             let started = 1_700_000_000_000 + i64::from(index) * 60_000;
-            recordings.push((
-                index,
-                CatalogRecording {
-                    id: format!("rec-hist-{index:04}"),
-                    stream_id: "192.0.2.142/main".to_owned(),
-                    source_id: Some("192.0.2.142".to_owned()),
-                    logical_stream_id: Some("main".to_owned()),
-                    started_at_ms: started,
-                    ended_at_ms: Some(started + 30_000),
-                    path: root
-                        .join(format!("hist-{index:04}.mp4"))
-                        .to_string_lossy()
-                        .into_owned(),
-                    init_offset: 0,
-                    init_len: 128,
-                    finalized: true,
-                },
-            ));
+            recordings.push(CatalogRecording {
+                id: format!("rec-hist-{index:04}"),
+                stream_id: "192.0.2.142/main".to_owned(),
+                source_id: Some("192.0.2.142".to_owned()),
+                logical_stream_id: Some("main".to_owned()),
+                started_at_ms: started,
+                ended_at_ms: Some(started + 30_000),
+                path: root
+                    .join(format!("hist-{index:04}.mp4"))
+                    .to_string_lossy()
+                    .into_owned(),
+                init_offset: 0,
+                init_len: 128,
+                finalized: true,
+            });
         }
-        for (_, rec) in &recordings {
-            handle.upsert_recording(rec.clone()).unwrap();
-        }
+        handle.upsert_recordings(recordings).unwrap();
 
         // Populate 1,500 events across 14 days (oldest at t0, newest at t0 + 14d).
         let t0 = 1_700_000_000_000_i64;
         let span_14d = 14 * 86_400_000_i64;
+        let mut events = Vec::with_capacity(1_500);
         for index in 0..1_500 {
             let ts = t0 + (index * span_14d) / 1_500;
             let mut event = tests::test_event(&format!("backwards-{index:04}"), ts);
@@ -14051,8 +14149,9 @@ mod turso_profile_tests {
             if index == 1_499 {
                 event.end_time_ms = None;
             }
-            handle.insert_event(event).unwrap();
+            events.push(event);
         }
+        handle.insert_events(events).unwrap();
 
         let mut query = EventMetadataQuery::new("main", t0, t0 + span_14d + 10_000);
         query.page_size = 18;

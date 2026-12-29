@@ -7834,10 +7834,10 @@ display_name = "Front Door"
                     finalized: false,
                 })
                 .unwrap();
-            for seq in 1..=70_u64 {
-                let start = now_ms - (700_000 - (seq as i64) * 10_000);
-                handle
-                    .insert_fragment_with_keyframe(
+            let items = (1..=70_u64)
+                .map(|seq| {
+                    let start = now_ms - (700_000 - (seq as i64) * 10_000);
+                    (
                         crate::storage::CatalogFragment {
                             recording_id: rec_id.clone(),
                             sequence: seq,
@@ -7854,8 +7854,9 @@ display_name = "Front Door"
                             byte_len: 4,
                         },
                     )
-                    .unwrap();
-            }
+                })
+                .collect();
+            handle.insert_fragments_with_keyframes(items).unwrap();
             handle.update_recording_path(&rec_id, &path, true).unwrap();
         }
         let (_router, router_tx) = crate::runtime::Router::new().unwrap();

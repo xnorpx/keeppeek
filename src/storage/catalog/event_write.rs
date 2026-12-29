@@ -28,6 +28,39 @@ pub(super) async fn insert(
     }
 }
 
+pub(super) async fn insert_batch(
+    connection: &turso::Connection,
+    mut events: Vec<TimelineEvent>,
+) -> anyhow::Result<()> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    for event in &mut events {
+        prepare(event)?;
+    }
+    connection.execute_batch("BEGIN IMMEDIATE").await?;
+    let result = async {
+        for event in &events {
+            let previous = event_by_id(connection, &event.id).await?;
+            if let Some(prev) = &previous
+                && prev.thumbnail_filename != event.thumbnail_filename
+            {
+                locations::images::detach(connection, &event.id).await?;
+            }
+            write_with_existing(connection, event, None, previous).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+        Err(error) => {
+            let _ = connection.execute_batch("ROLLBACK").await;
+            Err(error)
+        }
+    }
+}
+
 /// Inserts a metadata-only event revision atomically while preserving any existing attachments,
 /// thumbnail filename, and publication provenance inside the SQLite write transaction.
 pub(super) async fn insert_preserving_attachments(

@@ -1,9 +1,11 @@
 use super::*;
 use crate::profiles::{ProfileRegistry, RuntimeApplicationState};
 
+const TEST_STOP_BUDGET: Duration = Duration::from_millis(150);
+
 #[test]
 fn profile_stop_gives_healthy_workers_the_shared_grace_period() {
-    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None).with_stop_budget(TEST_STOP_BUDGET);
     let mut targets = BTreeMap::new();
     for octet in 1..=2 {
         let mut camera = runtime_rtsp_camera((Ipv4Addr::LOCALHOST, 0).into());
@@ -66,7 +68,7 @@ fn profile_stop_gives_healthy_workers_the_shared_grace_period() {
 
 #[test]
 fn retiring_worker_resumes_the_latest_saved_definition_without_reapply() {
-    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None).with_stop_budget(TEST_STOP_BUDGET);
     let mut camera = runtime_rtsp_camera((Ipv4Addr::LOCALHOST, 0).into());
     let ip = camera.config.ip;
     recorder.camera_definitions.insert(ip, camera.clone());
@@ -109,16 +111,18 @@ fn retiring_worker_resumes_the_latest_saved_definition_without_reapply() {
         recorder.runtime_profile_status.read().unwrap().cameras[&ip.to_string()].state,
         RuntimeApplicationState::Applied
     );
-    let _connection = accept_rtsp_connection(&listener);
+    let connection = accept_rtsp_connection(&listener);
     let running = recorder.camera_workers[&ip].configuration.as_ref().unwrap();
     assert_eq!(running.username, "rotated");
     assert_eq!(running.main_rtsp_url, camera.config.main_rtsp_url);
+    drop(connection);
+    recorder.stop_budget = CAMERA_STOP_BUDGET;
     recorder.stop_camera(ip).unwrap();
 }
 
 #[test]
 fn retiring_event_worker_resumes_the_saved_event_edit_without_replacing_media() {
-    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None);
+    let mut recorder = KeepPeekLoop::new(Shutdown::new(), None).with_stop_budget(TEST_STOP_BUDGET);
     let mut camera = runtime_rtsp_camera((Ipv4Addr::LOCALHOST, 0).into());
     let ip = camera.config.ip;
     recorder.camera_definitions.insert(ip, camera.clone());
@@ -165,6 +169,7 @@ fn retiring_event_worker_resumes_the_saved_event_edit_without_replacing_media() 
     );
     assert!(!media.is_cancelled());
     assert!(!workers.event_shutdown.is_cancelled());
+    recorder.stop_budget = CAMERA_STOP_BUDGET;
     recorder.stop_camera(ip).unwrap();
 }
 

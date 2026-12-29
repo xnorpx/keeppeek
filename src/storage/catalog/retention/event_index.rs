@@ -183,14 +183,14 @@ async fn store(
     bin: Bin,
 ) -> Result<()> {
     let scope = stream.map_or_else(String::new, |stream| format!(":{stream}"));
-    connection
-        .execute(
-            "INSERT INTO recording_retention_event_index(event_id,camera_id,scope,level,bucket)
+    super::super::execute_cached(
+        connection,
+        "INSERT INTO recording_retention_event_index(event_id,camera_id,scope,level,bucket)
          VALUES (?1,?2,?3,?4,?5) ON CONFLICT(event_id) DO UPDATE SET camera_id=excluded.camera_id,
              scope=excluded.scope,level=excluded.level,bucket=excluded.bucket",
-            turso::params![id, camera, scope, i64::from(bin.level), bin.bucket],
-        )
-        .await?;
+        turso::params![id, camera, scope, i64::from(bin.level), bin.bucket],
+    )
+    .await?;
     Ok(())
 }
 
