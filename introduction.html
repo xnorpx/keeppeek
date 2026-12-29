@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fefa5819.js";
+            window.path_to_searchindex_js = "searchindex-5216407c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -189,7 +189,7 @@
 <p><strong>Pre-1.0.0:</strong> KeepPeek is pre-<code>1.0.0</code>, so the API and configuration can introduce breaking changes in minor releases. See <a href="./release-readiness.html">Release readiness and known limitations</a> before relying on a build.</p>
 </blockquote>
 <h2 id="try-keeppeek-in-60-seconds"><a class="header" href="#try-keeppeek-in-60-seconds">Try KeepPeek in 60 seconds</a></h2>
-<p>Start the multi-arch container (<code>linux/amd64</code>, <code>linux/arm64</code>) and add two free public H.264 demo cameras with no local hardware:</p>
+<p>Start the multi-arch container (<code>linux/amd64</code>, <code>linux/arm64</code>) and add a free public H.264 demo camera with no local hardware:</p>
 <pre><code class="language-sh">mkdir -p keeppeek-data
 sudo chown 65532:65532 keeppeek-data
 docker run --rm --name keeppeek -p 8081:8081 \
@@ -198,7 +198,7 @@ docker run --rm --name keeppeek -p 8081:8081 \
 </code></pre>
 <ol>
 <li>Open <code>http://localhost:8081</code> and complete <code>/setup</code>.</li>
-<li>Open <strong>Cameras → Add camera</strong> (<code>/cameras/new</code>) and select <strong>Add 2 free demo cameras</strong>.</li>
+<li>Open <strong>Cameras → Add camera</strong> (<code>/cameras/new</code>) and select <strong>Add free demo camera</strong>.</li>
 <li>Open <strong>Dashboard</strong> (<code>/</code>) to watch the live multi-camera WebRTC wall.</li>
 </ol>
 <p>See <a href="./get-started.html">Get started</a> for native macOS <code>.dmg</code>, signed Windows installers, Linux archives, and browser H.265 setup.</p>
