@@ -952,10 +952,10 @@ impl RecordingCatalog {
         let lease = Arc::new(lease);
         let connection = connect_configured(&database, WRITER_CACHE_SIZE_KIB)?;
         let search_connection = connect_configured(&database, READER_CACHE_SIZE_KIB)?;
-        let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
-        // ponytail: Authority lease checks durability with FULL. WAL runtime batches stay
-        // crash-safe under NORMAL without fsyncing every fragment tx.
+        // ponytail: Authority lease verifies durability with FULL. WAL schema init and runtime
+        // batches stay crash-safe and idempotent under NORMAL without per-DDL fsyncs.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
+        let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
 
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (search_tx, search_rx) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -4074,9 +4074,50 @@ async fn count_retention_held_recordings(connection: &turso::Connection) -> anyh
 
 async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Result<()> {
     connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .await?;
+    let icon_key_added = initialize_core_ddl_transaction(connection).await?;
+    backfill_max_event_span(connection).await?;
+    initialize_fragment_totals(connection).await?;
+    initialize_file_totals(connection).await?;
+    backfill_event_presentation(connection, icon_key_added).await?;
+    apply_event_search_backfill(connection).await?;
+    apply_event_text_token_backfill(connection).await?;
+    backfill_recording_coverage(connection).await?;
+    initialize_operational_schema(connection).await?;
+    archive::initialize(connection).await?;
+    relocation::initialize(connection).await?;
+    seed_keyframe_backfill_pending(connection).await?;
+    analytics::initialize(connection).await?;
+    Ok(())
+}
+
+async fn initialize_core_ddl_transaction(connection: &turso::Connection) -> anyhow::Result<bool> {
+    let manage_tx = connection.is_autocommit()?;
+    if manage_tx {
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+    }
+    let result = initialize_core_ddl(connection).await;
+    if manage_tx {
+        match result {
+            Ok(icon_key_added) => {
+                connection.execute_batch("COMMIT").await?;
+                Ok(icon_key_added)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                Err(error)
+            }
+        }
+    } else {
+        result
+    }
+}
+
+async fn initialize_core_ddl(connection: &turso::Connection) -> anyhow::Result<bool> {
+    connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS catalog_schema_migrations (
+            "CREATE TABLE IF NOT EXISTS catalog_schema_migrations (
                  version INTEGER PRIMARY KEY,
                  applied_at_ms INTEGER NOT NULL
              );
@@ -4307,10 +4348,20 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  ON recording_event_embeddings(model_id, dimensions, event_id);",
         )
         .await?;
-    ensure_column(connection, "recording_files", "source_id", "TEXT").await?;
-    ensure_column(connection, "recording_files", "logical_stream_id", "TEXT").await?;
-    ensure_column(connection, "recording_files", "finalized_at_ms", "INTEGER").await?;
-    ensure_column(connection, "recording_files", "file_identity", "TEXT").await?;
+    ensure_columns(
+        connection,
+        "recording_files",
+        &[
+            ("source_id", "TEXT"),
+            ("logical_stream_id", "TEXT"),
+            ("finalized_at_ms", "INTEGER"),
+            ("file_identity", "TEXT"),
+            ("file_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("protected", "INTEGER NOT NULL DEFAULT 0"),
+            ("cleanup_pending", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    .await?;
     ensure_column(
         connection,
         "recording_coverage_files",
@@ -4320,40 +4371,33 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
     .await?;
     ensure_column(
         connection,
-        "recording_files",
-        "file_bytes",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_files",
-        "protected",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_files",
-        "cleanup_pending",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "revision",
-        "INTEGER NOT NULL DEFAULT 1",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "publication_id", "TEXT").await?;
-    ensure_column(
-        connection,
         "recording_event_embeddings",
         "event_revision",
         "INTEGER",
     )
     .await?;
+    let event_columns = ensure_columns(
+        connection,
+        "recording_events",
+        &[
+            ("revision", "INTEGER NOT NULL DEFAULT 1"),
+            ("publication_id", "TEXT"),
+            ("publication_fingerprint", "TEXT"),
+            ("bbox_attachment_id", "TEXT"),
+            ("attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("canonical_attachment_id", "TEXT"),
+            ("icon_key", "TEXT NOT NULL DEFAULT 'event'"),
+            ("rejected_icon_key", "TEXT"),
+            ("text", "TEXT"),
+            ("payload_json", "TEXT"),
+            ("object_json", "TEXT"),
+            ("related_objects_json", "TEXT"),
+            ("scene_json", "TEXT"),
+            ("search_revision", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    .await?;
+    let icon_key_added = event_columns.contains("icon_key");
     connection
         .execute_batch(
             "CREATE TRIGGER IF NOT EXISTS recording_event_embeddings_invalidate_revision
@@ -4364,66 +4408,16 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
              END;",
         )
         .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "publication_fingerprint",
-        "TEXT",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "bbox_attachment_id", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "attachments_json",
-        "TEXT NOT NULL DEFAULT '[]'",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "canonical_attachment_id",
-        "TEXT",
-    )
-    .await?;
-    let icon_key_added = ensure_column(
-        connection,
-        "recording_events",
-        "icon_key",
-        "TEXT NOT NULL DEFAULT 'event'",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "rejected_icon_key", "TEXT").await?;
-    ensure_column(connection, "recording_events", "text", "TEXT").await?;
-    ensure_column(connection, "recording_events", "payload_json", "TEXT").await?;
-    ensure_column(connection, "recording_events", "object_json", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "related_objects_json",
-        "TEXT",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "scene_json", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "search_revision",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
+    ensure_columns(
         connection,
         "recording_event_search_state",
-        "max_event_span_ms",
-        "INTEGER NOT NULL DEFAULT -1",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_event_search_state",
-        "global_search_mutation_revision",
-        "INTEGER NOT NULL DEFAULT 0",
+        &[
+            ("max_event_span_ms", "INTEGER NOT NULL DEFAULT -1"),
+            (
+                "global_search_mutation_revision",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
+        ],
     )
     .await?;
     connection
@@ -4487,19 +4481,7 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
              END;",
         )
         .await?;
-    backfill_max_event_span(connection).await?;
-    initialize_fragment_totals(connection).await?;
-    initialize_file_totals(connection).await?;
-    backfill_event_presentation(connection, icon_key_added).await?;
-    apply_event_search_backfill(connection).await?;
-    apply_event_text_token_backfill(connection).await?;
-    backfill_recording_coverage(connection).await?;
-    initialize_operational_schema(connection).await?;
-    archive::initialize(connection).await?;
-    relocation::initialize(connection).await?;
-    seed_keyframe_backfill_pending(connection).await?;
-    analytics::initialize(connection).await?;
-    Ok(())
+    Ok(icon_key_added)
 }
 
 pub(super) async fn initialize_schema(connection: &turso::Connection) -> anyhow::Result<()> {
@@ -4765,22 +4747,37 @@ async fn ensure_column(
     column: &str,
     declaration: &str,
 ) -> anyhow::Result<bool> {
+    Ok(ensure_columns(connection, table, &[(column, declaration)])
+        .await?
+        .contains(column))
+}
+
+async fn ensure_columns<'a>(
+    connection: &turso::Connection,
+    table: &str,
+    columns: &[(&'a str, &str)],
+) -> anyhow::Result<std::collections::HashSet<&'a str>> {
+    let mut existing = std::collections::HashSet::new();
     let mut rows = connection
         .query(format!("PRAGMA table_info({table})"), ())
         .await?;
     while let Some(row) = rows.next().await? {
-        if row.get::<String>(1)? == column {
-            return Ok(false);
-        }
+        existing.insert(row.get::<String>(1)?);
     }
     drop(rows);
-    connection
-        .execute(
-            format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
-            (),
-        )
-        .await?;
-    Ok(true)
+    let mut added = std::collections::HashSet::new();
+    for &(column, declaration) in columns {
+        if !existing.contains(column) {
+            connection
+                .execute(
+                    format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+                    (),
+                )
+                .await?;
+            added.insert(column);
+        }
+    }
+    Ok(added)
 }
 
 async fn backfill_event_presentation(
