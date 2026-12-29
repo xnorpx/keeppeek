@@ -8,7 +8,7 @@ import {
 
 describe('public demo cameras', () => {
 	test('defines unique IPv4 addresses and rtsp URLs for every demo camera', () => {
-		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(2);
+		expect(PUBLIC_DEMO_CAMERAS.length).toBeGreaterThanOrEqual(1);
 		const ips = new Set<string>();
 		for (const camera of PUBLIC_DEMO_CAMERAS) {
 			expect(camera.name.trim().length).toBeGreaterThan(0);
@@ -30,7 +30,12 @@ describe('public demo cameras', () => {
 		const savedIps: string[] = [];
 		const progressSteps: number[] = [];
 		const first = PUBLIC_DEMO_CAMERAS[0]!;
-		const second = PUBLIC_DEMO_CAMERAS[1]!;
+		const second = {
+			name: 'Synthetic Failing Demo',
+			ip: '192.0.2.40',
+			rtspUrl: 'rtsp://192.0.2.40/stream',
+			location: 'Test'
+		};
 		const third = {
 			name: 'Synthetic Demo',
 			ip: '192.0.2.50',

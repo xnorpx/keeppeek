@@ -5,7 +5,7 @@ import {
 	type StoryScenarioMetadata
 } from '../src/lib/storybook/demo';
 
-export const MIN_REACHABLE_PUBLIC_DEMO_CAMERAS = 2;
+export const MIN_REACHABLE_PUBLIC_DEMO_CAMERAS = 1;
 
 export type PublicDemoReachabilitySample = {
 	readonly camera: PublicDemoCamera;
@@ -102,7 +102,7 @@ export function isTransientPublicCameraConsoleError(
 const publicDemoWizardScript = [
 	'[[beat:open-wizard]] Want to test KeepPeek right now before touching your own cameras? Open the Add Camera wizard — you get both full local setup and a one-click live demo pack.',
 	'[[beat:tour-local-wizard]] For your own gear, KeepPeek can scan your subnet, match models against its built-in camera database, or take any RTSP URL directly — and it always verifies live video and keyframes before writing your config.',
-	'[[beat:scroll-public-demos]] Or scroll straight to Free public demo cameras. Pick either of these verified H.264 streams around the world — Slovakia and France — and click Add. KeepPeek configures both in seconds.',
+	'[[beat:scroll-public-demos]] Or scroll straight to Free public demo cameras. Pick this verified H.264 stream in Slovakia and click Add. KeepPeek configures it in seconds.',
 	'[[beat:open-live-wall]] Switch to the Dashboard and watch the live wall come alive over direct WebRTC. Click any tile to inspect real-time stream stats, zoom in, or test layouts — all with zero hardware setup.',
 	'[[beat:closing-wall]] When you are ready for your real cameras, remove the demo feeds in a click and point the same wizard at your local network.'
 ].join(' ');
@@ -254,7 +254,7 @@ export const publicDemoWizardStory = {
 				beat: 'scroll-public-demos',
 				offsetMs: 1_400,
 				badge: 'FREE PUBLIC DEMO CAMERAS',
-				headline: 'Strbske Pleso · Vaison-La-Romaine',
+				headline: 'Strbske Pleso',
 				durationMs: 6_500
 			},
 			{

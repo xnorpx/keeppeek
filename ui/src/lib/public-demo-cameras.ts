@@ -29,12 +29,6 @@ export const PUBLIC_DEMO_CAMERAS: readonly PublicDemoCamera[] = [
 		ip: '195.3.171.158',
 		rtspUrl: 'rtsp://stream.strba.sk:1935/strba/VYHLAD_JAZERO.stream',
 		location: 'Slovakia'
-	},
-	{
-		name: 'Vaison-La-Romaine',
-		ip: '176.139.87.16',
-		rtspUrl: 'rtsp://176.139.87.16/axis-media/media.amp',
-		location: 'France'
 	}
 ] as const;
 
