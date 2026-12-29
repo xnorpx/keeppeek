@@ -278,8 +278,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # ponytail: Run standalone crate doctests without compiling keeppeek or UI. rust-test core-1 runs keeppeek and test-camera doctests.
-      - run: cargo test --locked --doc --workspace --exclude keeppeek --exclude test-camera
+      - name: Run Rust doctests
+        shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+        run: |
+          set -euo pipefail
+          # ponytail: Use a deterministic 3-file UI stub so workspace doctests skip Bun while keeping keeppeek doctests off rust-test core-1.
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          cargo test --locked --doc --workspace
 
   object-detection-example:
     name: Object Detection Example (ubuntu-latest)
@@ -731,9 +741,6 @@ jobs:
             cargo nextest run --locked -p keeppeek --lib --profile pr-gate --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           else
             cargo nextest run --locked --workspace --lib --profile pr-gate --partition "$PARTITION" -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
-            if [[ "$SUITE" == "core-1" ]]; then
-              cargo test --locked --doc -p keeppeek -p test-camera 2>&1 | tee -a rust-test-results.log
-            fi
           fi
       - name: Upload Rust test log
         if: always()
@@ -888,6 +895,10 @@ jobs:
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         working-directory: ui
         run: bun run test:unit:bun
+      - name: Run FFmpeg demo video muxing tests
+        if: github.event_name == 'push'
+        working-directory: ui
+        run: bun test scripts/demo-video-ffmpeg.spec.ts
       - if: github.event_name == 'push' || needs.changes.outputs.python == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -1388,6 +1399,11 @@ jobs:
       - name: Run Sans-IO UI unit tests (Bun)
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         run: bun run test:unit:bun
+      - if: github.event_name == 'push'
+        uses: ./.github/actions/setup-ffmpeg
+      - name: Run FFmpeg demo video muxing tests
+        if: github.event_name == 'push'
+        run: bun test scripts/demo-video-ffmpeg.spec.ts
       - name: Build production UI
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         run: bun run build

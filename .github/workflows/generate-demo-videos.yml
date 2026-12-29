@@ -80,7 +80,7 @@ jobs:
             src/lib/server/storybook/demo-narration.spec.ts \
             src/lib/server/storybook/demo-video.spec.ts \
             src/lib/server/storybook/video-publish.spec.ts
-          bun test scripts/demo-director.spec.ts scripts/flagship-movies.spec.ts scripts/workflow-security.spec.ts
+          bun test scripts/demo-director.spec.ts scripts/flagship-movies.spec.ts scripts/demo-video-ffmpeg.spec.ts scripts/workflow-security.spec.ts
 
       - name: Record fixed-timing real-server demos
         env:

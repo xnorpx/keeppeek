@@ -7,10 +7,7 @@ const uiRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const srcRoot = resolve(uiRoot, 'src');
 
 // Pre-existing integration/CLI specs under ui/src that spawn external tools. Do not add new entries.
-const legacyChildProcessSpecs = [
-	'src/lib/performance-runner.spec.ts',
-	'src/lib/server/storybook/demo-video.spec.ts'
-].sort();
+const legacyChildProcessSpecs = ['src/lib/performance-runner.spec.ts'].sort();
 
 function collectSpecFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
