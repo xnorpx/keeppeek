@@ -138,19 +138,7 @@ mod tests {
         let base = parent.join(format!("keeppeek-bootstrap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&base)?;
         #[cfg(windows)]
-        anyhow::ensure!(
-            std::process::Command::new("powershell.exe")
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/.github/scripts/protect-test-directory.ps1"
-                ))
-                .arg("-Directory")
-                .arg(&base)
-                .status()?
-                .success(),
-            "cannot protect bootstrap fixture"
-        );
+        crate::storage::volumes::runtime::tests::protect_created_root(&base)?;
         Ok(base)
     }
 
