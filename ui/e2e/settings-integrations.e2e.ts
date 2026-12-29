@@ -100,7 +100,7 @@ test('Board 17 configures and observes the MQTT 5 event forwarder', async ({ pag
 	expect(
 		await section.evaluate((element) => element.getBoundingClientRect().width)
 	).toBeGreaterThan(1200);
-	await expect(section).toContainText('NO THIRD-PARTY MEDIA RELAY');
+	await expect(section).toContainText('DIRECT BY DEFAULT · OPTIONAL ENCRYPTED RELAY');
 	await expect(section.getByText('RUNTIME UNAVAILABLE')).toHaveCount(1);
 	await expect(section.getByRole('button', { name: 'Configuration unavailable' })).toHaveCount(1);
 	await expect(section.getByText('MISSING CONTRACTS')).toHaveCount(0);
