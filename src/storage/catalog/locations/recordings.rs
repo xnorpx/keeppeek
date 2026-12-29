@@ -701,7 +701,9 @@ mod retirement_tests {
         connection: &turso::Connection,
         dense_rows: i64,
     ) -> anyhow::Result<()> {
-        connection.execute_batch("BEGIN IMMEDIATE").await?;
+        connection
+            .execute_batch("PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE;")
+            .await?;
         for volume in ["media", "exports", "sparse"] {
             connection
                 .execute(
@@ -711,26 +713,42 @@ mod retirement_tests {
                 )
                 .await?;
         }
-        for index in 0..dense_rows {
-            let rec = format!("rec-media-{index:04}");
-            let op = format!("op-media-{index:04}");
-            let key = format!("cam/{index:04}.mp4");
-            let dest = format!("D:/media/{key}");
-            connection
-                .execute(
-                    "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,protected,cleanup_pending,retention_pending,file_bytes)
-                     VALUES (?1,'cam/sub','cam','sub',?2,?3,?4,0,16,1,0,0,0,1024)",
-                    (rec.as_str(), 1_000 + index, 1_500 + index, dest.as_str()),
-                )
-                .await?;
-            connection
-                .execute(
-                    "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state)
-                     VALUES (?1,'recording',?2,'media',1,?3,?4,1024,1024,'published')",
-                    (op.as_str(), rec.as_str(), key.as_str(), dest.as_str()),
-                )
-                .await?;
+        let mut start = 0_i64;
+        while start < dense_rows {
+            let end = (start + 200).min(dense_rows);
+            let mut files_sql = String::from(
+                "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,protected,cleanup_pending,retention_pending,file_bytes) VALUES ",
+            );
+            let mut allocs_sql = String::from(
+                "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state) VALUES ",
+            );
+            for index in start..end {
+                if index > start {
+                    files_sql.push(',');
+                    allocs_sql.push(',');
+                }
+                use std::fmt::Write as _;
+                write!(
+                    files_sql,
+                    "('rec-media-{index:04}','cam/sub','cam','sub',{},{},'D:/media/cam/{index:04}.mp4',0,16,1,0,0,0,1024)",
+                    1_000 + index,
+                    1_500 + index,
+                )?;
+                write!(
+                    allocs_sql,
+                    "('op-media-{index:04}','recording','rec-media-{index:04}','media',1,'cam/{index:04}.mp4','D:/media/cam/{index:04}.mp4',1024,1024,'published')"
+                )?;
+            }
+            connection.execute_batch(&files_sql).await?;
+            connection.execute_batch(&allocs_sql).await?;
+            start = end;
         }
+        seed_sparse_volume_rows(connection).await?;
+        connection.execute_batch("COMMIT").await?;
+        Ok(())
+    }
+
+    async fn seed_sparse_volume_rows(connection: &turso::Connection) -> anyhow::Result<()> {
         for (index, started_at_ms, protected) in [
             ("prot-0", 500_i64, 1_i64),
             ("prot-1", 501, 1),
@@ -756,7 +774,6 @@ mod retirement_tests {
                 )
                 .await?;
         }
-        connection.execute_batch("COMMIT").await?;
         Ok(())
     }
 

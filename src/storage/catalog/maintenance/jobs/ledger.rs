@@ -15,7 +15,7 @@ pub(super) async fn enqueue(
     );
     check_deadline(deadline)?;
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "INSERT INTO recording_maintenance_objects (job_id, ordinal, recording_id, state)
          VALUES (?1, ?2, ?3, 'queued')",
         )
@@ -57,11 +57,15 @@ pub(super) async fn read(
         0
     };
     let mut rows = connection
-        .query(
+        .prepare_cached(
             "SELECT ordinal, recording_id, state FROM recording_maintenance_objects
          WHERE job_id = ?1 ORDER BY ordinal LIMIT ?2",
-            turso::params![job.id.as_str(), i64::try_from(MAX_RECORDINGS + 1)?],
         )
+        .await?
+        .query(turso::params![
+            job.id.as_str(),
+            i64::try_from(MAX_RECORDINGS + 1)?
+        ])
         .await?;
     let mut objects = Vec::with_capacity(expected_count);
     while let Some(row) = rows.next().await? {

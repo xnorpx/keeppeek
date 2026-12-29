@@ -10,7 +10,9 @@ const testFiles = [
 	'scripts/storybook-readiness.spec.ts',
 	'scripts/run-loki-ci.spec.ts',
 	'scripts/paper-guest-contract.spec.ts',
+	'scripts/e2e-shards.spec.ts',
 	'scripts/release-target.spec.ts',
+	'scripts/ui-sans-io.spec.ts',
 	'scripts/workflow-security.spec.ts'
 ];
 

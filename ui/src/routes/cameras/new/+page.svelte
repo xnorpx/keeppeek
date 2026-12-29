@@ -801,6 +801,8 @@
 		>
 			{#if addingDemoCameras}
 				{demoProgressLabel ?? 'Adding demo cameras…'}
+			{:else if PUBLIC_DEMO_CAMERAS.length === 1}
+				Add free demo camera
 			{:else}
 				Add {PUBLIC_DEMO_CAMERAS.length} free demo cameras
 			{/if}
@@ -1229,7 +1231,9 @@
 												{#if addingDemoCameras}
 													{demoProgressLabel ?? 'Adding demo cameras…'}
 												{:else if selectedDemoCameras.length === PUBLIC_DEMO_CAMERAS.length}
-													Add all {PUBLIC_DEMO_CAMERAS.length} free demo cameras
+													{PUBLIC_DEMO_CAMERAS.length === 1
+														? 'Add free demo camera'
+														: `Add all ${PUBLIC_DEMO_CAMERAS.length} free demo cameras`}
 												{:else}
 													Add selected ({selectedDemoCameras.length})
 												{/if}
@@ -1237,7 +1241,9 @@
 										</div>
 									{:else}
 										<span class="font-mono text-2xs tracking-caps text-healthy">
-											ALL {PUBLIC_DEMO_CAMERAS.length} ALREADY ADDED
+											{PUBLIC_DEMO_CAMERAS.length === 1
+												? 'ALREADY ADDED'
+												: `ALL ${PUBLIC_DEMO_CAMERAS.length} ALREADY ADDED`}
 										</span>
 									{/if}
 								</div>

@@ -75,19 +75,34 @@ fn put_quota(
     )
 }
 
+// ponytail: 5 MiB fills two 1,024-entry namespaces plus a partial third namespace.
+// It tests rollover, WAL checkpointing, restore bounds, and delete recovery without 28 extra namespaces.
+const QUALIFICATION_VALUE_QUOTA_BYTES: u64 = 5 * 1_024 * 1_024;
+
 #[test]
 fn value_quota_rejects_without_mutation_and_recovers_after_delete() {
+    const {
+        assert!(QUALIFICATION_VALUE_QUOTA_BYTES < MAX_TOTAL_VALUE_BYTES);
+    }
     let directory = Directory::new();
-    let mut store = DurableStore::open(&directory.database(), NOW_MS).unwrap();
+    let mut store = DurableStore::open_with_max_total_value_bytes(
+        &directory.database(),
+        NOW_MS,
+        QUALIFICATION_VALUE_QUOTA_BYTES,
+    )
+    .unwrap();
     let value = value();
     let bytes = value.encoded_len() as u64;
-    let admitted = MAX_TOTAL_VALUE_BYTES / bytes;
+    let admitted = QUALIFICATION_VALUE_QUOTA_BYTES / bytes;
+    assert!(admitted > 2 * (MAX_ENTRIES_PER_NAMESPACE as u64));
     for index in 0..admitted {
         let namespace = format!("service/quota-{}/", index / 1_024);
         put_quota(&mut store, &namespace, &format!("key-{index}"), &value).unwrap();
     }
     let namespace = format!("service/quota-{}/", admitted / 1_024);
     let before = store.stored_bytes();
+    assert!(before <= QUALIFICATION_VALUE_QUOTA_BYTES);
+    assert!(before + bytes > QUALIFICATION_VALUE_QUOTA_BYTES);
     let rejected = put_quota(&mut store, &namespace, "overflow", &value);
     assert_eq!(rejected, Err(Error::Invalid(Invalid::StoreFull)));
     assert_eq!(store.stored_bytes(), before);
@@ -96,7 +111,20 @@ fn value_quota_rejects_without_mutation_and_recovers_after_delete() {
         Err(Error::NotFound)
     );
     drop(store);
-    let mut store = DurableStore::open(&directory.database(), NOW_MS).unwrap();
+    let over_restore =
+        DurableStore::open_with_max_total_value_bytes(&directory.database(), NOW_MS, before - 1)
+            .err()
+            .expect("restore above configured byte ceiling must fail");
+    assert!(
+        over_restore.to_string().contains("value byte limit"),
+        "{over_restore}"
+    );
+    let mut store = DurableStore::open_with_max_total_value_bytes(
+        &directory.database(),
+        NOW_MS,
+        QUALIFICATION_VALUE_QUOTA_BYTES,
+    )
+    .unwrap();
     assert_eq!(store.stored_bytes(), before);
     let revision = store
         .delete("service/quota-0/", "key-0", Some(1), "admin", true, NOW_MS)
@@ -104,8 +132,11 @@ fn value_quota_rejects_without_mutation_and_recovers_after_delete() {
     let replacement = put_quota(&mut store, "service/quota-0/", "replacement", &value).unwrap();
     assert_eq!(replacement.revision, revision + 1);
     assert_eq!(store.stored_bytes(), before);
+    drop(store);
+    let production_store = DurableStore::open(&directory.database(), NOW_MS).unwrap();
+    assert_eq!(production_store.stored_bytes(), before);
     println!(
-        "quota: entries={admitted} value_bytes={bytes} admitted_bytes={before} ceiling={MAX_TOTAL_VALUE_BYTES}"
+        "quota: entries={admitted} value_bytes={bytes} admitted_bytes={before} ceiling={QUALIFICATION_VALUE_QUOTA_BYTES}"
     );
 }
 
@@ -174,18 +205,20 @@ fn latency_distribution_for_127_principals_over_30_rounds() {
     let mut system =
         sysinfo::System::new().expect("process metrics must be available for qualification");
     idle_resources(&mut system);
+    let sample = value();
     let mut sampled_peak_rss_bytes = 0;
     for round in 0..30 {
         for principal in 0..127 {
             let owner = format!("principal-{principal}");
             let namespace = format!("user/{owner}/");
+            let memory_payload = Some(sample.clone());
             let start = Instant::now();
             memory
                 .put(
                     &namespace,
                     "key",
                     SCHEMA,
-                    Some(value()),
+                    memory_payload,
                     Some(round),
                     None,
                     &owner,
@@ -194,13 +227,14 @@ fn latency_distribution_for_127_principals_over_30_rounds() {
                 )
                 .unwrap();
             baseline_us.push(start.elapsed().as_micros());
+            let durable_payload = Some(sample.clone());
             let start = Instant::now();
             durable
                 .put(
                     &namespace,
                     "key",
                     SCHEMA,
-                    Some(value()),
+                    durable_payload,
                     Some(round),
                     None,
                     &owner,

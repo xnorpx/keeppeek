@@ -30,7 +30,7 @@ zero cloud lock-in.
 
 ## Try KeepPeek in 60 seconds (no cameras required)
 
-Start KeepPeek in Docker and load two built-in free public H.264 demo cameras before connecting
+Start KeepPeek in Docker and load a built-in free public H.264 demo camera before connecting
 your own hardware.
 
 ```sh
@@ -42,7 +42,7 @@ docker run --rm --name keeppeek -p 8081:8081 \
 ```
 
 1. Open `http://localhost:8081` and complete `/setup`.
-2. Open **Cameras → Add camera** (`/cameras/new`) and select **Add 2 free demo cameras**.
+2. Open **Cameras → Add camera** (`/cameras/new`) and select **Add free demo camera**.
 3. Open **Dashboard** (`/`) to watch the live multi-camera WebRTC wall.
 
 Prefer a native package? Download signed Windows (`x86_64`, `aarch64`) installers, Apple Silicon

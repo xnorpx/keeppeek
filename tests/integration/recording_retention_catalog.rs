@@ -313,11 +313,10 @@ fn oversized_event_snapshot_rolls_back_without_shortening_deadline() {
     let catalog = fixture.open();
     let handle = catalog.handle();
     handle.upsert_recording(recording()).unwrap();
-    for index in 0..MAX_EVENTS {
-        handle
-            .insert_event(event(&format!("event-{index}"), "motion"))
-            .unwrap();
-    }
+    let batch = (0..MAX_EVENTS)
+        .map(|index| event(&format!("event-{index}"), "motion"))
+        .collect();
+    handle.insert_events(batch).unwrap();
     let before = handle
         .commit_retention("recording", 1, &motion_policy())
         .unwrap();
@@ -392,33 +391,55 @@ fn corrupt_deadline_metadata_fails_closed() {
 
 #[test]
 fn catalog_event_query_preserves_half_open_and_camera_stream_boundaries() {
-    for (start, end, camera, stream, expected) in [
-        (-100, Some(0), "front", None, None),
-        (10_000, Some(11_000), "front", None, None),
-        (0, Some(0), "front", None, Some(60_000)),
-        (-100, None, "front", Some("main"), Some(60_000)),
-        (-100, None, "front", Some("sub"), None),
-        (-100, None, "other", None, None),
-    ] {
-        let fixture = Fixture::new();
-        let catalog = fixture.open();
-        let handle = catalog.handle();
-        handle.upsert_recording(recording()).unwrap();
-        let mut candidate = event("event", "motion");
-        candidate.start_time_ms = start;
-        candidate.end_time_ms = end;
-        candidate.camera_id = camera.into();
+    let fixture = Fixture::new();
+    let catalog = fixture.open();
+    let handle = catalog.handle();
+    let cases = [
+        (-100, Some(0), true, None, None),
+        (10_000, Some(11_000), true, None, None),
+        (0, Some(0), true, None, Some(60_000)),
+        (-100, None, true, Some("main"), Some(60_000)),
+        (-100, None, true, Some("sub"), None),
+        (-100, None, false, None, None),
+    ];
+    let mut recordings = Vec::with_capacity(cases.len());
+    let mut events = Vec::with_capacity(cases.len());
+    for (index, (start, end, same_camera, stream, _)) in cases.iter().enumerate() {
+        let front = format!("front-{index}");
+        let recording_id = format!("recording-{index}");
+        let mut rec = recording();
+        rec.id = recording_id;
+        rec.stream_id = format!("{front}/main");
+        rec.source_id = Some(front.clone());
+        rec.path = format!("recording-{index}.mp4");
+        recordings.push(rec);
+
+        let mut candidate = event(&format!("event-{index}"), "motion");
+        candidate.start_time_ms = *start;
+        candidate.end_time_ms = *end;
+        candidate.camera_id = if *same_camera {
+            front
+        } else {
+            format!("other-{index}")
+        };
         candidate.stream = stream.map(str::to_owned);
-        handle.insert_event(candidate).unwrap();
+        events.push(candidate);
+    }
+    handle.upsert_recordings(recordings).unwrap();
+    handle.insert_events(events).unwrap();
+
+    for (index, (start, end, same_camera, stream, expected)) in cases.iter().enumerate() {
+        let recording_id = format!("recording-{index}");
         assert_eq!(
             handle
-                .commit_retention("recording", 1, &motion_policy())
+                .commit_retention(&recording_id, 1, &motion_policy())
                 .unwrap()
                 .deadline_ms,
-            expected,
-            "{start}, {end:?}, {camera}, {stream:?}"
+            *expected,
+            "{start}, {end:?}, same_camera={same_camera}, {stream:?}"
         );
     }
+    catalog.shutdown();
 }
 
 #[test]

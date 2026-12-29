@@ -31,6 +31,21 @@ impl Fixture {
             connection,
             epoch: Epoch::new(),
         };
+        fixture
+            .connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .unwrap();
+        let mut insert = fixture
+            .connection
+            .prepare_cached(
+                "INSERT INTO recording_files
+                 (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
+                  path, init_offset, init_len, finalized, file_bytes, file_identity)
+                 VALUES (?1, 'front/sub', 'front', 'sub', ?2, ?3, ?4, 0, 8, 1, 64, ?5)",
+            )
+            .await
+            .unwrap();
         for ordinal in 0..count {
             let file_path = fixture.root.join(format!("{ordinal}.mp4"));
             std::fs::write(&file_path, [42; 64]).unwrap();
@@ -39,24 +54,18 @@ impl Fixture {
                 &std::fs::metadata(&file_path).unwrap(),
             );
             let started_at_ms = i64::try_from(ordinal).unwrap() * 1_000;
-            fixture
-                .connection
-                .execute(
-                    "INSERT INTO recording_files
-                 (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
-                  path, init_offset, init_len, finalized, file_bytes, file_identity)
-                 VALUES (?1, 'front/sub', 'front', 'sub', ?2, ?3, ?4, 0, 8, 1, 64, ?5)",
-                    turso::params![
-                        format!("recording-{ordinal}"),
-                        started_at_ms,
-                        started_at_ms + 1_000,
-                        file_path.to_str().unwrap(),
-                        identity
-                    ],
-                )
+            insert
+                .execute(turso::params![
+                    format!("recording-{ordinal}"),
+                    started_at_ms,
+                    started_at_ms + 1_000,
+                    file_path.to_str().unwrap(),
+                    identity
+                ])
                 .await
                 .unwrap();
         }
+        fixture.connection.execute_batch("COMMIT").await.unwrap();
         fixture
     }
 
@@ -603,6 +612,9 @@ fn mixed_file_and_catalog_absence_never_claims_that_unknown_media_is_gone() {
 #[test]
 fn catalog_blockers_and_changed_scope_are_reported_before_filesystem_checks() {
     pollster::block_on(async {
+        let fixture = Fixture::new(1).await;
+        let job = fixture.queue().await;
+        std::fs::remove_file(fixture.root.join("0.mp4")).unwrap();
         for (mutation, expected) in [
             ("finalized = 0", Status::ActiveRecording),
             ("protected = 1", Status::ProtectedRecording),
@@ -614,14 +626,17 @@ fn catalog_blockers_and_changed_scope_are_reported_before_filesystem_checks() {
             ("ended_at_ms = NULL", Status::CatalogChanged),
             ("file_bytes = 65", Status::CatalogChanged),
         ] {
-            let fixture = Fixture::new(1).await;
-            let job = fixture.queue().await;
             fixture
                 .connection
-                .execute_batch(&format!("UPDATE recording_files SET {mutation}"))
+                .execute_batch(&format!(
+                    "UPDATE recording_files
+                     SET source_id = 'front', logical_stream_id = 'sub', started_at_ms = 0,
+                         ended_at_ms = 1000, finalized = 1, protected = 0, cleanup_pending = 0,
+                         file_bytes = 64;
+                     UPDATE recording_files SET {mutation};"
+                ))
                 .await
                 .unwrap();
-            std::fs::remove_file(fixture.root.join("0.mp4")).unwrap();
             let report = fixture.report(&job).await;
             assert_eq!(report.objects[0].status, expected);
             assert!(report.catalog_revision > job.revision);
@@ -632,6 +647,8 @@ fn catalog_blockers_and_changed_scope_are_reported_before_filesystem_checks() {
 #[test]
 fn corrupt_rows_roll_back_the_read_and_allow_a_later_valid_request() {
     pollster::block_on(async {
+        let fixture = Fixture::new(1).await;
+        let job = fixture.queue().await;
         for (mutation, repair) in [
             (
                 "UPDATE recording_files SET finalized = 2",
@@ -650,8 +667,6 @@ fn corrupt_rows_roll_back_the_read_and_allow_a_later_valid_request() {
                 "UPDATE recording_catalog_state SET revision = 1",
             ),
         ] {
-            let fixture = Fixture::new(1).await;
-            let job = fixture.queue().await;
             fixture.connection.execute_batch(mutation).await.unwrap();
             failure(
                 read(

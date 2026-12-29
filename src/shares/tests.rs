@@ -830,14 +830,22 @@ fn seed_history(fixture: &Fixture, seed: Seed) {
 #[test]
 fn global_active_grants_are_bounded_independently_of_creator_limits() {
     let mut f = Fixture::new();
-    for index in 0..super::model::MAX_ACTIVE_GRANTS {
-        f.intent.request_id = Uuid::new_v4();
-        f.intent.issuer = IssuerBinding::Credential {
-            id: Uuid::from_u128(u128::try_from(index / MAX_CREATOR_GRANTS + 1).unwrap()),
-            revision: 1,
-        };
-        f.grant();
-    }
+    let seeded = super::model::MAX_ACTIVE_GRANTS - 1;
+    seed_history(
+        &f,
+        Seed {
+            count: seeded,
+            terminal: false,
+            group_creators: true,
+            created_ms: f.now.unix_ms,
+        },
+    );
+    f.intent.request_id = Uuid::new_v4();
+    f.intent.issuer = IssuerBinding::Credential {
+        id: Uuid::from_u128(u128::try_from(seeded / MAX_CREATOR_GRANTS + 1).unwrap()),
+        revision: 1,
+    };
+    f.grant();
     f.intent.request_id = Uuid::new_v4();
     f.intent.issuer = IssuerBinding::ExternalIdentity {
         id: Uuid::new_v4(),

@@ -67,20 +67,7 @@ impl Fixture {
             ).await.unwrap();
         }
         #[cfg(windows)]
-        assert!(
-            std::process::Command::new("powershell.exe")
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/.github/scripts/protect-test-directory.ps1"
-                ))
-                .arg("-Directory")
-                .arg(&root)
-                .arg("-Recurse")
-                .status()
-                .unwrap()
-                .success()
-        );
+        crate::storage::volumes::runtime::tests::protect_created_root_recursive(&root).unwrap();
         let epoch = Epoch::new();
         let job = confirm(&connection, &epoch).await;
         let claim = jobs::claims::reserve(
@@ -195,20 +182,8 @@ fn checkout_archive_stages_and_removes_the_selected_recording() {
         std::fs::rename(&fixture.claim.path, &nested_recording).unwrap();
         fixture.claim.path = nested_recording;
         #[cfg(windows)]
-        assert!(
-            std::process::Command::new("powershell.exe")
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/.github/scripts/protect-test-directory.ps1"
-                ))
-                .arg("-Directory")
-                .arg(&fixture.root)
-                .arg("-Recurse")
-                .status()
-                .unwrap()
-                .success()
-        );
+        crate::storage::volumes::runtime::tests::protect_created_root_recursive(&fixture.root)
+            .unwrap();
         let archive = Archive::open(&fixture.root).unwrap();
         if let Err(error) = archive.validate_removal() {
             assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);

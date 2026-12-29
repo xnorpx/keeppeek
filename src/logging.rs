@@ -561,7 +561,7 @@ impl LoggingService {
         self.hub.close();
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "auth-e2e-fixture"))]
     pub(crate) fn for_test(
         filter_file: LogFilterFile,
         initial_filter: &str,
@@ -583,7 +583,7 @@ impl LoggingService {
         ))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "auth-e2e-fixture"))]
     fn for_test_with_hub(
         hub: LogHub,
         filter_file: LogFilterFile,

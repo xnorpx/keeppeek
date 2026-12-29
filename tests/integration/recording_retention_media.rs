@@ -24,6 +24,15 @@ fn write_media(
     handle: RecordingCatalogHandle,
     codec: VideoCodec,
 ) -> Result<(String, PathBuf)> {
+    write_media_for_source(root, handle, codec, "front")
+}
+
+fn write_media_for_source(
+    root: &Path,
+    handle: RecordingCatalogHandle,
+    codec: VideoCodec,
+    source_id: &str,
+) -> Result<(String, PathBuf)> {
     let name = format!("cc-4k-640x360-{codec}.mp4");
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("crates/test-camera/testdata")
@@ -50,7 +59,7 @@ fn write_media(
     let start = Instant::now();
     let mut writer = MediumTermWriter::create_with_catalog_identity(
         root,
-        RecordingStreamIdentity::new("front", "main", "front"),
+        RecordingStreamIdentity::new(source_id, "main", source_id),
         start,
         8192,
         handle,
@@ -76,11 +85,11 @@ fn write_media(
     Ok((recording_id, writer.finalize()?))
 }
 
-fn event(kind: &str, start: i64) -> TimelineEvent {
+fn event_for_source(source_id: &str, id: &str, kind: &str, start: i64) -> TimelineEvent {
     TimelineEvent {
-        id: kind.into(),
+        id: id.into(),
         revision: 1,
-        camera_id: "front".into(),
+        camera_id: source_id.into(),
         stream: Some("main".into()),
         source: EventSource::KeepPeek,
         kind: kind.into(),
@@ -103,9 +112,18 @@ fn event(kind: &str, start: i64) -> TimelineEvent {
     }
 }
 
-fn media_interval(handle: &RecordingCatalogHandle, id: &str, bytes: usize) -> Result<(i64, i64)> {
+fn event(kind: &str, start: i64) -> TimelineEvent {
+    event_for_source("front", kind, kind, start)
+}
+
+fn media_interval_for_stream(
+    handle: &RecordingCatalogHandle,
+    stream_id: &str,
+    id: &str,
+    bytes: usize,
+) -> Result<(i64, i64)> {
     let fragments = handle
-        .media_fragments_in_range("front/main", i64::MIN, i64::MAX)?
+        .media_fragments_in_range(stream_id, i64::MIN, i64::MAX)?
         .into_iter()
         .filter(|fragment| fragment.recording_id == id)
         .collect::<Vec<_>>();
@@ -135,29 +153,40 @@ fn media_interval(handle: &RecordingCatalogHandle, id: &str, bytes: usize) -> Re
     Ok((start, end))
 }
 
-fn pin_fixture_epoch(path: &Path, id: &str, original_start: i64, epoch: i64) -> Result<()> {
+fn media_interval(handle: &RecordingCatalogHandle, id: &str, bytes: usize) -> Result<(i64, i64)> {
+    media_interval_for_stream(handle, "front/main", id, bytes)
+}
+
+fn pin_fixture_epochs(path: &Path, shifts: &[(&str, i64, i64)]) -> Result<()> {
     let database = pollster::block_on(
         turso::Builder::new_local(path.to_str().context("fixture path is not UTF8")?).build(),
     )?;
     let connection = database.connect()?;
     connection.busy_timeout(Duration::from_secs(5))?;
-    let shift = epoch - original_start;
     // Map the writer's relative media timeline to a fixed UTC epoch after its catalog owner stops.
     pollster::block_on(async {
         connection.execute_batch("BEGIN IMMEDIATE").await?;
-        connection.execute("UPDATE recording_files SET started_at_ms=started_at_ms+?1,ended_at_ms=ended_at_ms+?1 WHERE id=?2",turso::params![shift,id]).await?;
-        connection
-            .execute(
-                "UPDATE recording_fragments SET start_ms=start_ms+?1 WHERE recording_id=?2",
-                turso::params![shift, id],
-            )
-            .await?;
-        connection
-            .execute(
-                "DELETE FROM recording_coverage_files WHERE recording_id=?1",
-                [id],
-            )
-            .await?;
+        for &(id, original_start, epoch) in shifts {
+            let shift = epoch - original_start;
+            connection
+                .execute(
+                    "UPDATE recording_files SET started_at_ms=started_at_ms+?1,ended_at_ms=ended_at_ms+?1 WHERE id=?2",
+                    turso::params![shift, id],
+                )
+                .await?;
+            connection
+                .execute(
+                    "UPDATE recording_fragments SET start_ms=start_ms+?1 WHERE recording_id=?2",
+                    turso::params![shift, id],
+                )
+                .await?;
+            connection
+                .execute(
+                    "DELETE FROM recording_coverage_files WHERE recording_id=?1",
+                    [id],
+                )
+                .await?;
+        }
         connection.execute_batch("COMMIT").await?;
         anyhow::Ok(())
     })
@@ -185,66 +214,174 @@ fn decode(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn qualify(codec: VideoCodec, kinds: &[&str], days: i64) -> Result<()> {
+#[test]
+fn retention_examples_preserve_exact_whole_file_bytes_and_decodable_intervals() -> Result<()> {
+    let cases: [(VideoCodec, &[&str], i64); 6] = [
+        (VideoCodec::H264, &[], 1),
+        (VideoCodec::H264, &["motion"], 7),
+        (VideoCodec::H264, &["motion", "person"], 30),
+        (VideoCodec::H265, &[], 1),
+        (VideoCodec::H265, &["motion"], 7),
+        (VideoCodec::H265, &["motion", "person"], 30),
+    ];
     let root = std::env::temp_dir().join(format!("retention-decoded-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root)?;
-    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let db_path = root.join("catalog.db");
+    let catalog = RecordingCatalog::open(&db_path)?;
     let handle = catalog.handle();
-    let (id, path) = write_media(&root, handle.clone(), codec)?;
-    let before = std::fs::read(&path)?;
-    let (original_start, _) = media_interval(&handle, &id, before.len())?;
+
+    struct Entry {
+        codec: VideoCodec,
+        kinds: &'static [&'static str],
+        days: i64,
+        source_id: String,
+        stream_id: String,
+        id: String,
+        path: PathBuf,
+        before: Vec<u8>,
+        original_start: i64,
+    }
+
+    let mut entries = Vec::with_capacity(cases.len());
+    for (index, (codec, kinds, days)) in cases.into_iter().enumerate() {
+        let source_id = format!("front-{index}");
+        let stream_id = format!("{source_id}/main");
+        let (id, path) =
+            write_media_for_source(&root.join(&source_id), handle.clone(), codec, &source_id)?;
+        let before = std::fs::read(&path)?;
+        let (original_start, _) =
+            media_interval_for_stream(&handle, &stream_id, &id, before.len())?;
+        entries.push(Entry {
+            codec,
+            kinds,
+            days,
+            source_id,
+            stream_id,
+            id,
+            path,
+            before,
+            original_start,
+        });
+    }
     drop(handle);
     catalog.shutdown();
-    pin_fixture_epoch(
-        &root.join("catalog.db"),
-        &id,
-        original_start,
-        1_700_000_000_000,
-    )?;
-    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+
+    let shifts: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.id.as_str(),
+                entry.original_start,
+                1_700_000_000_000_i64,
+            )
+        })
+        .collect();
+    pin_fixture_epochs(&db_path, &shifts)?;
+
+    let catalog = RecordingCatalog::open(&db_path)?;
     let handle = catalog.handle();
-    let (start, end) = media_interval(&handle, &id, before.len())?;
-    ensure!(start == 1_700_000_000_000, "fixture UTC epoch changed");
-    for kind in kinds {
-        handle.insert_event(event(kind, start))?;
+    let mut events = Vec::new();
+    for entry in &entries {
+        let (start, _) =
+            media_interval_for_stream(&handle, &entry.stream_id, &entry.id, entry.before.len())?;
+        ensure!(start == 1_700_000_000_000, "fixture UTC epoch changed");
+        for kind in entry.kinds {
+            events.push(event_for_source(
+                &entry.source_id,
+                &format!("{}-{kind}", entry.source_id),
+                kind,
+                start,
+            ));
+        }
     }
+    handle.insert_events(events)?;
     let settings: Settings = toml::from_str(
         "[default]\ncontinuous_days=1.0\nmotion_days=7.0\n[default.events]\nperson=30.0",
     )?;
     reconcile_settings(&handle, &settings)?;
-    let decision = handle
-        .retention_decision(&id)?
-        .context("retention decision missing")?;
-    ensure!(
-        decision.deadline_ms == Some(end + days * 86_400_000),
-        "incorrect deadline: {:?}",
-        decision.deadline_ms
-    );
-    ensure!(
-        std::fs::read(&path)? == before,
-        "retention modified encoded media"
-    );
-    println!(
-        "codec={codec} classes={kinds:?} retained_utc=[{start},{end}) retained_bytes={} deadline_ms={:?}",
-        before.len(),
-        decision.deadline_ms
-    );
-    decode(&path)?;
-    if kinds.contains(&"person") {
-        verify_revised_event(&handle, &id, &path, start, &settings, &before)?;
+
+    let mut revised_events = Vec::new();
+    let mut revised_entries = Vec::new();
+    for entry in &entries {
+        let (start, end) =
+            media_interval_for_stream(&handle, &entry.stream_id, &entry.id, entry.before.len())?;
+        let decision = handle
+            .retention_decision(&entry.id)?
+            .context("retention decision missing")?;
+        ensure!(
+            decision.deadline_ms == Some(end + entry.days * 86_400_000),
+            "incorrect deadline: {:?}",
+            decision.deadline_ms
+        );
+        ensure!(
+            std::fs::read(&entry.path)? == entry.before,
+            "retention modified encoded media"
+        );
+        println!(
+            "codec={} classes={:?} retained_utc=[{start},{end}) retained_bytes={} deadline_ms={:?}",
+            entry.codec,
+            entry.kinds,
+            entry.before.len(),
+            decision.deadline_ms
+        );
+        if entry.kinds.contains(&"person") {
+            let mut revised = event_for_source(
+                &entry.source_id,
+                &format!("{}-person", entry.source_id),
+                "motion",
+                start,
+            );
+            revised.revision = 2;
+            revised_events.push(revised);
+            revised_entries.push((entry, decision, start));
+        }
+    }
+    std::thread::scope(|scope| -> Result<()> {
+        let jobs: Vec<_> = entries
+            .iter()
+            .map(|entry| scope.spawn(|| decode(&entry.path)))
+            .collect();
+        for job in jobs {
+            job.join().expect("decode thread panicked")?;
+        }
+        Ok(())
+    })?;
+
+    handle.insert_events(revised_events)?;
+    reconcile_settings(&handle, &settings)?;
+    for (entry, before, start) in &revised_entries {
+        let after = handle
+            .retention_decision(&entry.id)?
+            .context("revised decision missing")?;
+        ensure!(
+            after.event_revision > before.event_revision,
+            "event revision did not reevaluate media"
+        );
+        ensure!(
+            after.deadline_ms == before.deadline_ms,
+            "event revision shortened committed media"
+        );
+        ensure!(
+            std::fs::read(&entry.path)? == entry.before,
+            "event revision changed encoded bytes"
+        );
+        let fragments = handle.media_fragments_in_range(&entry.stream_id, i64::MIN, i64::MAX)?;
+        ensure!(
+            !fragments.is_empty()
+                && fragments
+                    .iter()
+                    .all(|fragment| fragment.recording_id == entry.id),
+            "event revision duplicated media"
+        );
+        ensure!(
+            media_interval_for_stream(&handle, &entry.stream_id, &entry.id, entry.before.len())?
+                == (*start, *start + 2000),
+            "event revision changed retained coverage"
+        );
+        decode(&entry.path)?;
     }
     catalog.shutdown();
     std::fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[test]
-fn retention_examples_preserve_exact_whole_file_bytes_and_decodable_intervals() -> Result<()> {
-    for codec in [VideoCodec::H264, VideoCodec::H265] {
-        qualify(codec, &[], 1)?;
-        qualify(codec, &["motion"], 7)?;
-        qualify(codec, &["motion", "person"], 30)?;
-    }
     Ok(())
 }
 
@@ -283,6 +420,7 @@ fn qualify_selection(
     policy: &str,
     kind: Option<&str>,
     remove_unmatched: bool,
+    verified_bytes: &mut Option<Vec<u8>>,
 ) -> Result<()> {
     let root = std::env::temp_dir().join(format!("retention-selection-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root)?;
@@ -293,19 +431,29 @@ fn qualify_selection(
     let (other, other_path) = write_media(&root.join("other"), handle.clone(), codec)?;
     ensure!(selected != other, "writer duplicated a recording identity");
     let bytes = std::fs::read(&selected_path)?;
-    decode(&selected_path)?;
-    decode(&other_path)?;
+    let other_bytes = std::fs::read(&other_path)?;
+    match verified_bytes {
+        Some(expected) if *expected == bytes => {}
+        _ => {
+            decode(&selected_path)?;
+            *verified_bytes = Some(bytes.clone());
+        }
+    }
+    if other_bytes != bytes {
+        decode(&other_path)?;
+    }
     let (selected_start, _) = media_interval(&handle, &selected, bytes.len())?;
-    let (other_start, _) = media_interval(
-        &handle,
-        &other,
-        std::fs::metadata(&other_path)?.len() as usize,
-    )?;
+    let (other_start, _) = media_interval(&handle, &other, other_bytes.len())?;
     drop(handle);
     catalog.shutdown();
     let epoch = FUTURE_EPOCH_MS;
-    pin_fixture_epoch(&database, &selected, selected_start, epoch)?;
-    pin_fixture_epoch(&database, &other, other_start, epoch + 3000)?;
+    pin_fixture_epochs(
+        &database,
+        &[
+            (selected.as_str(), selected_start, epoch),
+            (other.as_str(), other_start, epoch + 3000),
+        ],
+    )?;
     let catalog = RecordingCatalog::open(&database)?;
     let handle = catalog.handle();
     if let Some(kind) = kind {
@@ -316,7 +464,7 @@ fn qualify_selection(
     let engine = StorageEngine::start_with_catalog(fixture_config(&root, settings), handle.clone());
     let deadline = Instant::now() + Duration::from_secs(8);
     while remove_unmatched && other_path.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(10));
     }
     engine.shutdown();
     ensure!(
@@ -356,54 +504,22 @@ fn retention_examples_expire_only_unmatched_decodable_media_without_pressure() -
         "[default]\ncontinuous_days=1.0\nmotion_days=7.0\n[default.events]\nperson=30.0";
     let reduced = "[default]\ncontinuous_days=0.0\nmotion_days=7.0\n[default.events]\nperson=30.0";
     let alerts = "[default]\ncontinuous_days=0.0\nmotion_days=0.0\n[default.events]\nperson=30.0";
-    for codec in [VideoCodec::H264, VideoCodec::H265] {
-        qualify_selection(codec, conservative, None, false)?;
-        qualify_selection(codec, reduced, Some("motion"), true)?;
-        qualify_selection(codec, alerts, Some("person"), true)?;
-    }
-    Ok(())
-}
-
-fn verify_revised_event(
-    handle: &RecordingCatalogHandle,
-    id: &str,
-    path: &Path,
-    start: i64,
-    settings: &Settings,
-    bytes: &[u8],
-) -> Result<()> {
-    let before = handle
-        .retention_decision(id)?
-        .context("prior decision missing")?;
-    let mut revised = event("person", start);
-    revised.revision = 2;
-    revised.kind = "motion".into();
-    handle.insert_event(revised)?;
-    reconcile_settings(handle, settings)?;
-    let after = handle
-        .retention_decision(id)?
-        .context("revised decision missing")?;
-    ensure!(
-        after.event_revision > before.event_revision,
-        "event revision did not reevaluate media"
-    );
-    ensure!(
-        after.deadline_ms == before.deadline_ms,
-        "event revision shortened committed media"
-    );
-    ensure!(
-        std::fs::read(path)? == bytes,
-        "event revision changed encoded bytes"
-    );
-    let fragments = handle.media_fragments_in_range("front/main", i64::MIN, i64::MAX)?;
-    ensure!(
-        !fragments.is_empty() && fragments.iter().all(|fragment| fragment.recording_id == id),
-        "event revision duplicated media"
-    );
-    ensure!(
-        media_interval(handle, id, bytes.len())? == (start, start + 2000),
-        "event revision changed retained coverage"
-    );
-    decode(path)?;
-    Ok(())
+    std::thread::scope(|scope| -> Result<()> {
+        let jobs: Vec<_> = [VideoCodec::H264, VideoCodec::H265]
+            .into_iter()
+            .map(|codec| {
+                scope.spawn(move || -> Result<()> {
+                    let mut verified = None;
+                    qualify_selection(codec, conservative, None, false, &mut verified)?;
+                    qualify_selection(codec, reduced, Some("motion"), true, &mut verified)?;
+                    qualify_selection(codec, alerts, Some("person"), true, &mut verified)?;
+                    Ok(())
+                })
+            })
+            .collect();
+        for job in jobs {
+            job.join().expect("retention selection thread panicked")?;
+        }
+        Ok(())
+    })
 }

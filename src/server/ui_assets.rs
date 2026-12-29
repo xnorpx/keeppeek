@@ -362,4 +362,50 @@ mod tests {
             assert_eq!(conditional.status_code, 200, "route {url} must not 304");
         }
     }
+
+    #[test]
+    fn compressibility_etag_matching_and_reserved_routes_work_under_minimal_ui_stub() {
+        static SMALL_JS: [u8; MIN_COMPRESSIBLE_BYTES - 1] = [b'a'; MIN_COMPRESSIBLE_BYTES - 1];
+        static THRESHOLD_JS: [u8; MIN_COMPRESSIBLE_BYTES] = [b'a'; MIN_COMPRESSIBLE_BYTES];
+        static FONT_BYTES: [u8; 1024] = [0x42; 1024];
+
+        assert!(!CachedUiAsset::new("_app/immutable/small.js", &SMALL_JS).compressible);
+        assert!(CachedUiAsset::new("_app/immutable/app.js", &THRESHOLD_JS).compressible);
+        assert!(!CachedUiAsset::new("_app/immutable/font.woff2", &FONT_BYTES).compressible);
+        assert!(!CachedUiAsset::new("favicon.png", &FONT_BYTES).compressible);
+        assert!(is_compressible_mime("image/svg+xml"));
+
+        assert!(if_none_match_matches("\"abc\"", "\"abc\""));
+        assert!(if_none_match_matches("W/\"abc\"", "\"abc\""));
+        assert!(if_none_match_matches("\"other\", W/\"abc\"", "\"abc\""));
+        assert!(if_none_match_matches("*", "\"abc\""));
+        assert!(!if_none_match_matches("\"other\"", "\"abc\""));
+
+        static STUB_ENTRIES: &[(&str, &[u8])] = &[
+            ("_app/immutable/app.js", &THRESHOLD_JS),
+            ("_app/version.json", br#"{"version":"stub"}"#),
+            ("index.html", b"<!doctype html>"),
+        ];
+        let stub = EmbeddedUiAssets(STUB_ENTRIES);
+        assert_eq!(
+            stub.get_file("index.html").map(|f| f.contents()),
+            Some(&b"<!doctype html>"[..])
+        );
+        assert!(stub.get_file("missing.js").is_none());
+
+        let post = serve(&Request::fake_http("POST", "/", Vec::new(), Vec::new()));
+        assert_eq!(post.status_code, 404);
+        for reserved in [
+            "/api",
+            "/api/health",
+            "/logs",
+            "/logs/snapshot",
+            "/recording-coverage",
+            "/reporting",
+            "/reporting/summary",
+        ] {
+            let response = serve(&Request::fake_http("GET", reserved, Vec::new(), Vec::new()));
+            assert_eq!(response.status_code, 404, "reserved route {reserved}");
+        }
+    }
 }

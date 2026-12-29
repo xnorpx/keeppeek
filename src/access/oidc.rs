@@ -245,7 +245,7 @@ impl Provider {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "auth-e2e-fixture"))]
     pub(crate) fn discover(
         config: &Oidc,
         transport: super::oidc_transport::Transport,

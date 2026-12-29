@@ -127,6 +127,7 @@ categories = ["multimedia::video", "network-programming"]
 event-preroll-benchmark = []
 event-preroll-benchmark-current = ["event-preroll-benchmark"]
 event-keyframe-benchmark = []
+auth-e2e-fixture = []
 # ponytail: No-op alias for CI/script compatibility; re-evaluate str0m-rust-crypto once str0m upgrades past dimpl 0.9.0.
 macos-test-aws-crypto = []
 
@@ -143,6 +144,12 @@ test = false
 [[bin]]
 name = "keeppeek-camera"
 path = "src/bin/keeppeek_camera/main.rs"
+
+[[example]]
+name = "authentication_browser_fixture"
+path = "examples/authentication_browser_fixture.rs"
+required-features = ["auth-e2e-fixture"]
+test = false
 
 [[bench]]
 name = "event_preroll"
@@ -428,6 +435,10 @@ opt-level = 0
 debug = "line-tables-only"
 # Skip dsymutil bundling on macOS. Windows MSVC writes separate PDB files by default.
 split-debuginfo = "unpacked"
+
+# Optimize turso_core once per cache update to accelerate SQL-heavy unit and integration tests.
+[profile.dev.package.turso_core]
+opt-level = 2
 
 [profile.bench]
 debug = true

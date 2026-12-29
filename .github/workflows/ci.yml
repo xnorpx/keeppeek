@@ -82,7 +82,7 @@ jobs:
           has_match() {
             printf '%s\n' "$changed" | grep -Eq "$1" && echo "true" || echo "false"
           }
-          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|api/|schemas/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
+          rust="$(has_match '^(Cargo\.(toml|lock)|\.cargo/|\.config/|build_support/|scripts/|\.agents/skills/(keeppeek-mcp|keeppeek-camera-debug|keeppeek-camera-share)/|src/|crates/|tests/|examples/authentication_browser_fixture\.rs|api/|schemas/|installer/|\.github/workflows/ci\.yml|\.github/actions/|\.github/scripts/)')"
           ui="$(has_match '^(ui/|api/|schemas/|\.npmrc|scripts/|\.github/workflows/)')"
           docs="$(has_match '^(book/|docs/|README\.md|ui/scripts/.*wiki.*|\.github/workflows/ci\.yml)')"
           python="$(has_match '^(examples/object_detection_service/|api/|scripts/|\.github/workflows/ci\.yml)')"
@@ -206,21 +206,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: ui/.bun-version
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        working-directory: ui
-        run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
+      - name: Run Clippy
         if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        working-directory: ui
-        run: bun run build
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+        shell: bash
         env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-        run: cargo clippy --locked --all --all-targets -- -D warnings
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+        run: |
+          set -euo pipefail
+          # ponytail: Pass a deterministic 3-file UI stub so compile-time lints skip Bun. ui-static checks the UI build.
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          cargo clippy --locked --all --all-targets --features keeppeek/auth-e2e-fixture -- -D warnings
 
   machete:
     name: Unused Dependencies
@@ -280,28 +278,65 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: ui/.bun-version
-      - working-directory: ui
-        run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
-        working-directory: ui
-        run: bun run build
-      - env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-        run: cargo test --locked --doc --all
+      - name: Run Rust doctests
+        shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+        run: |
+          set -euo pipefail
+          # ponytail: Use a deterministic 3-file UI stub so workspace doctests skip Bun while keeping keeppeek doctests off rust-test core-1.
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          cargo test --locked --doc --workspace
 
   object-detection-example:
-    name: Object Detection Example (${{ matrix.os }})
+    name: Object Detection Example (ubuntu-latest)
     needs: [changes]
     if: github.event_name == 'push' || needs.changes.outputs.python == 'true'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 25 || 15 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version-file: examples/object_detection_service/.python-version
+          cache: pip
+          cache-dependency-path: examples/object_detection_service/requirements.txt
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: Install latest Python dependencies
+        working-directory: examples/object_detection_service
+        run: python -m pip install --upgrade -r requirements.txt
+      - name: Generate and validate MIT protobuf bindings
+        working-directory: examples/object_detection_service
+        run: |
+          python generate_protos.py
+          python -c "from pathlib import Path; from generated import webrtc_pb2 as pb; assert pb.DESCRIPTOR.package == 'keeppeek.webrtc.v1'; assert Path('generated/webrtc_pb2.py').read_text(encoding='utf-8').startswith('# SPDX-License-Identifier: MIT')"
+      - name: Test startup and media failure paths
+        working-directory: examples/object_detection_service
+        run: python -m pytest -q tests/test_configuration.py
+      - name: Check Python types
+        working-directory: examples/object_detection_service
+        run: python -m mypy --strict
+      - name: Check Python lint and formatting
+        working-directory: examples/object_detection_service
+        run: |
+          python -m black --check .
+          python -m ruff check .
+          python -m ruff format --check .
+      - name: Run deterministic object-detection tests
+        working-directory: examples/object_detection_service
+        run: python -m pytest -q
+
+  object-detection-example-windows:
+    name: Object Detection Example (windows-latest)
+    needs: [changes]
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -338,8 +373,8 @@ jobs:
 
   object-detection-integration:
     name: Object Detection Integration
-    needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.python == 'true'
+    needs: [changes, ui-e2e-build]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -351,19 +386,6 @@ jobs:
           python-version-file: examples/object_detection_service/.python-version
           cache: pip
           cache-dependency-path: examples/object_detection_service/requirements.txt
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: ui/.bun-version
-      - name: Install UI dependencies
-        working-directory: ui
-        run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
-        working-directory: ui
-        run: bun run build
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/setup-ffmpeg
       - name: Install latest Python dependencies
         working-directory: examples/object_detection_service
@@ -371,35 +393,47 @@ jobs:
       - name: Generate MIT protobuf bindings
         working-directory: examples/object_detection_service
         run: python generate_protos.py
-      - name: Fetch licensed Intel inference video
+      - name: Download shared Playwright binaries and fixtures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ui-e2e-linux
+          path: target
+      - name: Restore executable permissions
+        run: chmod +x target/release/keeppeek target/release/test_camera
+      - name: Fetch licensed Intel inference video and Ultralytics model
         shell: bash
         run: |
-          git clone --depth 1 https://github.com/intel-iot-devkit/sample-videos.git data/sample-videos
-          test "$(git -C data/sample-videos rev-parse HEAD)" = "57978890822836f2b4743852f04f62fc511757e4"
-          echo "452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef  data/sample-videos/person-bicycle-car-detection.mp4" | sha256sum --check --strict
-          echo "e7edaaaeb0cd6da6a3dd97c54f3e8443ef027be685253fab64bf6eed2419ee7e  data/sample-videos/LICENSE" | sha256sum --check --strict
-          echo "77eac5b69b1901e7d349005dcdb118d83b1fa592b346f5f985fbae61a7a1123b  data/sample-videos/README.md" | sha256sum --check --strict
-      - name: Fetch pinned Ultralytics model
-        shell: bash
-        run: |
-          mkdir -p target
-          curl --fail --location --retry 3 --output target/yolo11n.pt \
-            https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11n.pt
-          echo "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1  target/yolo11n.pt" | sha256sum --check --strict
-      - name: Build KeepPeek integration binaries
-        env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-        run: cargo build --locked -p keeppeek -p test-camera --bin keeppeek --bin test_camera
-      - name: Verify exported media with independent decoders
-        env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-          KEEPPEEK_VALIDATE_EXPORT_MEDIA: "1"
-        run: cargo test --locked server::tests::export_job_runs_reports_gaps_and_downloads_verified_file --lib
+          set -euo pipefail
+          fetch_video() {
+            git clone --depth 1 --filter=blob:none --no-checkout \
+              https://github.com/intel-iot-devkit/sample-videos.git data/sample-videos
+            git -C data/sample-videos sparse-checkout set --no-cone \
+              /person-bicycle-car-detection.mp4 /LICENSE /README.md
+            git -C data/sample-videos checkout
+            test "$(git -C data/sample-videos rev-parse HEAD)" = "57978890822836f2b4743852f04f62fc511757e4"
+            echo "452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef  data/sample-videos/person-bicycle-car-detection.mp4" | sha256sum --check --strict
+            echo "e7edaaaeb0cd6da6a3dd97c54f3e8443ef027be685253fab64bf6eed2419ee7e  data/sample-videos/LICENSE" | sha256sum --check --strict
+            echo "77eac5b69b1901e7d349005dcdb118d83b1fa592b346f5f985fbae61a7a1123b  data/sample-videos/README.md" | sha256sum --check --strict
+          }
+          fetch_model() {
+            mkdir -p target
+            curl --fail --location --retry 3 --retry-all-errors --output target/yolo11n.pt \
+              https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11n.pt
+            echo "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1  target/yolo11n.pt" | sha256sum --check --strict
+          }
+          fetch_video &
+          video_pid=$!
+          fetch_model &
+          model_pid=$!
+          wait "$video_pid"
+          wait "$model_pid"
       - name: Publish a real Ultralytics detection to local KeepPeek
         working-directory: examples/object_detection_service
         env:
           KEEPPEEK_RUN_OBJECT_DETECTION_E2E: "1"
           KEEPPEEK_E2E_MODEL: ${{ github.workspace }}/target/yolo11n.pt
+          KEEPPEEK_E2E_KEEPPEEK_BIN: ${{ github.workspace }}/target/release/keeppeek
+          KEEPPEEK_E2E_CAMERA_BIN: ${{ github.workspace }}/target/release/test_camera
         run: python -m pytest -q tests/test_e2e.py
 
   rust-build:
@@ -420,26 +454,34 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        if: runner.os == 'Windows'
+        with:
+          tool: nextest
+      - if: github.event_name == 'push'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
+        if: github.event_name == 'push'
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
-      - if: github.event_name != 'push'
+      - if: github.event_name == 'push'
         uses: ./.github/actions/setup-ffmpeg
       - name: Build prebuilt UI once
+        if: github.event_name == 'push'
         working-directory: ui
         run: bun run build
       - name: Verify Windows storage ACL setup without module autoloading
         if: runner.os == 'Windows'
         run: powershell.exe -NoLogo -NoProfile -NonInteractive -File .github/scripts/test-protect-test-directory.ps1
       - name: Build Rust workspace
+        if: github.event_name == 'push'
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: cargo build --locked --all
       - name: Verify Windows service installation
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'push'
         shell: pwsh
         run: |
           $serviceName = 'KeepPeekService'
@@ -462,7 +504,7 @@ jobs:
             }
           }
       - name: Verify Windows supervisor binary
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'push'
         shell: pwsh
         run: |
           & 'target/debug/keeppeek-supervisor.exe' --help
@@ -477,10 +519,10 @@ jobs:
         shell: pwsh
         run: .\.github\scripts\test-verify-windows-installer-signatures.ps1
       - name: Set up NSIS
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'push'
         uses: ./.github/actions/setup-nsis
       - name: Verify two-pass NSIS build and 7-Zip extraction
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'push'
         shell: pwsh
         run: |
           $workRoot = Join-Path $env:RUNNER_TEMP 'keeppeek-nsis-pr-check'
@@ -492,8 +534,10 @@ jobs:
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
           }
           try {
+            # ponytail: Use fast zlib compression in PR checks. windows-signing tests solid LZMA release installers on main.
             $uninstaller = Join-Path $uninstDir 'uninstall.exe'
             & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              '/XSetCompressor /FINAL zlib' `
               '/DARCH=x86_64' `
               "/DOUT_DIR=$genDir" `
               '/DVERSION=0.0.0' `
@@ -517,6 +561,7 @@ jobs:
 
             $buildDir = Join-Path $env:GITHUB_WORKSPACE 'target\debug'
             & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              '/XSetCompressor /FINAL zlib' `
               '/DARCH=x86_64' `
               "/DBUILD_DIR=$buildDir" `
               "/DOUT_DIR=$outDir" `
@@ -613,36 +658,33 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
-      - name: Run Windows PR Rust tests
+      - name: Warm Windows PR Rust test cache
+        if: runner.os == 'Windows' && github.event_name == 'push'
+        shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+        run: |
+          set -euo pipefail
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          cargo check --locked --workspace --bins
+          cargo nextest run --locked -p keeppeek -p keeppeek-supervisor -p keeppeek-webrtc -p rouille --lib --no-run
+      - name: Run Windows PR Rust checks and OS-specific unit tests
         if: runner.os == 'Windows' && github.event_name != 'push'
         shell: bash
         env:
-          DURABLE_STATE_TESTS: "server::state_store_durable::"
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
         run: |
-          set -o pipefail
-          # ponytail: Run OS-targeted Windows PR tests on the same warm workspace as rust-build to avoid two extra cold-cache Windows compiles.
-          post_merge_tests=()
-          for test_filter in \
-            'storage::volumes::runtime::' \
-            'storage::catalog::maintenance::' \
-            'storage::catalog::locations::' \
-            'config::metadata::pending::' \
-            'server::state_store_durable::qualification::' \
-            'server::state_store_durable::tests::continuous_churn_reuses_disk_without_restart' \
-            'server::state_store_durable::tests::churn_holds_a_steady_disk_ceiling_and_reclaims_quota'; do
-            echo "Post-merge qualification: $test_filter"
-            post_merge_tests+=(--skip "$test_filter")
-          done
-          cargo test --locked -p keeppeek --lib "$DURABLE_STATE_TESTS" \
-            -- --test-threads=2 "${post_merge_tests[@]}" 2>&1 | tee rust-test-results.log
-          cargo test --locked -p keeppeek --lib \
-            -- --test-threads=1 runtime_profile_ \
-            volume_roots_reject_windows_devices_and_ambiguous_paths \
-            acknowledged_retirement_cleans_receipts_and_retries_without_media_deletion 2>&1 | tee -a rust-test-results.log
-          cargo test --locked -p keeppeek --test tui_terminal -- --test-threads=1 2>&1 | tee -a rust-test-results.log
-          cargo test --locked -p keeppeek-supervisor --lib -- --test-threads=1 2>&1 | tee -a rust-test-results.log
-          cargo test --locked -p test-camera --test tui_recording_continuity -- --test-threads=1 2>&1 | tee -a rust-test-results.log
+          set -euo pipefail
+          # ponytail: Use a deterministic 3-file UI stub, check binaries without linking debug .exes, and run only Windows-specific non-realtime unit tests on PRs.
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          cargo check --locked --workspace --bins
+          cargo nextest run --locked -p keeppeek -p keeppeek-supervisor -p keeppeek-webrtc -p rouille --lib --profile pr-gate-windows 2>&1 | tee rust-test-results.log
       - name: Upload Windows PR Rust test log
         if: always() && runner.os == 'Windows' && github.event_name != 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -663,11 +705,11 @@ jobs:
       matrix:
         include:
           - suite: core-1
-            partition: count:1/3
+            partition: hash:1/3
           - suite: core-2
-            partition: count:2/3
+            partition: hash:2/3
           - suite: core-3
-            partition: count:3/3
+            partition: hash:3/3
           - suite: durable-state
             partition: ""
     steps:
@@ -681,6 +723,60 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: nextest
+      - name: Run Rust tests
+        id: rust-tests
+        shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+          SUITE: ${{ matrix.suite }}
+          PARTITION: ${{ matrix.partition }}
+        run: |
+          set -euo pipefail
+          # ponytail: Use a deterministic 3-file UI stub so non-realtime PR unit tests skip Bun and setup-ffmpeg while ui_assets::tests exercise gzip/brotli/ETag/no-store paths.
+          mkdir -p target/stub-ui/_app/immutable
+          printf '<!doctype html><html><body>KeepPeek</body></html>\n' > target/stub-ui/index.html
+          printf '{"version":"stub"}\n' > target/stub-ui/_app/version.json
+          printf 'export const KEEPPEEK_STUB_%02d = "keeppeek-deterministic-ui-stub";\n' {1..16} > target/stub-ui/_app/immutable/app.js
+          if [[ "$SUITE" == "durable-state" ]]; then
+            cargo nextest run --locked -p keeppeek --lib --profile pr-gate --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+          else
+            cargo nextest run --locked --workspace --lib --profile pr-gate --partition "$PARTITION" -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+          fi
+      - name: Upload Rust test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rust-test-log-ubuntu-latest-${{ matrix.suite }}
+          path: rust-test-results.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  rust-test-realtime:
+    name: Rust Test Realtime (ubuntu-latest, ${{ matrix.suite }})
+    needs: [changes]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: realtime-1
+            partition: hash:1/2
+          - suite: realtime-2
+            partition: hash:2/2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ubuntu-realtime
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'realtime-1' }}
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: nextest
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
@@ -691,21 +787,16 @@ jobs:
         working-directory: ui
         run: bun run build
       - uses: ./.github/actions/setup-ffmpeg
-      - name: Run Rust tests
-        id: rust-tests
+      - name: Run realtime Rust tests
         shell: bash
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-          SUITE: ${{ matrix.suite }}
+          KEEPPEEK_VALIDATE_EXPORT_MEDIA: "1"
           PARTITION: ${{ matrix.partition }}
         run: |
-          set -o pipefail
-          if [[ "$SUITE" == "durable-state" ]]; then
-            cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
-          else
-            cargo nextest run --locked --workspace --lib --bins --tests --partition "$PARTITION" -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
-          fi
-      - name: Upload Rust test log
+          set -euo pipefail
+          cargo nextest run --locked --workspace --lib --bins --tests --profile post-merge-realtime --partition "$PARTITION" 2>&1 | tee rust-test-results.log
+      - name: Upload Rust realtime test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -735,30 +826,37 @@ jobs:
           shared-key: windows-main-${{ matrix.suite }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
-        if: matrix.suite == 'core'
         with:
           tool: nextest
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - if: matrix.suite != 'durable-state'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Build prebuilt UI once
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun run build
-      - uses: ./.github/actions/setup-ffmpeg
+      - if: matrix.suite != 'durable-state'
+        uses: ./.github/actions/setup-ffmpeg
       - name: Run Rust tests
         id: rust-tests
         shell: bash
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-          DURABLE_STATE_TESTS: "server::state_store_durable::"
+          KEEPPEEK_STUB_UI_DIR: ${{ github.workspace }}/target/stub-ui
           SUITE: ${{ matrix.suite }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           if [[ "$SUITE" == "durable-state" ]]; then
-            cargo test --locked -p keeppeek --lib "$DURABLE_STATE_TESTS" -- --test-threads=2 2>&1 | tee rust-test-results.log
+            # ponytail: Durable state unit tests never serve UI_ASSETS. Use a minimal UI stub to skip Bun.
+            mkdir -p target/stub-ui
+            printf '<!doctype html>' > target/stub-ui/index.html
+            KEEPPEEK_PREBUILT_UI_DIR="$KEEPPEEK_STUB_UI_DIR" \
+              cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           else
             cargo nextest run --locked --workspace --lib --bins --tests -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           fi
@@ -797,6 +895,10 @@ jobs:
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         working-directory: ui
         run: bun run test:unit:bun
+      - name: Run FFmpeg demo video muxing tests
+        if: github.event_name == 'push'
+        working-directory: ui
+        run: bun test scripts/demo-video-ffmpeg.spec.ts
       - if: github.event_name == 'push' || needs.changes.outputs.python == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -934,7 +1036,14 @@ jobs:
         (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
         github.event.pull_request.user.login == 'dependabot[bot]')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') }}
-    needs: [changes, rust-build, rust-test, rust-test-windows-main]
+    needs:
+      [
+        changes,
+        rust-build,
+        rust-test,
+        rust-test-realtime,
+        rust-test-windows-main,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
@@ -949,13 +1058,19 @@ jobs:
           RUST_CHANGED: ${{ needs.changes.outputs.rust }}
           RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
           RUST_TEST_RESULT: ${{ needs.rust-test.result }}
+          RUST_TEST_REALTIME_RESULT: ${{ needs.rust-test-realtime.result }}
           RUST_TEST_WINDOWS_MAIN_RESULT: ${{ needs.rust-test-windows-main.result }}
         run: |
           if [[ "$MATRIX_OS" == "ubuntu-latest" ]]; then
-            if [[ "$EVENT_NAME" == "push" || "$RUST_CHANGED" == "true" ]]; then
+            if [[ "$EVENT_NAME" == "push" ]]; then
               test "$RUST_TEST_RESULT" = success
+              test "$RUST_TEST_REALTIME_RESULT" = success
+            elif [[ "$RUST_CHANGED" == "true" ]]; then
+              test "$RUST_TEST_RESULT" = success
+              test "$RUST_TEST_REALTIME_RESULT" = success -o "$RUST_TEST_REALTIME_RESULT" = skipped
             else
               test "$RUST_TEST_RESULT" = success -o "$RUST_TEST_RESULT" = skipped
+              test "$RUST_TEST_REALTIME_RESULT" = success -o "$RUST_TEST_REALTIME_RESULT" = skipped
             fi
           elif [[ "$EVENT_NAME" == "push" ]]; then
             test "$RUST_BUILD_RESULT" = success
@@ -1281,6 +1396,14 @@ jobs:
       - name: Run static UI quality checks
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         run: bun run quality:static
+      - name: Run Sans-IO UI unit tests (Bun)
+        if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
+        run: bun run test:unit:bun
+      - if: github.event_name == 'push'
+        uses: ./.github/actions/setup-ffmpeg
+      - name: Run FFmpeg demo video muxing tests
+        if: github.event_name == 'push'
+        run: bun test scripts/demo-video-ffmpeg.spec.ts
       - name: Build production UI
         if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
         run: bun run build
@@ -1288,7 +1411,7 @@ jobs:
   ui-e2e-build:
     name: UI E2E Build
     needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     # ponytail: Match rust-build's 30m budget so cold-cache release fixture builds finish and save rust-cache.
     timeout-minutes: 30
@@ -1308,7 +1431,15 @@ jobs:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
+      - name: Build prebuilt UI once
+        run: |
+          bun run build
+          rm -rf ../target/e2e-ui-build
+          mkdir -p ../target
+          cp -R build ../target/e2e-ui-build
       - name: Build shared Playwright binaries and fixtures
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: bun run test:e2e:prepare
       - name: Upload shared Playwright binaries and fixtures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1318,6 +1449,7 @@ jobs:
             target/release/keeppeek
             target/release/test_camera
             target/e2e-mixed-codec
+            target/e2e-ui-build
             target/home-assistant-card/dist
           if-no-files-found: error
           retention-days: 1
@@ -1325,7 +1457,7 @@ jobs:
   ui-authentication-e2e-build:
     name: UI Authentication E2E Build
     needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     # ponytail: Match rust-build's 30m budget so cold-cache release auth fixture builds finish and save rust-cache.
     timeout-minutes: 30
@@ -1345,35 +1477,20 @@ jobs:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
+      - name: Build prebuilt UI once
+        run: bun run build
       - name: Build shared authentication browser fixture
-        # ponytail: Reuse the test executable in parallel with ui-e2e-build so shards start sooner.
+        # ponytail: Build the standalone example binary instead of compiling all unit tests in release mode.
         working-directory: .
         shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: |
           set -euo pipefail
+          cargo build --locked --example authentication_browser_fixture --features auth-e2e-fixture
           mkdir -p target/e2e-authentication
-          messages="$RUNNER_TEMP/authentication-fixture-build.jsonl"
-          build_status=0
-          cargo test --locked --release --lib issue123_browser_fixture --no-run --message-format=json \
-            | head -c 16777217 > "$messages" || build_status=$?
-          if [ "$(wc -c < "$messages")" -gt 16777216 ]; then
-            echo "Authentication fixture Cargo JSON exceeds 16 MiB" >&2
-            exit 1
-          fi
-          jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$messages" >&2
-          test "$build_status" -eq 0
-          executable=$(jq -ers --arg manifest "$GITHUB_WORKSPACE/Cargo.toml" '
-            [.[] | select(.reason == "compiler-artifact"
-              and .manifest_path == $manifest
-              and .target.name == "keeppeek"
-              and .target.kind == ["lib"]
-              and .profile.test == true
-              and (.executable | type == "string" and length > 0)) | .executable]
-            | if length == 1 then .[0] else error("Expected exactly one KeepPeek lib-test executable") end
-          ' "$messages")
-          test -f "$executable"
-          test -x "$executable"
-          cp -- "$executable" target/e2e-authentication/keeppeek-authentication-fixture
+          test -x target/debug/examples/authentication_browser_fixture
+          cp -- target/debug/examples/authentication_browser_fixture target/e2e-authentication/keeppeek-authentication-fixture
       - name: Upload shared authentication browser fixture
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1384,18 +1501,7 @@ jobs:
 
   ui-e2e:
     name: UI E2E (${{ matrix.shard }}/4)
-    if: >-
-      ${{ !cancelled() &&
-      github.repository == 'xnorpx/keeppeek' &&
-      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
-       (github.event_name == 'pull_request' &&
-        github.actor == 'dependabot[bot]' &&
-        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
-        github.event.pull_request.user.login == 'dependabot[bot]')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
-      (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
-      needs.ui-e2e-build.result == 'success' &&
-      needs.ui-authentication-e2e-build.result == 'success' }}
+    if: github.event_name == 'push'
     needs: [changes, ui-e2e-build, ui-authentication-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1436,6 +1542,7 @@ jobs:
         env:
           KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
           KEEPPEEK_AUTH_E2E_BINARY: ${{ github.workspace }}/target/e2e-authentication/keeppeek-authentication-fixture
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/e2e-ui-build
         run: bun run test:e2e:run -- --shard=${{ matrix.shard }}/4
       - name: Upload UI test reports
         if: always()
@@ -1450,17 +1557,7 @@ jobs:
 
   ui-playback-performance:
     name: UI Playback Performance
-    if: >-
-      ${{ !cancelled() &&
-      github.repository == 'xnorpx/keeppeek' &&
-      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
-       (github.event_name == 'pull_request' &&
-        github.actor == 'dependabot[bot]' &&
-        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
-        github.event.pull_request.user.login == 'dependabot[bot]')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
-      (github.event_name == 'push' || needs.changes.outputs.ui_e2e == 'true') &&
-      needs.ui-e2e-build.result == 'success' }}
+    if: github.event_name == 'push'
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1499,17 +1596,7 @@ jobs:
 
   home-assistant-container:
     name: Home Assistant Container
-    if: >-
-      ${{ !cancelled() &&
-      github.repository == 'xnorpx/keeppeek' &&
-      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
-       (github.event_name == 'pull_request' &&
-        github.actor == 'dependabot[bot]' &&
-        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
-        github.event.pull_request.user.login == 'dependabot[bot]')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
-      (github.event_name == 'push' || needs.changes.outputs.home_assistant == 'true') &&
-      needs.ui-e2e-build.result == 'success' }}
+    if: github.event_name == 'push'
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1563,17 +1650,7 @@ jobs:
 
   external-analysis-conformance:
     name: External Analysis Conformance
-    if: >-
-      ${{ !cancelled() &&
-      github.repository == 'xnorpx/keeppeek' &&
-      ((github.actor == 'xnorpx' && github.triggering_actor == 'xnorpx') ||
-       (github.event_name == 'pull_request' &&
-        github.actor == 'dependabot[bot]' &&
-        (github.triggering_actor == 'dependabot[bot]' || github.triggering_actor == 'xnorpx') &&
-        github.event.pull_request.user.login == 'dependabot[bot]')) &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'xnorpx/keeppeek') &&
-      (github.event_name == 'push' || needs.changes.outputs.python == 'true') &&
-      needs.ui-e2e-build.result == 'success' }}
+    if: github.event_name == 'push'
     needs: [changes, ui-e2e-build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1592,9 +1669,6 @@ jobs:
       - name: Install UI dependencies
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
-        working-directory: ui
-        run: bun run build
       - name: Install Chromium
         working-directory: ui
         run: bunx playwright install --with-deps chromium
@@ -1635,7 +1709,7 @@ jobs:
   ui-windows-build:
     name: UI Windows Build
     needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.ui == 'true'
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -1665,6 +1739,7 @@ jobs:
     needs:
       [
         changes,
+        ui-static,
         ui-e2e-build,
         ui-authentication-e2e-build,
         ui-e2e,
@@ -1679,8 +1754,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           UI_CHANGED: ${{ needs.changes.outputs.ui }}
-          UI_E2E_CHANGED: ${{ needs.changes.outputs.ui_e2e }}
-          HA_CHANGED: ${{ needs.changes.outputs.home_assistant }}
+          UI_STATIC_RESULT: ${{ needs.ui-static.result }}
           E2E_BUILD_RESULT: ${{ needs.ui-e2e-build.result }}
           AUTH_E2E_BUILD_RESULT: ${{ needs.ui-authentication-e2e-build.result }}
           E2E_RESULT: ${{ needs.ui-e2e.result }}
@@ -1688,25 +1762,25 @@ jobs:
           WINDOWS_BUILD_RESULT: ${{ needs.ui-windows-build.result }}
           HOME_ASSISTANT_RESULT: ${{ needs.home-assistant-container.result }}
         run: |
-          if [[ "$EVENT_NAME" == "push" || "$UI_E2E_CHANGED" == "true" ]]; then
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            test "$UI_STATIC_RESULT" = success
             test "$E2E_BUILD_RESULT" = success
             test "$AUTH_E2E_BUILD_RESULT" = success
             test "$E2E_RESULT" = success
             test "$PLAYBACK_PERF_RESULT" = success
+            test "$WINDOWS_BUILD_RESULT" = success
+            test "$HOME_ASSISTANT_RESULT" = success
           else
+            if [[ "$UI_CHANGED" == "true" ]]; then
+              test "$UI_STATIC_RESULT" = success
+            else
+              test "$UI_STATIC_RESULT" = success -o "$UI_STATIC_RESULT" = skipped
+            fi
             test "$E2E_BUILD_RESULT" = success -o "$E2E_BUILD_RESULT" = skipped
             test "$AUTH_E2E_BUILD_RESULT" = success -o "$AUTH_E2E_BUILD_RESULT" = skipped
             test "$E2E_RESULT" = success -o "$E2E_RESULT" = skipped
             test "$PLAYBACK_PERF_RESULT" = success -o "$PLAYBACK_PERF_RESULT" = skipped
-          fi
-          if [[ "$EVENT_NAME" == "push" || "$UI_CHANGED" == "true" ]]; then
-            test "$WINDOWS_BUILD_RESULT" = success
-          else
             test "$WINDOWS_BUILD_RESULT" = success -o "$WINDOWS_BUILD_RESULT" = skipped
-          fi
-          if [[ "$EVENT_NAME" == "push" || "$HA_CHANGED" == "true" ]]; then
-            test "$HOME_ASSISTANT_RESULT" = success
-          else
             test "$HOME_ASSISTANT_RESULT" = success -o "$HOME_ASSISTANT_RESULT" = skipped
           fi
 
@@ -1841,7 +1915,7 @@ jobs:
   container:
     name: Container Build & Smoke Test
     needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.container == 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1877,7 +1951,7 @@ jobs:
   fake-cameras-container:
     name: Fake Cameras Container Build & Smoke Test
     needs: [changes]
-    if: github.event_name == 'push' || needs.changes.outputs.fake_cameras_container == 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1955,12 +2029,18 @@ jobs:
         clippy,
         machete,
         godzilla,
+        doctest,
+        object-detection-example,
+        object-detection-example-windows,
+        object-detection-integration,
         rust-build,
         rust-test,
+        rust-test-realtime,
         rust-test-windows-main,
         macos,
         rust-compatibility-gate,
         ui-static,
+        ui-windows-build,
         ui-gate,
         external-analysis-conformance,
         coverage,
@@ -1995,11 +2075,6 @@ jobs:
         rust-test,
         rust-compatibility-gate,
         ui-static,
-        ui-e2e-build,
-        ui-authentication-e2e-build,
-        ui-e2e,
-        ui-playback-performance,
-        ui-windows-build,
         ui-gate,
         coverage,
       ]
@@ -2042,14 +2117,6 @@ jobs:
               'Build & Test (ubuntu-latest)',
               'Build & Test (windows-latest)',
               'UI (ubuntu-latest)',
-              'UI E2E Build',
-              'UI Authentication E2E Build',
-              'UI E2E (1/4)',
-              'UI E2E (2/4)',
-              'UI E2E (3/4)',
-              'UI E2E (4/4)',
-              'UI Playback Performance',
-              'UI Windows Build',
               'UI (windows-latest)',
               'Coverage (Rust + UI)'
             ];

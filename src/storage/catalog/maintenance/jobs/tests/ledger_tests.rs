@@ -43,6 +43,13 @@ fn maximum_scope_confirmation_preserves_every_object_within_the_wait_budget() {
 #[test]
 fn corrupt_ledgers_fail_closed_without_reconstructing_entries() {
     pollster::block_on(async {
+        let connection = fixture().await;
+        let prepared = prepare(&connection, selection(&connection, 2).await, NOW_MS)
+            .await
+            .unwrap();
+        let queued = run(&connection, confirmation(&prepared), None, NOW_MS + 1)
+            .await
+            .unwrap();
         for mutation in [
             "DELETE FROM recording_maintenance_objects WHERE ordinal = 1",
             "UPDATE recording_maintenance_objects SET recording_id = 'substitute' WHERE ordinal = 1",
@@ -51,13 +58,6 @@ fn corrupt_ledgers_fail_closed_without_reconstructing_entries() {
             "INSERT INTO recording_maintenance_objects
              SELECT id, 2, 'unselected', 'queued' FROM recording_maintenance_intents",
         ] {
-            let connection = fixture().await;
-            let prepared = prepare(&connection, selection(&connection, 2).await, NOW_MS)
-                .await
-                .unwrap();
-            let queued = run(&connection, confirmation(&prepared), None, NOW_MS + 1)
-                .await
-                .unwrap();
             connection.execute_batch(mutation).await.unwrap();
             let count = object_count(&connection).await;
             for action in [
@@ -76,6 +76,17 @@ fn corrupt_ledgers_fail_closed_without_reconstructing_entries() {
                 assert!(connection.is_autocommit().unwrap());
                 assert_eq!(object_count(&connection).await, count);
             }
+            connection
+                .execute_batch(
+                    "DELETE FROM recording_maintenance_objects;
+                     INSERT INTO recording_maintenance_objects (job_id, ordinal, recording_id, state)
+                     SELECT id, 0, 'recording', 'queued' FROM recording_maintenance_intents
+                     UNION ALL
+                     SELECT id, 1, 'recording-1', 'queued' FROM recording_maintenance_intents;",
+                )
+                .await
+                .unwrap();
+            assert_eq!(read(&connection, &queued.id).await, queued);
         }
     });
 }
@@ -167,23 +178,30 @@ fn confirmed_ledger_is_independent_of_later_recording_catalog_changes() {
 
 async fn selection(connection: &turso::Connection, count: usize) -> Snapshot {
     assert!((1..=MAX_RECORDINGS).contains(&count));
-    for ordinal in 1..count {
-        let started_at_ms = i64::try_from(ordinal + 1).unwrap() * 1_000;
-        connection
-            .execute(
+    if count > 1 {
+        connection.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+        let mut insert = connection
+            .prepare_cached(
                 "INSERT INTO recording_files
-             (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
-              path, init_offset, init_len, finalized, file_bytes)
-             VALUES (?1, 'front/sub', 'front', 'sub', ?2, ?3, ?4, 0, 8, 1, 64)",
-                turso::params![
+                 (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
+                  path, init_offset, init_len, finalized, file_bytes)
+                 VALUES (?1, 'front/sub', 'front', 'sub', ?2, ?3, ?4, 0, 8, 1, 64)",
+            )
+            .await
+            .unwrap();
+        for ordinal in 1..count {
+            let started_at_ms = i64::try_from(ordinal + 1).unwrap() * 1_000;
+            insert
+                .execute(turso::params![
                     format!("recording-{ordinal}"),
                     started_at_ms,
                     started_at_ms + 1_000,
                     format!("synthetic-{ordinal}.mp4")
-                ],
-            )
-            .await
-            .unwrap();
+                ])
+                .await
+                .unwrap();
+        }
+        connection.execute_batch("COMMIT").await.unwrap();
     }
     snapshot(
         connection,

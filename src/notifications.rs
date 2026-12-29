@@ -329,6 +329,15 @@ impl Handle {
         source_ids: std::collections::BTreeSet<String>,
         revision: Option<ProfileRevisionFence>,
     ) -> anyhow::Result<usize> {
+        self.set_profile_suppressed_sources_with_timeout(source_ids, revision, COMMAND_TIMEOUT)
+    }
+
+    fn set_profile_suppressed_sources_with_timeout(
+        &self,
+        source_ids: std::collections::BTreeSet<String>,
+        revision: Option<ProfileRevisionFence>,
+        timeout: Duration,
+    ) -> anyhow::Result<usize> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let active = Arc::new(AtomicBool::new(true));
         {
@@ -355,7 +364,7 @@ impl Handle {
                 previous.store(false, Ordering::Release);
             }
         }
-        match reply_rx.recv_timeout(COMMAND_TIMEOUT) {
+        match reply_rx.recv_timeout(timeout) {
             Ok(result) => result,
             Err(error) => {
                 active.store(false, Ordering::Release);
@@ -963,7 +972,11 @@ mod profile_suppression_tests {
             profile_suppression: profile_suppression.clone(),
         };
         let caller = std::thread::spawn(move || {
-            handle.set_profile_suppressed_sources(BTreeSet::from(["front-door".to_owned()]), None)
+            handle.set_profile_suppressed_sources_with_timeout(
+                BTreeSet::from(["front-door".to_owned()]),
+                None,
+                std::time::Duration::from_millis(50),
+            )
         });
         assert!(caller.join().unwrap().is_err());
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import os
@@ -36,11 +37,11 @@ UI_REQUIRED_INPUTS: tuple[str, ...] = (
     "ui/vite.config.ts",
 )
 UI_OPTIONAL_INPUTS: tuple[str, ...] = ("ui/static",)
-UI_PARALLEL_MAX_WORKERS = 3
+UI_PARALLEL_MAX_WORKERS = 4
 
-# ponytail: Skip multi-second Turso churn, qualification, storage soak, and heavyweight MCP/profile
-# lifecycle unit tests in fast local runs so core Rust + UI coverage stays under ~60s; full
-# `scripts/check.bat` / `scripts/check.sh` still executes every test binary across the entire workspace.
+# ponytail: Skip multi-second Turso churn, qualification, storage soak, and heavyweight
+# MCP/profile lifecycle unit tests in fast local runs so core Rust + UI coverage stays
+# under ~60s. Full `scripts/check.bat` and `scripts/check.sh` run every workspace test.
 FAST_RUST_SKIP_PATTERNS: tuple[str, ...] = (
     "state_store_durable::qualification",
     "state_store_durable::tests::continuous_churn",
@@ -128,7 +129,7 @@ def _extract_highlight(output: str) -> str:
     for line in output.splitlines():
         stripped = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
         if (
-            stripped.startswith(("test result:", "svelte-check found"))
+            stripped.startswith(("test result:", "svelte-check found", "Summary ["))
             or (stripped.startswith("Ran ") and "tests across" in stripped)
             or (stripped.startswith("Tests ") and "passed" in stripped)
             or (stripped.startswith("Finished in ") and "oxlint" not in stripped)
@@ -199,18 +200,14 @@ def _terminate_active_processes() -> None:
     with _PROC_LOCK:
         procs = list(_ACTIVE_PROCS)
     for proc in procs:
-        try:
+        with contextlib.suppress(OSError):
             proc.terminate()
-        except OSError:
-            pass
     for proc in procs:
         try:
             proc.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired):
-            try:
+            with contextlib.suppress(OSError):
                 proc.kill()
-            except OSError:
-                pass
 
 
 def _changed_repo_files(git_exe: str | None) -> list[str]:
@@ -311,7 +308,7 @@ def _collect_ui_input_files(
 
 
 def _compute_ui_inputs_fingerprint() -> str:
-    # Match `build_support/ui_build.rs::compute_ui_inputs_fingerprint` so cached Cargo UI stamps reuse cleanly.
+    # Match `build_support/ui_build.rs::compute_ui_inputs_fingerprint` for UI stamp reuse.
     files: list[tuple[str, Path]] = []
     for rel_input in UI_REQUIRED_INPUTS:
         _collect_ui_input_files(REPOSITORY_ROOT / rel_input, True, 0, files)
@@ -335,9 +332,12 @@ def _find_cached_ui_build(fingerprint: str) -> Path | None:
     if not cargo_ui_root.is_dir():
         return None
     shared_dir = cargo_ui_root / "shared"
-    candidates = [shared_dir] + sorted(
-        entry for entry in cargo_ui_root.iterdir() if entry.is_dir() and entry != shared_dir
-    )
+    candidates = [
+        shared_dir,
+        *sorted(
+            entry for entry in cargo_ui_root.iterdir() if entry.is_dir() and entry != shared_dir
+        ),
+    ]
     for candidate in candidates:
         stamp_path = candidate / UI_BUILD_STAMP_FILE
         build_dir = candidate / "build"
@@ -408,14 +408,8 @@ def _resolve_shared_ui_coordinator(
     return _SharedUiCoordinator(None, fingerprint, needs_ui)
 
 
-def _run_rust_static_phase(
-    cargo_exe: str,
-    bun_exe: str,
-    temp_dir: Path,
-    shared_ui: _SharedUiCoordinator,
-) -> list[StepResult]:
-    results: list[StepResult] = []
-    static_jobs: list[tuple[str, list[str]]] = [
+def _static_rust_jobs(cargo_exe: str, bun_exe: str) -> list[tuple[str, list[str]]]:
+    return [
         ("Godzilla async gate", [sys.executable, "scripts/godzilla.py"]),
         ("Rust fmt", [cargo_exe, "fmt", "--all", "--", "--check"]),
         ("Cargo machete", [cargo_exe, "machete"]),
@@ -433,29 +427,94 @@ def _run_rust_static_phase(
         ),
         ("TOML fmt (taplo)", [bun_exe, "x", "@taplo/cli", "fmt", "--check"]),
     ]
-    needs_local_ui_build = (
-        not shared_ui.needs_build
-        and shared_ui.wait_prebuilt_dir() is None
-        and bool(shared_ui.fingerprint)
+
+
+def _nextest_fast_filterset() -> str:
+    assert FAST_RUST_SKIP_PATTERNS, "FAST_RUST_SKIP_PATTERNS must not be empty"
+    escaped = "|".join(
+        re.escape(pattern).replace("/", r"\/") for pattern in FAST_RUST_SKIP_PATTERNS
     )
-    worker_count = len(static_jobs) + (1 if needs_local_ui_build else 0)
-    local_ui_future = None
-    with ThreadPoolExecutor(max_workers=worker_count) as pool:
-        futures = [
-            pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT, temp_dir)
-            for name, cmd in static_jobs
-        ]
-        if needs_local_ui_build:
-            local_ui_future = pool.submit(
-                _build_shared_ui, bun_exe, "Rust", shared_ui.fingerprint, temp_dir
+    return f"not (package(=keeppeek) & test(/{escaped}/))"
+
+
+def _use_nextest_for_fast_subset() -> bool:
+    if shutil.which("cargo-nextest") is None:
+        return False
+    override = os.environ.get("KEEPPEEK_FAST_NEXTEST", "").strip().lower()
+    if override in {"1", "true", "yes"}:
+        return True
+    if override in {"0", "false", "no"}:
+        return False
+    # ponytail: Keep in-process `cargo test` by default on Windows (121.8s vs 176.2s for
+    # 2,138 Win32 process spawns). Use nextest on Unix where fork/exec overhead is minimal.
+    return sys.platform != "win32"
+
+
+def _run_fast_rust_tests(
+    cargo_exe: str,
+    changed_files: list[str],
+    temp_dir: Path,
+    cargo_env: dict[str, str],
+) -> list[StepResult]:
+    macos_flags = ["--features", "macos-test-aws-crypto"] if sys.platform == "darwin" else []
+    changed_crates = _changed_workspace_crates(changed_files)
+    # ponytail: Combine keeppeek and changed workspace crates in one Cargo call so feature
+    # unification runs once instead of invalidating `target/debug/deps` per crate.
+    pkg_args = ["-p", "keeppeek"]
+    for crate_name in changed_crates:
+        pkg_args.extend(["-p", crate_name])
+    target_desc = "keeppeek" if not changed_crates else f"keeppeek + {', '.join(changed_crates)}"
+
+    if _use_nextest_for_fast_subset():
+        return [
+            _run_step(
+                f"{target_desc} --lib (fast subset, nextest)",
+                "Rust",
+                [
+                    cargo_exe,
+                    "nextest",
+                    "run",
+                    "--locked",
+                    *pkg_args,
+                    "--lib",
+                    *macos_flags,
+                    "--cargo-quiet",
+                    "--status-level",
+                    "fail",
+                    "--final-status-level",
+                    "flaky",
+                    "-E",
+                    _nextest_fast_filterset(),
+                ],
+                REPOSITORY_ROOT,
+                temp_dir,
+                cargo_env,
             )
-        for future in futures:
-            results.append(future.result())
-        if local_ui_future is not None:
-            ui_step, built_dir = local_ui_future.result()
-            results.append(ui_step)
-            shared_ui.publish(built_dir)
-    return results
+        ]
+
+    skip_args: list[str] = []
+    for pattern in FAST_RUST_SKIP_PATTERNS:
+        skip_args.extend(["--skip", pattern])
+    return [
+        _run_step(
+            f"{target_desc} --lib (fast subset)",
+            "Rust",
+            [
+                cargo_exe,
+                "test",
+                "--locked",
+                *pkg_args,
+                "--lib",
+                *macos_flags,
+                "--",
+                "-q",
+                *skip_args,
+            ],
+            REPOSITORY_ROOT,
+            temp_dir,
+            cargo_env,
+        )
+    ]
 
 
 def _run_rust_lane(
@@ -465,68 +524,62 @@ def _run_rust_lane(
     temp_dir: Path,
     shared_ui: _SharedUiCoordinator,
 ) -> list[StepResult]:
-    results = _run_rust_static_phase(cargo_exe, bun_exe, temp_dir, shared_ui)
-    if any(step.status == "fail" for step in results):
-        return results
-
-    prebuilt_dir = shared_ui.wait_prebuilt_dir()
-    if prebuilt_dir is None:
-        return results
-    # ponytail: Share one verified UI build across clippy (`dev` + `test` OUT_DIRs) and `cargo test`
-    # via KEEPPEEK_PREBUILT_UI_DIR so Cargo never spawns duplicate `bun run build` runs or races `.svelte-kit`.
-    cargo_env = {PREBUILT_UI_DIR_ENV: str(prebuilt_dir)}
-    if sys.platform == "darwin" and "CARGO_PROFILE_DEV_OPT_LEVEL" not in os.environ:
-        cargo_env["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
-
-    clippy = _run_step(
-        "Rust Clippy (--all --all-targets)",
-        "Rust",
-        [cargo_exe, "clippy", "--locked", "--all", "--all-targets", "--", "-D", "warnings"],
-        REPOSITORY_ROOT,
-        temp_dir,
-        cargo_env,
+    results: list[StepResult] = []
+    static_jobs = _static_rust_jobs(cargo_exe, bun_exe)
+    needs_local_ui_build = (
+        not shared_ui.needs_build
+        and shared_ui.wait_prebuilt_dir() is None
+        and bool(shared_ui.fingerprint)
     )
-    results.append(clippy)
-    if clippy.status == "fail":
-        return results
+    # Overlap read-only static linters (which never touch `target/`) with Clippy.
+    with ThreadPoolExecutor(max_workers=len(static_jobs) + 1) as pool:
+        static_futures = [
+            pool.submit(_run_step, name, "Rust", cmd, REPOSITORY_ROOT, temp_dir)
+            for name, cmd in static_jobs
+        ]
+        if needs_local_ui_build:
+            ui_step, built_dir = _build_shared_ui(bun_exe, "Rust", shared_ui.fingerprint, temp_dir)
+            results.append(ui_step)
+            shared_ui.publish(built_dir)
 
-    macos_flags = ["--features", "macos-test-aws-crypto"] if sys.platform == "darwin" else []
-    skip_args: list[str] = []
-    for pattern in FAST_RUST_SKIP_PATTERNS:
-        skip_args.extend(["--skip", pattern])
-
-    rust_tests = _run_step(
-        "keeppeek --lib (fast subset)",
-        "Rust",
-        [
-            cargo_exe,
-            "test",
-            "--locked",
-            "-p",
-            "keeppeek",
-            "--lib",
-            *macos_flags,
-            "--",
-            "-q",
-            *skip_args,
-        ],
-        REPOSITORY_ROOT,
-        temp_dir,
-        cargo_env,
-    )
-    results.append(rust_tests)
-
-    for crate_name in _changed_workspace_crates(changed_files):
-        results.append(
-            _run_step(
-                f"changed crate {crate_name} --lib",
+        prebuilt_dir = shared_ui.wait_prebuilt_dir()
+        clippy_future = None
+        cargo_env: dict[str, str] = {}
+        if prebuilt_dir is not None:
+            # ponytail: Share one verified UI build across clippy and Rust tests through
+            # KEEPPEEK_PREBUILT_UI_DIR so Cargo skips duplicate `bun run build` runs.
+            cargo_env = {PREBUILT_UI_DIR_ENV: str(prebuilt_dir)}
+            if sys.platform == "darwin" and "CARGO_PROFILE_DEV_OPT_LEVEL" not in os.environ:
+                cargo_env["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
+            clippy_future = pool.submit(
+                _run_step,
+                "Rust Clippy (--all --all-targets)",
                 "Rust",
-                [cargo_exe, "test", "--locked", "-p", crate_name, "--lib", "--", "-q"],
+                [
+                    cargo_exe,
+                    "clippy",
+                    "--locked",
+                    "--all",
+                    "--all-targets",
+                    "--features",
+                    "keeppeek/auth-e2e-fixture",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
                 REPOSITORY_ROOT,
                 temp_dir,
                 cargo_env,
             )
-        )
+
+        results.extend(future.result() for future in static_futures)
+        if clippy_future is not None:
+            results.append(clippy_future.result())
+
+    if prebuilt_dir is None or any(step.status == "fail" for step in results):
+        return results
+
+    results.extend(_run_fast_rust_tests(cargo_exe, changed_files, temp_dir, cargo_env))
     return results
 
 
@@ -590,7 +643,7 @@ def _run_ui_lane(
     if prep_step.status == "fail":
         return results
 
-    # Sync `.svelte-kit` once upfront so read-only lint, typecheck, and unit tests run in parallel safely.
+    # Sync `.svelte-kit` once first so lint, typecheck, and unit tests run in parallel safely.
     prettier_paths = _changed_prettier_paths(changed_files)
     parallel_jobs: list[tuple[str, list[str]]] = [
         ("UI lint (oxlint)", [bun_exe, "run", "lint"]),
@@ -626,8 +679,7 @@ def _run_ui_lane(
             pool.submit(_run_step, name, "UI", cmd, UI_ROOT, temp_dir)
             for name, cmd in parallel_jobs
         ]
-        for future in futures:
-            results.append(future.result())
+        results.extend(future.result() for future in futures)
 
     if not prettier_paths:
         results.append(_skip_step("Prettier changed", "UI", "no changed UI/markdown files"))
@@ -658,7 +710,7 @@ def main(argv: list[str] | None = None) -> int:
     shared_ui = _resolve_shared_ui_coordinator(not args.ui_only, not args.rust_only)
     started_at = time.perf_counter()
     all_results: list[StepResult] = []
-    # ponytail: Scope child TEMP/TMP per run so repeated test runs never accumulate gigabytes of temp files.
+    # ponytail: Scope child TEMP/TMP per run so repeated runs do not accumulate temp files.
     run_temp_dir = Path(tempfile.mkdtemp(prefix="keeppeek-check-fast-"))
 
     try:

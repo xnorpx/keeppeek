@@ -376,7 +376,7 @@ for (const entry of ['Keep', 'Event'] as const) {
 			await dialog.getByLabel('Allow download').setChecked(download);
 			const clock = await page.request.get(fixture.origin + '/auth/session', { timeout: 10_000 });
 			expect(clock.ok()).toBe(true);
-			const expiry = recorderUtc(clock.headers().date) + (download ? 180_000 : 45_000);
+			const expiry = recorderUtc(clock.headers().date) + (download ? 180_000 : 12_000);
 			await dialog.getByLabel('Expires (UTC)').fill(new Date(expiry).toISOString().slice(0, 19));
 			await dialog.getByRole('button', { name: 'Create guest link', exact: true }).click();
 			const url = await dialog.getByLabel('One-time guest link').inputValue();

@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 import { playwright } from '@vitest/browser-playwright';
@@ -9,6 +10,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 const apiTarget = process.env.KEEPPEEK_API_TARGET ?? 'http://localhost:3000';
 const buildDir = process.env.KEEPPEEK_UI_BUILD_DIR ?? 'build';
 const isCI = Boolean(process.env.CI);
+const vitestWorkers = Math.max(1, Math.min(2, Math.floor(availableParallelism() / 2)));
 const uiRoot = resolve('.');
 const appCssPath = resolve(uiRoot, 'src/app.css').replaceAll('\\', '/');
 const fontSourceRoots = [
@@ -156,6 +158,7 @@ export default defineConfig({
 	},
 	test: {
 		expect: { requireAssertions: true },
+		maxWorkers: vitestWorkers,
 		reporters: isCI
 			? [
 					'default',
@@ -174,8 +177,6 @@ export default defineConfig({
 				extends: './vite.config.ts',
 				test: {
 					name: 'client',
-					// Browser projects own separate pools, so each pool needs an explicit limit.
-					maxWorkers: 1,
 					browser: {
 						enabled: true,
 						provider: playwright(),
@@ -189,7 +190,6 @@ export default defineConfig({
 				extends: './vite.config.ts',
 				test: {
 					name: 'visual',
-					maxWorkers: 1,
 					browser: {
 						enabled: true,
 						provider: playwright(),

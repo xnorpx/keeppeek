@@ -616,19 +616,7 @@ pub(super) mod tests {
         let path = base.join(format!("keeppeek-owned-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path)?;
         #[cfg(windows)]
-        anyhow::ensure!(
-            std::process::Command::new("powershell.exe")
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/.github/scripts/protect-test-directory.ps1"
-                ))
-                .arg("-Directory")
-                .arg(&path)
-                .status()?
-                .success(),
-            "cannot protect fixture directory"
-        );
+        crate::storage::volumes::runtime::tests::protect_created_root(&path)?;
         Ok((path.clone(), Root::open(&path)?))
     }
 

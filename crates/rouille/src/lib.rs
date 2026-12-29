@@ -532,9 +532,12 @@ where
         let (tx, rx) = mpsc::channel();
         let handle = thread::spawn(move || {
             while rx.try_recv().is_err() {
-                // In order to reduce CPU load wait 1s for a recv before looping again
-                while let Ok(Some(request)) = self.server.recv_timeout(Duration::from_secs(1)) {
+                // Poll every 20ms so stop signals finish quickly without busy-spinning.
+                while let Ok(Some(request)) = self.server.recv_timeout(Duration::from_millis(20)) {
                     self.process(request);
+                    if rx.try_recv().is_ok() {
+                        break;
+                    }
                 }
             }
         });

@@ -372,6 +372,7 @@ test('renders the focus filmstrip as video-only camera switches', async ({ page 
 
 test('refreshes startup health evidence in place without reopening Peek', async ({ page }) => {
 	test.setTimeout(30_000);
+	await page.clock.install();
 	const staleEvidence = mixedHealth.cameras?.find((camera) => camera.id === 'alley');
 	const offlineEvidence = mixedHealth.cameras?.find((camera) => camera.id === 'back-yard');
 	if (!staleEvidence || !offlineEvidence)
@@ -409,11 +410,15 @@ test('refreshes startup health evidence in place without reopening Peek', async 
 
 	const tile = page.locator('[data-peek-camera="front-door"]');
 	await expect(tile).toHaveAttribute('data-peek-camera-state', 'unknown');
+	await page.clock.runFor(5_000);
 	await expect(tile).toHaveAttribute('data-peek-camera-state', 'healthy', { timeout: 12_000 });
 	await expect(tile.locator('[data-peek-camera-status]')).toHaveCount(0);
+	await page.clock.runFor(5_000);
 	await expect(tile).toHaveAttribute('data-peek-camera-state', 'stale', { timeout: 7_000 });
 	await expect(tile).toContainText('STALE');
+	await page.clock.runFor(5_000);
 	await expect(tile).toHaveAttribute('data-peek-camera-state', 'offline', { timeout: 7_000 });
+	await page.clock.runFor(5_000);
 	await expect(tile).toHaveAttribute('data-peek-camera-state', 'healthy', { timeout: 7_000 });
 });
 

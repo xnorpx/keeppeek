@@ -548,11 +548,13 @@ describe('TimelineRepository', () => {
 				}
 			)
 		};
+		const diskGet = vi.fn(async () => null);
 		const repository = new TimelineRepository(client, {
-			get: async () => null,
+			get: diskGet,
 			put: async () => undefined
 		});
 
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {
 			await repository.loadWindow({
 				sourceIds: ['front-door'],
@@ -562,11 +564,13 @@ describe('TimelineRepository', () => {
 				prefetchMs: 0,
 				viewportExtentPx: 600
 			});
-			await new Promise((resolve) => setTimeout(resolve, 25));
+			await vi.advanceTimersByTimeAsync(100);
 			expect(calls).toHaveLength(1);
+			expect(diskGet).not.toHaveBeenCalled();
 			expect(repository.events[0]?.thumbnail_url).toBeNull();
 		} finally {
 			repository.dispose();
+			vi.useRealTimers();
 		}
 	});
 

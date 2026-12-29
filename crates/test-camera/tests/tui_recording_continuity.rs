@@ -25,7 +25,7 @@ const CHILD_CONFIG_ENV: &str = "KEEPPEEK_TUI_CONTINUITY_CONFIG";
 const CHILD_MODE_ENV: &str = "KEEPPEEK_TUI_CONTINUITY_MODE";
 const STREAMS: [&str; 2] = ["front/main", "front/sub"];
 const TIMEOUT: Duration = Duration::from_secs(30);
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 // Allow small GOP timestamp rounding without masking a missed fragment.
 const MAX_FRAGMENT_GAP_MS: i64 = 120;
 
@@ -469,9 +469,17 @@ fn verify_stream_fragments(
             "{stream} fragment exceeds finalized file length ({end} > {size})"
         );
     }
-    for path in files.keys() {
-        verify_mp4_file(stream, Path::new(path))?;
-    }
+    let file_paths: Vec<PathBuf> = files.into_keys().map(PathBuf::from).collect();
+    thread::scope(|scope| -> Result<()> {
+        let jobs: Vec<_> = file_paths
+            .iter()
+            .map(|path| scope.spawn(move || verify_mp4_file(stream, path)))
+            .collect();
+        for job in jobs {
+            job.join().expect("MP4 verification thread panicked")?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -548,63 +556,69 @@ fn dashboard_on_detach_and_ctrl_c_preserve_decodable_continuous_recordings() -> 
     verify_stream_recordings(&catalog_path, 4, Some(detach_unix_ms))
 }
 
+fn verify_direct_ctrl_c_mode(camera: &TestCamera, mode: &str) -> Result<()> {
+    let pair = native_pty_system().openpty(terminal_size(100, 30))?;
+    let mut output = TerminalOutput::new(pair.master.as_ref())?;
+    let (mut recorder, port) = spawn_pty_recorder(
+        pair.slave.as_ref(),
+        camera,
+        mode,
+        "dashboard_off_and_direct_ctrl_c_finalize_decodable_continuous_recordings",
+    )?;
+    drop(pair.slave);
+
+    let mut captured = Vec::new();
+    if mode == "auto" {
+        output.through(b"Uptime")?;
+        output.through(b"front")?;
+    } else {
+        let client = KeepPeekClient::new(&format!("http://127.0.0.1:{port}"));
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            output.drain_into(Some(&mut captured))?;
+            if client.health().is_ok_and(|health| health.status == "ok") {
+                break;
+            }
+            if let Some(status) = recorder.child.try_wait()? {
+                output.drain_into(Some(&mut captured))?;
+                bail!(
+                    "--tui never child exited early ({status}): {}",
+                    String::from_utf8_lossy(&captured)
+                );
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "--tui never server never became healthy; output={}",
+                String::from_utf8_lossy(&captured)
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+    let capture_target = (mode == "never").then_some(&mut captured);
+    let _ = wait_for_recording_growth(&recorder.directory, &mut output, capture_target, 3)?;
+    if mode == "never" {
+        output.drain_into(Some(&mut captured))?;
+        ensure!(
+            !captured.windows(8).any(|part| part == b"\x1b[?1049h"),
+            "--tui never entered the alternate screen while recording"
+        );
+    }
+    stop_with_ctrl_c(&mut recorder, &mut output, mode == "auto")?;
+    let catalog_path = find_catalog_db(&recorder.directory)?;
+    verify_stream_recordings(&catalog_path, 3, None)
+}
+
 #[test]
 fn dashboard_off_and_direct_ctrl_c_finalize_decodable_continuous_recordings() -> Result<()> {
     if maybe_run_child_server()? {
         return Ok(());
     }
     let camera = fixture_camera()?;
-
-    for mode in ["never", "auto"] {
-        let pair = native_pty_system().openpty(terminal_size(100, 30))?;
-        let mut output = TerminalOutput::new(pair.master.as_ref())?;
-        let (mut recorder, port) = spawn_pty_recorder(
-            pair.slave.as_ref(),
-            &camera,
-            mode,
-            "dashboard_off_and_direct_ctrl_c_finalize_decodable_continuous_recordings",
-        )?;
-        drop(pair.slave);
-
-        let mut captured = Vec::new();
-        if mode == "auto" {
-            output.through(b"Uptime")?;
-            output.through(b"front")?;
-        } else {
-            let client = KeepPeekClient::new(&format!("http://127.0.0.1:{port}"));
-            let deadline = Instant::now() + TIMEOUT;
-            loop {
-                output.drain_into(Some(&mut captured))?;
-                if client.health().is_ok_and(|health| health.status == "ok") {
-                    break;
-                }
-                if let Some(status) = recorder.child.try_wait()? {
-                    output.drain_into(Some(&mut captured))?;
-                    bail!(
-                        "--tui never child exited early ({status}): {}",
-                        String::from_utf8_lossy(&captured)
-                    );
-                }
-                ensure!(
-                    Instant::now() < deadline,
-                    "--tui never server never became healthy; output={}",
-                    String::from_utf8_lossy(&captured)
-                );
-                thread::sleep(POLL_INTERVAL);
-            }
-        }
-        let capture_target = (mode == "never").then_some(&mut captured);
-        let _ = wait_for_recording_growth(&recorder.directory, &mut output, capture_target, 3)?;
-        if mode == "never" {
-            output.drain_into(Some(&mut captured))?;
-            ensure!(
-                !captured.windows(8).any(|part| part == b"\x1b[?1049h"),
-                "--tui never entered the alternate screen while recording"
-            );
-        }
-        stop_with_ctrl_c(&mut recorder, &mut output, mode == "auto")?;
-        let catalog_path = find_catalog_db(&recorder.directory)?;
-        verify_stream_recordings(&catalog_path, 3, None)?;
-    }
-    Ok(())
+    thread::scope(|scope| -> Result<()> {
+        let never = scope.spawn(|| verify_direct_ctrl_c_mode(&camera, "never"));
+        let auto = scope.spawn(|| verify_direct_ctrl_c_mode(&camera, "auto"));
+        never.join().expect("never mode thread panicked")?;
+        auto.join().expect("auto mode thread panicked")?;
+        Ok(())
+    })
 }

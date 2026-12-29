@@ -324,3 +324,255 @@ fn recording_events<'a>(
     }
     Ok(observations)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::metadata::EventSource;
+
+    fn sample_recording() -> Recording<'static> {
+        Recording {
+            camera_id: "front",
+            stream_id: "main",
+            interval: Interval::new(1_000, 11_000).unwrap(),
+            protected: false,
+            committed_deadline_ms: None,
+        }
+    }
+
+    fn sample_event(id: &str, kind: &str, start_ms: i64, end_ms: Option<i64>) -> TimelineEvent {
+        TimelineEvent {
+            id: id.into(),
+            revision: 1,
+            camera_id: "front".into(),
+            stream: None,
+            source: EventSource::KeepPeek,
+            kind: kind.into(),
+            start_time_ms: start_ms,
+            end_time_ms: end_ms,
+            confidence: None,
+            bbox: None,
+            bbox_attachment_id: None,
+            zone: None,
+            text: None,
+            payload: None,
+            attachments: Vec::new(),
+            canonical_attachment_id: None,
+            icon_key: kind.into(),
+            rejected_icon_key: None,
+            thumbnail_filename: None,
+            object: None,
+            related_objects: Vec::new(),
+            scene: None,
+        }
+    }
+
+    #[test]
+    fn half_open_interval_boundaries_and_event_shapes() {
+        assert!(Interval::new(1_000, 1_000).is_err());
+        assert!(Interval::new(1_001, 1_000).is_err());
+
+        let policy = Policy::new(vec![
+            Rule::new("motion", 60_000, Predicate::Motion).unwrap(),
+        ])
+        .unwrap();
+        let rec = sample_recording();
+
+        for (start, end, expected_match) in [
+            (0, Some(1_000), false),
+            (11_000, Some(12_000), false),
+            (0, Some(1_001), true),
+            (10_999, Some(12_000), true),
+            (999, Some(999), false),
+            (1_000, Some(1_000), true),
+            (10_999, Some(10_999), true),
+            (11_000, Some(11_000), false),
+            (500, None, true),
+            (10_999, None, true),
+            (11_000, None, false),
+            (12_000, None, false),
+        ] {
+            let decision = policy
+                .resolve(rec, &[sample_event("evt-1", "motion", start, end)])
+                .unwrap();
+            assert_eq!(
+                decision.deadline_ms.is_some(),
+                expected_match,
+                "half-open overlap mismatch for [{start}, {end:?})"
+            );
+            if expected_match {
+                assert_eq!(decision.deadline_ms, Some(71_000));
+                assert_eq!(decision.matching_rules, vec!["motion"]);
+                assert_eq!(decision.reason, Reason::MatchingRules);
+            } else {
+                assert_eq!(decision.reason, Reason::NoMatchingEvidence);
+                assert!(decision.matching_rules.is_empty());
+            }
+        }
+
+        assert!(
+            policy
+                .resolve(
+                    rec,
+                    &[sample_event("bad-order", "motion", 2_000, Some(1_999))]
+                )
+                .is_err()
+        );
+        assert!(
+            policy
+                .resolve(
+                    rec,
+                    &[sample_event(
+                        "pulse-max",
+                        "motion",
+                        i64::MAX,
+                        Some(i64::MAX)
+                    )]
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unmatched_vs_protected_and_committed_deadline_selection() {
+        let motion_policy = Policy::new(vec![
+            Rule::new("motion", 60_000, Predicate::Motion).unwrap(),
+        ])
+        .unwrap();
+        let rec = sample_recording();
+
+        let person_evt = sample_event("e-person", "person", 2_000, Some(3_000));
+        let mut other_camera = sample_event("e-cam", "motion", 2_000, Some(3_000));
+        other_camera.camera_id = "back".into();
+        let mut other_stream = sample_event("e-sub", "motion", 2_000, Some(3_000));
+        other_stream.stream = Some("sub".into());
+
+        for unmatched in [person_evt, other_camera, other_stream] {
+            let decision = motion_policy.resolve(rec, &[unmatched]).unwrap();
+            assert_eq!(decision.reason, Reason::NoMatchingEvidence);
+            assert_eq!(decision.deadline_ms, None);
+            assert!(decision.expired(11_000));
+        }
+
+        let mut exact_stream = sample_event("e-main", "motion", 2_000, Some(3_000));
+        exact_stream.stream = Some("main".into());
+        assert_eq!(
+            motion_policy
+                .resolve(rec, &[exact_stream.clone()])
+                .unwrap()
+                .deadline_ms,
+            Some(71_000)
+        );
+
+        let mut protected_unmatched = rec;
+        protected_unmatched.protected = true;
+        let decision = motion_policy.resolve(protected_unmatched, &[]).unwrap();
+        assert_eq!(decision.reason, Reason::Protected);
+        assert_eq!(decision.deadline_ms, None);
+        assert!(!decision.expired(i64::MAX));
+
+        let decision = motion_policy
+            .resolve(protected_unmatched, &[exact_stream])
+            .unwrap();
+        assert_eq!(decision.reason, Reason::Protected);
+        assert_eq!(decision.deadline_ms, Some(71_000));
+        assert_eq!(decision.matching_rules, vec!["motion"]);
+        assert!(!decision.expired(i64::MAX));
+
+        let mut committed = rec;
+        committed.committed_deadline_ms = Some(100_000);
+        let kept = motion_policy
+            .resolve(
+                committed,
+                &[sample_event("e-m", "motion", 2_000, Some(3_000))],
+            )
+            .unwrap();
+        assert_eq!(kept.reason, Reason::CommittedDeadline);
+        assert_eq!(kept.deadline_ms, Some(100_000));
+        assert!(!kept.expired(99_999));
+        assert!(kept.expired(100_000));
+
+        committed.committed_deadline_ms = Some(50_000);
+        let extended = motion_policy
+            .resolve(
+                committed,
+                &[sample_event("e-m", "motion", 2_000, Some(3_000))],
+            )
+            .unwrap();
+        assert_eq!(extended.reason, Reason::MatchingRules);
+        assert_eq!(extended.deadline_ms, Some(71_000));
+    }
+
+    #[test]
+    fn rule_precedence_zero_disable_and_input_bounds() {
+        let disabled = Policy::new(vec![
+            Rule::new("continuous", 0, Predicate::Continuous).unwrap(),
+            Rule::new("motion", 0, Predicate::Motion).unwrap(),
+        ])
+        .unwrap();
+        assert!(!disabled.requires_event_evidence());
+        let decision = disabled
+            .resolve(
+                sample_recording(),
+                &[sample_event("e1", "motion", 2_000, Some(3_000))],
+            )
+            .unwrap();
+        assert_eq!(decision.reason, Reason::NoMatchingEvidence);
+        assert!(decision.matching_rules.is_empty());
+
+        let short = Rule::new("continuous", 10_000, Predicate::Continuous).unwrap();
+        let long = Rule::new(
+            "person",
+            90_000,
+            Predicate::Event {
+                event_type: "person".into(),
+            },
+        )
+        .unwrap();
+        let events = [sample_event("p1", "person", 5_000, Some(6_000))];
+        for rules in [vec![short.clone(), long.clone()], vec![long, short]] {
+            let policy = Policy::new(rules).unwrap();
+            assert!(policy.requires_event_evidence());
+            let decision = policy.resolve(sample_recording(), &events).unwrap();
+            assert_eq!(decision.deadline_ms, Some(101_000));
+            assert_eq!(decision.matching_rules.len(), 2);
+        }
+
+        let dup = sample_event("dup", "motion", 2_000, Some(3_000));
+        let policy =
+            Policy::new(vec![Rule::new("motion", 1_000, Predicate::Motion).unwrap()]).unwrap();
+        assert!(
+            policy
+                .resolve(sample_recording(), &[dup.clone(), dup])
+                .is_err()
+        );
+        assert!(
+            policy
+                .resolve(
+                    sample_recording(),
+                    &[sample_event("", "motion", 2_000, Some(3_000))]
+                )
+                .is_err()
+        );
+        let mut missing_stream = sample_recording();
+        missing_stream.stream_id = "";
+        assert!(policy.resolve(missing_stream, &[]).is_err());
+
+        let too_many_events: Vec<_> = (0..=MAX_EVENTS)
+            .map(|i| sample_event(&format!("e-{i}"), "motion", 2_000, Some(3_000)))
+            .collect();
+        assert!(
+            policy
+                .resolve(sample_recording(), &too_many_events)
+                .is_err()
+        );
+
+        let mut overflow_rec = sample_recording();
+        overflow_rec.interval = Interval::new(i64::MAX - 10, i64::MAX).unwrap();
+        let continuous = Policy::new(vec![
+            Rule::new("continuous", 1, Predicate::Continuous).unwrap(),
+        ])
+        .unwrap();
+        assert!(continuous.resolve(overflow_rec, &[]).is_err());
+    }
+}

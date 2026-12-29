@@ -10,7 +10,7 @@ Visit [keeppeek.app](https://keeppeek.app) or join the [KeepPeek Discord](https:
 
 ## Try KeepPeek in 60 seconds
 
-Start the multi-arch container (`linux/amd64`, `linux/arm64`) and add two free public H.264 demo cameras with no local hardware:
+Start the multi-arch container (`linux/amd64`, `linux/arm64`) and add a free public H.264 demo camera with no local hardware:
 
 ```sh
 mkdir -p keeppeek-data
@@ -21,7 +21,7 @@ docker run --rm --name keeppeek -p 8081:8081 \
 ```
 
 1. Open `http://localhost:8081` and complete `/setup`.
-2. Open **Cameras → Add camera** (`/cameras/new`) and select **Add 2 free demo cameras**.
+2. Open **Cameras → Add camera** (`/cameras/new`) and select **Add free demo camera**.
 3. Open **Dashboard** (`/`) to watch the live multi-camera WebRTC wall.
 
 See [Get started](./get-started.md) for native macOS `.dmg`, signed Windows installers, Linux archives, and browser H.265 setup.

@@ -225,6 +225,25 @@ fn send_line(writer: &mut TcpStream, line: &str) {
     writer.flush().unwrap();
 }
 
+// Wait briefly for the prior handler thread to drop its connection permit after sending 221.
+fn connect_smtp_ready(smtp_addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
+    let mut attempt = 0;
+    loop {
+        let conn = TcpStream::connect(smtp_addr).unwrap();
+        let mut reader = BufReader::new(conn.try_clone().unwrap());
+        let greeting = read_line(&mut reader);
+        if greeting.starts_with("220 ") {
+            return (conn, reader);
+        }
+        assert!(
+            greeting.starts_with("421 ") && attempt < 50,
+            "unexpected SMTP greeting after reconnect: {greeting:?}"
+        );
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn parse_pasv_addr(line: &str) -> SocketAddr {
     let start = line.find('(').unwrap() + 1;
     let end = line.find(')').unwrap();
@@ -763,9 +782,7 @@ Content-Transfer-Encoding: base64\r\n\r\n\
     assert!(wake_registry.is_wake_active(cam_ip));
 
     {
-        let mut s = TcpStream::connect(smtp_addr).unwrap();
-        let mut r = BufReader::new(s.try_clone().unwrap());
-        assert!(read_line(&mut r).starts_with("220 "));
+        let (mut s, mut r) = connect_smtp_ready(smtp_addr);
         send_line(&mut s, "HELO cam.local");
         assert!(read_line(&mut r).starts_with("250 "));
         send_line(&mut s, "AUTH LOGIN");
@@ -1480,9 +1497,7 @@ fn ingest_privacy_blocks_ftp_and_smtp_and_ipv4_mapped_auth_and_smtp_overlong_lin
 
     // Active privacy suppresses SMTP alerts and wake requests. Overlong DATA lines return 500.
     {
-        let mut s = TcpStream::connect(smtp_addr).unwrap();
-        let mut r = BufReader::new(s.try_clone().unwrap());
-        assert!(read_line(&mut r).starts_with("220 "));
+        let (mut s, mut r) = connect_smtp_ready(smtp_addr);
         send_line(&mut s, "HELO cam.local");
         assert!(read_line(&mut r).starts_with("250 "));
         let plain = base64::engine::general_purpose::STANDARD.encode(b"\0argus_u\0secret-pw");
@@ -1795,9 +1810,7 @@ fn runtime_deactivates_and_fences_inactive_or_restarted_cameras() {
         assert!(read_line(&mut r).starts_with("530 "));
     }
     {
-        let mut s = TcpStream::connect(smtp_addr).unwrap();
-        let mut r = BufReader::new(s.try_clone().unwrap());
-        assert!(read_line(&mut r).starts_with("220 "));
+        let (mut s, mut r) = connect_smtp_ready(smtp_addr);
         let plain = base64::engine::general_purpose::STANDARD.encode(b"\0argus_u\0secret-pw");
         send_line(&mut s, &format!("AUTH PLAIN {plain}"));
         assert!(read_line(&mut r).starts_with("535 "));

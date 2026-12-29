@@ -521,6 +521,10 @@ enum Command {
         recording: CatalogRecording,
         reply: SyncSender<anyhow::Result<()>>,
     },
+    UpsertRecordings {
+        recordings: Vec<CatalogRecording>,
+        reply: SyncSender<anyhow::Result<()>>,
+    },
     InsertFragment {
         fragment: CatalogFragment,
         reply: SyncSender<anyhow::Result<()>>,
@@ -564,6 +568,10 @@ enum Command {
     InsertEvent {
         event: Box<TimelineEvent>,
         publication: Option<EventPublicationIdentity>,
+        reply: SyncSender<anyhow::Result<()>>,
+    },
+    InsertEvents {
+        events: Vec<TimelineEvent>,
         reply: SyncSender<anyhow::Result<()>>,
     },
     InsertEventPreservingAttachments {
@@ -952,10 +960,10 @@ impl RecordingCatalog {
         let lease = Arc::new(lease);
         let connection = connect_configured(&database, WRITER_CACHE_SIZE_KIB)?;
         let search_connection = connect_configured(&database, READER_CACHE_SIZE_KIB)?;
-        let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
-        // ponytail: Authority lease checks durability with FULL. WAL runtime batches stay
-        // crash-safe under NORMAL without fsyncing every fragment tx.
+        // ponytail: Authority lease verifies durability with FULL. WAL schema init and runtime
+        // batches stay crash-safe and idempotent under NORMAL without per-DDL fsyncs.
         pollster::block_on(connection.execute("PRAGMA synchronous = NORMAL", ()))?;
+        let (legacy_recordings, semantic_ok) = pollster::block_on(prepare_catalog(&connection))?;
 
         let (tx, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
         let (search_tx, search_rx) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -1235,6 +1243,25 @@ impl RecordingCatalogHandle {
         let (reply, response) = mpsc::sync_channel(1);
         self.tx
             .send(Command::UpsertRecording { recording, reply })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    /// Upserts a bounded batch of recordings in one catalog transaction.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub fn upsert_recordings(&self, recordings: Vec<CatalogRecording>) -> anyhow::Result<()> {
+        if recordings.is_empty() {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            recordings.len() <= 4_096,
+            "recording batch exceeds bounded limit"
+        );
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::UpsertRecordings { recordings, reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -1581,6 +1608,21 @@ impl RecordingCatalogHandle {
                 publication: None,
                 reply,
             })
+            .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
+        response
+            .recv()
+            .map_err(|_| anyhow::anyhow!("recording catalog stopped before replying"))?
+    }
+
+    /// Inserts a bounded batch of events in one catalog transaction.
+    pub fn insert_events(&self, events: Vec<TimelineEvent>) -> anyhow::Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        anyhow::ensure!(events.len() <= 4_096, "event batch exceeds bounded limit");
+        let (reply, response) = mpsc::sync_channel(1);
+        self.tx
+            .send(Command::InsertEvents { events, reply })
             .map_err(|_| anyhow::anyhow!("recording catalog is unavailable"))?;
         response
             .recv()
@@ -2471,6 +2513,39 @@ fn run_catalog(
                 }
                 let _ = reply.send(result);
             }
+            Command::UpsertRecordings { recordings, reply } => {
+                let snapshots = recordings.clone();
+                let result = pollster::block_on(async {
+                    connection.execute_batch("BEGIN IMMEDIATE").await?;
+                    let outcome = async {
+                        for recording in recordings {
+                            readers::ensure_path_change_idle(
+                                &connection,
+                                &readers,
+                                &recording.id,
+                                &recording.path,
+                            )
+                            .await?;
+                            upsert_recording(&connection, recording).await?;
+                        }
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    match outcome {
+                        Ok(()) => connection.execute_batch("COMMIT").await.map_err(Into::into),
+                        Err(error) => {
+                            let _ = connection.execute_batch("ROLLBACK").await;
+                            Err(error)
+                        }
+                    }
+                });
+                if result.is_ok() {
+                    for snapshot in &snapshots {
+                        read_cache.on_upsert_recording(snapshot);
+                    }
+                }
+                let _ = reply.send(result);
+            }
             Command::InsertFragment { fragment, reply } => {
                 let span = (
                     fragment.start_ms,
@@ -2642,6 +2717,13 @@ fn run_catalog(
                 reply,
             } => {
                 let result = pollster::block_on(insert_event(&connection, *event, publication));
+                if result.is_ok() {
+                    read_cache.invalidate_event_stats();
+                }
+                let _ = reply.send(result);
+            }
+            Command::InsertEvents { events, reply } => {
+                let result = pollster::block_on(event_write::insert_batch(&connection, events));
                 if result.is_ok() {
                     read_cache.invalidate_event_stats();
                 }
@@ -4074,9 +4156,50 @@ async fn count_retention_held_recordings(connection: &turso::Connection) -> anyh
 
 async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Result<()> {
     connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .await?;
+    let icon_key_added = initialize_core_ddl_transaction(connection).await?;
+    backfill_max_event_span(connection).await?;
+    initialize_fragment_totals(connection).await?;
+    initialize_file_totals(connection).await?;
+    backfill_event_presentation(connection, icon_key_added).await?;
+    apply_event_search_backfill(connection).await?;
+    apply_event_text_token_backfill(connection).await?;
+    backfill_recording_coverage(connection).await?;
+    initialize_operational_schema(connection).await?;
+    archive::initialize(connection).await?;
+    relocation::initialize(connection).await?;
+    seed_keyframe_backfill_pending(connection).await?;
+    analytics::initialize(connection).await?;
+    Ok(())
+}
+
+async fn initialize_core_ddl_transaction(connection: &turso::Connection) -> anyhow::Result<bool> {
+    let manage_tx = connection.is_autocommit()?;
+    if manage_tx {
+        connection.execute_batch("BEGIN IMMEDIATE").await?;
+    }
+    let result = initialize_core_ddl(connection).await;
+    if manage_tx {
+        match result {
+            Ok(icon_key_added) => {
+                connection.execute_batch("COMMIT").await?;
+                Ok(icon_key_added)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK").await;
+                Err(error)
+            }
+        }
+    } else {
+        result
+    }
+}
+
+async fn initialize_core_ddl(connection: &turso::Connection) -> anyhow::Result<bool> {
+    connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS catalog_schema_migrations (
+            "CREATE TABLE IF NOT EXISTS catalog_schema_migrations (
                  version INTEGER PRIMARY KEY,
                  applied_at_ms INTEGER NOT NULL
              );
@@ -4307,10 +4430,20 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
                  ON recording_event_embeddings(model_id, dimensions, event_id);",
         )
         .await?;
-    ensure_column(connection, "recording_files", "source_id", "TEXT").await?;
-    ensure_column(connection, "recording_files", "logical_stream_id", "TEXT").await?;
-    ensure_column(connection, "recording_files", "finalized_at_ms", "INTEGER").await?;
-    ensure_column(connection, "recording_files", "file_identity", "TEXT").await?;
+    ensure_columns(
+        connection,
+        "recording_files",
+        &[
+            ("source_id", "TEXT"),
+            ("logical_stream_id", "TEXT"),
+            ("finalized_at_ms", "INTEGER"),
+            ("file_identity", "TEXT"),
+            ("file_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("protected", "INTEGER NOT NULL DEFAULT 0"),
+            ("cleanup_pending", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    .await?;
     ensure_column(
         connection,
         "recording_coverage_files",
@@ -4320,40 +4453,33 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
     .await?;
     ensure_column(
         connection,
-        "recording_files",
-        "file_bytes",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_files",
-        "protected",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_files",
-        "cleanup_pending",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "revision",
-        "INTEGER NOT NULL DEFAULT 1",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "publication_id", "TEXT").await?;
-    ensure_column(
-        connection,
         "recording_event_embeddings",
         "event_revision",
         "INTEGER",
     )
     .await?;
+    let event_columns = ensure_columns(
+        connection,
+        "recording_events",
+        &[
+            ("revision", "INTEGER NOT NULL DEFAULT 1"),
+            ("publication_id", "TEXT"),
+            ("publication_fingerprint", "TEXT"),
+            ("bbox_attachment_id", "TEXT"),
+            ("attachments_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("canonical_attachment_id", "TEXT"),
+            ("icon_key", "TEXT NOT NULL DEFAULT 'event'"),
+            ("rejected_icon_key", "TEXT"),
+            ("text", "TEXT"),
+            ("payload_json", "TEXT"),
+            ("object_json", "TEXT"),
+            ("related_objects_json", "TEXT"),
+            ("scene_json", "TEXT"),
+            ("search_revision", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    .await?;
+    let icon_key_added = event_columns.contains("icon_key");
     connection
         .execute_batch(
             "CREATE TRIGGER IF NOT EXISTS recording_event_embeddings_invalidate_revision
@@ -4364,66 +4490,16 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
              END;",
         )
         .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "publication_fingerprint",
-        "TEXT",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "bbox_attachment_id", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "attachments_json",
-        "TEXT NOT NULL DEFAULT '[]'",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "canonical_attachment_id",
-        "TEXT",
-    )
-    .await?;
-    let icon_key_added = ensure_column(
-        connection,
-        "recording_events",
-        "icon_key",
-        "TEXT NOT NULL DEFAULT 'event'",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "rejected_icon_key", "TEXT").await?;
-    ensure_column(connection, "recording_events", "text", "TEXT").await?;
-    ensure_column(connection, "recording_events", "payload_json", "TEXT").await?;
-    ensure_column(connection, "recording_events", "object_json", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "related_objects_json",
-        "TEXT",
-    )
-    .await?;
-    ensure_column(connection, "recording_events", "scene_json", "TEXT").await?;
-    ensure_column(
-        connection,
-        "recording_events",
-        "search_revision",
-        "INTEGER NOT NULL DEFAULT 0",
-    )
-    .await?;
-    ensure_column(
+    ensure_columns(
         connection,
         "recording_event_search_state",
-        "max_event_span_ms",
-        "INTEGER NOT NULL DEFAULT -1",
-    )
-    .await?;
-    ensure_column(
-        connection,
-        "recording_event_search_state",
-        "global_search_mutation_revision",
-        "INTEGER NOT NULL DEFAULT 0",
+        &[
+            ("max_event_span_ms", "INTEGER NOT NULL DEFAULT -1"),
+            (
+                "global_search_mutation_revision",
+                "INTEGER NOT NULL DEFAULT 0",
+            ),
+        ],
     )
     .await?;
     connection
@@ -4487,19 +4563,7 @@ async fn initialize_core_schema(connection: &turso::Connection) -> anyhow::Resul
              END;",
         )
         .await?;
-    backfill_max_event_span(connection).await?;
-    initialize_fragment_totals(connection).await?;
-    initialize_file_totals(connection).await?;
-    backfill_event_presentation(connection, icon_key_added).await?;
-    apply_event_search_backfill(connection).await?;
-    apply_event_text_token_backfill(connection).await?;
-    backfill_recording_coverage(connection).await?;
-    initialize_operational_schema(connection).await?;
-    archive::initialize(connection).await?;
-    relocation::initialize(connection).await?;
-    seed_keyframe_backfill_pending(connection).await?;
-    analytics::initialize(connection).await?;
-    Ok(())
+    Ok(icon_key_added)
 }
 
 pub(super) async fn initialize_schema(connection: &turso::Connection) -> anyhow::Result<()> {
@@ -4765,22 +4829,37 @@ async fn ensure_column(
     column: &str,
     declaration: &str,
 ) -> anyhow::Result<bool> {
+    Ok(ensure_columns(connection, table, &[(column, declaration)])
+        .await?
+        .contains(column))
+}
+
+async fn ensure_columns<'a>(
+    connection: &turso::Connection,
+    table: &str,
+    columns: &[(&'a str, &str)],
+) -> anyhow::Result<std::collections::HashSet<&'a str>> {
+    let mut existing = std::collections::HashSet::new();
     let mut rows = connection
         .query(format!("PRAGMA table_info({table})"), ())
         .await?;
     while let Some(row) = rows.next().await? {
-        if row.get::<String>(1)? == column {
-            return Ok(false);
-        }
+        existing.insert(row.get::<String>(1)?);
     }
     drop(rows);
-    connection
-        .execute(
-            format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
-            (),
-        )
-        .await?;
-    Ok(true)
+    let mut added = std::collections::HashSet::new();
+    for &(column, declaration) in columns {
+        if !existing.contains(column) {
+            connection
+                .execute(
+                    format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+                    (),
+                )
+                .await?;
+            added.insert(column);
+        }
+    }
+    Ok(added)
 }
 
 async fn backfill_event_presentation(
@@ -8187,22 +8266,22 @@ async fn replace_intrinsic_event_terms(
     event: &TimelineEvent,
 ) -> anyhow::Result<()> {
     let event_id = event.id.as_str();
-    connection
-        .execute(
-            "DELETE FROM recording_event_search_terms
-             WHERE event_id = ?1
-               AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
-            turso::params![event_id],
-        )
-        .await?;
-    connection
-        .execute(
-            "INSERT INTO recording_event_search_terms (
-                 event_id, field, normalized_value, display_value
-             ) VALUES (?1, 'event_type', lower(trim(?2)), ?3)",
-            turso::params![event_id, event.kind.as_str(), event.kind.as_str()],
-        )
-        .await?;
+    execute_cached(
+        connection,
+        "DELETE FROM recording_event_search_terms
+         WHERE event_id = ?1
+           AND field IN ('event_type', 'event_text', 'event_object_class', 'event_face_name')",
+        turso::params![event_id],
+    )
+    .await?;
+    execute_cached(
+        connection,
+        "INSERT INTO recording_event_search_terms (
+             event_id, field, normalized_value, display_value
+         ) VALUES (?1, 'event_type', lower(trim(?2)), ?3)",
+        turso::params![event_id, event.kind.as_str(), event.kind.as_str()],
+    )
+    .await?;
     if let Some(text) = event.text.as_deref() {
         insert_event_text_terms(connection, event_id, text).await?;
     }
@@ -8914,17 +8993,18 @@ const EVENT_DETAIL_COLUMNS: &str = "id, camera_id, stream, source, kind, start_t
                     canonical_attachment_id, icon_key, rejected_icon_key,
                     text, payload_json, object_json, related_objects_json, scene_json";
 
+const EVENT_BY_ID_SQL: &str = "SELECT id, camera_id, stream, source, kind, start_time_ms,
+                    end_time_ms, confidence, bbox_json, zone, thumbnail_filename,
+                    revision, bbox_attachment_id, attachments_json,
+                    canonical_attachment_id, icon_key, rejected_icon_key,
+                    text, payload_json, object_json, related_objects_json, scene_json
+                    FROM recording_events WHERE id = ?1";
+
 async fn event_by_id(
     connection: &turso::Connection,
     id: &str,
 ) -> anyhow::Result<Option<TimelineEvent>> {
-    let mut rows = connection
-        .query(
-            format!("SELECT {EVENT_DETAIL_COLUMNS} FROM recording_events WHERE id = ?1"),
-            turso::params![id],
-        )
-        .await?;
-    rows.next()
+    query_optional_row_cached(connection, EVENT_BY_ID_SQL, turso::params![id])
         .await?
         .map(|row| event_from_row(&row, true))
         .transpose()
@@ -13398,34 +13478,53 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-            for chunk_start in (0..2_000_i64).step_by(50) {
-                let mut rf_vals = Vec::with_capacity(50);
-                let mut alloc_vals = Vec::with_capacity(50);
-                let mut cov_vals = Vec::with_capacity(50);
-                for i in chunk_start..(chunk_start + 50) {
-                    let id = format!("rec-{i:05}");
-                    let start = i * 1000;
-                    let end = start + 900;
-                    let p = format!("/tmp/v1/f{i:05}.mp4");
-                    rf_vals.push(format!(
-                        "('{id}','s1',{start},{end},'{p}',0,100,1,{end},1000)"
-                    ));
-                    alloc_vals.push(format!(
-                        "('op-{i:05}','recording','{id}','v1',1,'f{i:05}.mp4','{p}',1000,1000,'published')"
-                    ));
-                    cov_vals.push(format!("('{id}','s1',1,1000,900,1)"));
-                }
-                conn.execute_batch(&format!(
-                    "INSERT INTO recording_files(id,stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes) VALUES {};
-                     INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state) VALUES {};
-                     INSERT INTO recording_coverage_files(recording_id,stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms) VALUES {};",
-                    rf_vals.join(","),
-                    alloc_vals.join(","),
-                    cov_vals.join(","),
-                ))
+            let mut insert_rf = conn
+                .prepare(
+                    "INSERT INTO recording_files(id,stream_id,started_at_ms,ended_at_ms,path,init_offset,init_len,finalized,finalized_at_ms,file_bytes)
+                     VALUES (?1,'s1',?2,?3,?4,0,100,1,?3,1000)",
+                )
                 .await
                 .unwrap();
+            let mut insert_alloc = conn
+                .prepare(
+                    "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state)
+                     VALUES (?1,'recording',?2,'v1',1,?3,?4,1000,1000,'published')",
+                )
+                .await
+                .unwrap();
+            let mut insert_cov = conn
+                .prepare(
+                    "INSERT INTO recording_coverage_files(recording_id,stream_id,fragment_count,fragment_bytes,coverage_ms,committed_at_ms)
+                     VALUES (?1,'s1',1,1000,900,1)",
+                )
+                .await
+                .unwrap();
+            for i in 0..2_000_i64 {
+                let id = format!("rec-{i:05}");
+                let op = format!("op-{i:05}");
+                let rel = format!("f{i:05}.mp4");
+                let p = format!("/tmp/v1/{rel}");
+                let start = i * 1000;
+                let end = start + 900;
+                insert_rf
+                    .execute(turso::params![id.as_str(), start, end, p.as_str()])
+                    .await
+                    .unwrap();
+                insert_alloc
+                    .execute(turso::params![
+                        op.as_str(),
+                        id.as_str(),
+                        rel.as_str(),
+                        p.as_str()
+                    ])
+                    .await
+                    .unwrap();
+                insert_cov
+                    .execute(turso::params![id.as_str()])
+                    .await
+                    .unwrap();
             }
+            drop((insert_rf, insert_alloc, insert_cov));
             // Simulate a pre-fix catalog that carried the legacy `(kind)`-only partial index.
             conn.execute_batch(
                 "DROP INDEX storage_active_recording_allocations;
@@ -14007,32 +14106,28 @@ mod turso_profile_tests {
         let mut recordings = Vec::with_capacity(500);
         for index in 0..500 {
             let started = 1_700_000_000_000 + i64::from(index) * 60_000;
-            recordings.push((
-                index,
-                CatalogRecording {
-                    id: format!("rec-hist-{index:04}"),
-                    stream_id: "192.0.2.142/main".to_owned(),
-                    source_id: Some("192.0.2.142".to_owned()),
-                    logical_stream_id: Some("main".to_owned()),
-                    started_at_ms: started,
-                    ended_at_ms: Some(started + 30_000),
-                    path: root
-                        .join(format!("hist-{index:04}.mp4"))
-                        .to_string_lossy()
-                        .into_owned(),
-                    init_offset: 0,
-                    init_len: 128,
-                    finalized: true,
-                },
-            ));
+            recordings.push(CatalogRecording {
+                id: format!("rec-hist-{index:04}"),
+                stream_id: "192.0.2.142/main".to_owned(),
+                source_id: Some("192.0.2.142".to_owned()),
+                logical_stream_id: Some("main".to_owned()),
+                started_at_ms: started,
+                ended_at_ms: Some(started + 30_000),
+                path: root
+                    .join(format!("hist-{index:04}.mp4"))
+                    .to_string_lossy()
+                    .into_owned(),
+                init_offset: 0,
+                init_len: 128,
+                finalized: true,
+            });
         }
-        for (_, rec) in &recordings {
-            handle.upsert_recording(rec.clone()).unwrap();
-        }
+        handle.upsert_recordings(recordings).unwrap();
 
         // Populate 1,500 events across 14 days (oldest at t0, newest at t0 + 14d).
         let t0 = 1_700_000_000_000_i64;
         let span_14d = 14 * 86_400_000_i64;
+        let mut events = Vec::with_capacity(1_500);
         for index in 0..1_500 {
             let ts = t0 + (index * span_14d) / 1_500;
             let mut event = tests::test_event(&format!("backwards-{index:04}"), ts);
@@ -14054,8 +14149,9 @@ mod turso_profile_tests {
             if index == 1_499 {
                 event.end_time_ms = None;
             }
-            handle.insert_event(event).unwrap();
+            events.push(event);
         }
+        handle.insert_events(events).unwrap();
 
         let mut query = EventMetadataQuery::new("main", t0, t0 + span_14d + 10_000);
         query.page_size = 18;

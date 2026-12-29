@@ -39,20 +39,202 @@ pub fn protect_created_root(path: &Path) -> anyhow::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(windows)]
-    anyhow::ensure!(
-        std::process::Command::new("powershell.exe")
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/.github/scripts/protect-test-directory.ps1"
-            ))
-            .arg("-Directory")
-            .arg(path)
-            .status()?
-            .success(),
-        "cannot protect runtime fixture"
-    );
+    windows_acl::protect_directory(path, false)?;
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn protect_created_root_recursive(path: &Path) -> anyhow::Result<()> {
+    windows_acl::protect_directory(path, true)
+}
+
+#[cfg(windows)]
+mod windows_acl {
+    use std::collections::VecDeque;
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use std::path::Path;
+    use windows::{
+        Win32::{
+            Foundation::{HANDLE, HLOCAL, LocalFree},
+            Security::{
+                self,
+                Authorization::{
+                    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                    GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+                },
+            },
+            Storage::FileSystem::{
+                FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC,
+                WRITE_OWNER,
+            },
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        core::{PCWSTR, PWSTR},
+    };
+
+    struct LocalAllocGuard(*mut std::ffi::c_void);
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            // SAFETY: Guard holds a pointer allocated by Win32 LocalAlloc-backed APIs.
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.0)));
+            }
+        }
+    }
+
+    fn current_user_sid() -> anyhow::Result<(Vec<usize>, String)> {
+        let mut raw_token = HANDLE::default();
+        // SAFETY: Queries the current process token with read-only TOKEN_QUERY access.
+        unsafe { OpenProcessToken(GetCurrentProcess(), Security::TOKEN_QUERY, &mut raw_token) }?;
+        // SAFETY: Takes exclusive ownership of the newly opened token handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
+        let mut buf = vec![0_usize; 128];
+        let mut written = 0_u32;
+        // SAFETY: Buffer is aligned and sized in bytes for TokenUser output.
+        unsafe {
+            Security::GetTokenInformation(
+                HANDLE(token.as_raw_handle()),
+                Security::TokenUser,
+                Some(buf.as_mut_ptr().cast()),
+                u32::try_from(buf.len() * std::mem::size_of::<usize>())?,
+                &mut written,
+            )
+        }?;
+        anyhow::ensure!(usize::try_from(written)? >= std::mem::size_of::<Security::TOKEN_USER>());
+        // SAFETY: GetTokenInformation succeeded and populated TOKEN_USER at the buffer start.
+        let psid = unsafe { (*buf.as_ptr().cast::<Security::TOKEN_USER>()).User.Sid };
+        let mut sid_pwstr = PWSTR::null();
+        // SAFETY: Converts a valid PSID from `buf` into a LocalAlloc-allocated string.
+        unsafe { ConvertSidToStringSidW(psid, &mut sid_pwstr) }?;
+        let _guard = LocalAllocGuard(sid_pwstr.0.cast());
+        // SAFETY: `sid_pwstr` points to a null-terminated UTF-16 string until `_guard` drops.
+        let sid_text = unsafe { sid_pwstr.to_string() }?;
+        Ok((buf, sid_text))
+    }
+
+    fn apply_security(
+        path: &Path,
+        user_psid: Security::PSID,
+        dacl: Option<*const Security::ACL>,
+    ) -> anyhow::Result<()> {
+        let base_access = READ_CONTROL.0 | if dacl.is_some() { WRITE_DAC.0 } else { 0 };
+        let reader = std::fs::OpenOptions::new()
+            .access_mode(base_access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)?;
+        let mut current_owner = Security::PSID::default();
+        let mut owner_sd = Security::PSECURITY_DESCRIPTOR::default();
+        // SAFETY: Queries the current owner SID of an open filesystem handle.
+        unsafe {
+            GetSecurityInfo(
+                HANDLE(reader.as_raw_handle()),
+                SE_FILE_OBJECT,
+                Security::OWNER_SECURITY_INFORMATION,
+                Some(&mut current_owner),
+                None,
+                None,
+                None,
+                Some(&mut owner_sd),
+            )
+        }
+        .ok()?;
+        let _sd_guard = LocalAllocGuard(owner_sd.0);
+        // SAFETY: Both `current_owner` (backed by `_sd_guard`) and `user_psid` are valid SIDs.
+        let needs_owner = current_owner.0.is_null()
+            || unsafe { Security::EqualSid(current_owner, user_psid) }.is_err();
+        if !needs_owner && dacl.is_none() {
+            return Ok(());
+        }
+        let target = if needs_owner {
+            drop(reader);
+            std::fs::OpenOptions::new()
+                .access_mode(base_access | WRITE_OWNER.0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+                .open(path)?
+        } else {
+            reader
+        };
+        let mut info = Security::OBJECT_SECURITY_INFORMATION(0);
+        if dacl.is_some() {
+            info |=
+                Security::DACL_SECURITY_INFORMATION | Security::PROTECTED_DACL_SECURITY_INFORMATION;
+        }
+        if needs_owner {
+            info |= Security::OWNER_SECURITY_INFORMATION;
+        }
+        // SAFETY: `target`, `user_psid`, and `dacl` stay valid for the SetSecurityInfo call.
+        unsafe {
+            SetSecurityInfo(
+                HANDLE(target.as_raw_handle()),
+                SE_FILE_OBJECT,
+                info,
+                needs_owner.then_some(user_psid),
+                None,
+                dacl,
+                None,
+            )
+        }
+        .ok()?;
+        Ok(())
+    }
+
+    pub(super) fn protect_directory(path: &Path, recurse: bool) -> anyhow::Result<()> {
+        let (user_buf, sid_text) = current_user_sid()?;
+        // SAFETY: `user_buf` holds a valid TOKEN_USER for the lifetime of this function.
+        let user_psid = unsafe { (*user_buf.as_ptr().cast::<Security::TOKEN_USER>()).User.Sid };
+        let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{sid_text})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut descriptor = Security::PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `sddl` is a null-terminated UTF-16 SDDL string.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
+        }?;
+        let _desc_guard = LocalAllocGuard(descriptor.0);
+        let mut present = windows::core::BOOL::default();
+        let mut dacl: *mut Security::ACL = std::ptr::null_mut();
+        let mut defaulted = windows::core::BOOL::default();
+        // SAFETY: `descriptor` is valid until `_desc_guard` drops.
+        unsafe {
+            Security::GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted)
+        }?;
+        anyhow::ensure!(
+            present.as_bool() && !dacl.is_null(),
+            "missing protected DACL"
+        );
+        apply_security(path, user_psid, Some(dacl.cast_const()))?;
+        if recurse {
+            let mut pending = VecDeque::from([path.to_path_buf()]);
+            let mut entry_count = 0_usize;
+            while let Some(parent) = pending.pop_front() {
+                for entry in std::fs::read_dir(parent)? {
+                    let entry = entry?;
+                    entry_count += 1;
+                    anyhow::ensure!(entry_count <= 128, "test storage exceeds ownership limit");
+                    let metadata = std::fs::symlink_metadata(entry.path())?;
+                    anyhow::ensure!(
+                        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                        "test storage must not contain reparse points"
+                    );
+                    let entry_path = entry.path();
+                    apply_security(&entry_path, user_psid, None)?;
+                    if metadata.is_dir() {
+                        pending.push_back(entry_path);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn volume(id: &str, root: PathBuf, limit: u64) -> Volume {

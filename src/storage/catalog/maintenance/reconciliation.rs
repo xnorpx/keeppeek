@@ -652,6 +652,90 @@ mod tests {
     use super::*;
     use crate::storage::catalog::initialize_schema;
 
+    async fn seed_batched_fingerprint_rows(connection: &turso::Connection, total_rows: usize) {
+        connection.execute_batch("BEGIN IMMEDIATE").await.unwrap();
+        let mut insert_file = connection
+            .prepare_cached(
+                "INSERT INTO recording_files
+                 (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
+                  path, init_offset, init_len, finalized, file_bytes)
+                 VALUES (?1, 'front/main', 'front', 'main', ?2, ?3, ?4, 0, 8, 1, 1024)",
+            )
+            .await
+            .unwrap();
+        let mut insert_fragment = connection
+            .prepare_cached(
+                "INSERT INTO recording_fragments
+                 (recording_id, sequence, start_ms, duration_ms, byte_offset, byte_len, random_access)
+                 VALUES (?1, ?2, ?3, 1000, ?4, 256, 1)",
+            )
+            .await
+            .unwrap();
+        let mut insert_keyframe = connection
+            .prepare_cached(
+                "INSERT INTO recording_keyframes
+                 (recording_id, fragment_sequence, byte_offset, byte_len)
+                 VALUES (?1, ?2, ?3, 64)",
+            )
+            .await
+            .unwrap();
+        let mut insert_range = connection
+            .prepare_cached(
+                "INSERT INTO recording_coverage_ranges (recording_id, start_ms, end_ms)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .await
+            .unwrap();
+        let mut insert_coverage_file = connection
+            .prepare_cached(
+                "INSERT INTO recording_coverage_files
+                 (recording_id, stream_id, source_id, logical_stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms)
+                 VALUES (?1, 'front/main', 'front', 'main', 3, 768, 3000, ?2)",
+            )
+            .await
+            .unwrap();
+        for ordinal in 0..total_rows {
+            let id = format!("rec-{ordinal:04}");
+            let started_ms = i64::try_from(ordinal).unwrap() * 10_000;
+            insert_file
+                .execute(turso::params![
+                    id.as_str(),
+                    started_ms,
+                    started_ms + 5_000,
+                    format!("/archive/{id}.mp4")
+                ])
+                .await
+                .unwrap();
+            if ordinal % 5 != 0 {
+                for seq in 0..3_i64 {
+                    let offset = 8 + seq * 256;
+                    insert_fragment
+                        .execute(turso::params![
+                            id.as_str(),
+                            seq,
+                            started_ms + seq * 1_000,
+                            offset
+                        ])
+                        .await
+                        .unwrap();
+                    insert_keyframe
+                        .execute(turso::params![id.as_str(), seq, offset])
+                        .await
+                        .unwrap();
+                }
+                insert_range
+                    .execute(turso::params![id.as_str(), started_ms, started_ms + 3_000])
+                    .await
+                    .unwrap();
+                insert_coverage_file
+                    .execute(turso::params![id.as_str(), started_ms + 3_000])
+                    .await
+                    .unwrap();
+            }
+        }
+        connection.execute_batch("COMMIT").await.unwrap();
+    }
+
     #[test]
     fn batched_fingerprints_match_single_row_reader_across_batches() {
         pollster::block_on(async {
@@ -659,69 +743,7 @@ mod tests {
             let connection = database.connect().unwrap();
             initialize_schema(&connection).await.unwrap();
             let total_rows = FINGERPRINT_BATCH_SIZE + 17;
-            for ordinal in 0..total_rows {
-                let id = format!("rec-{ordinal:04}");
-                let started_ms = i64::try_from(ordinal).unwrap() * 10_000;
-                connection
-                    .execute(
-                        "INSERT INTO recording_files
-                         (id, stream_id, source_id, logical_stream_id, started_at_ms, ended_at_ms,
-                          path, init_offset, init_len, finalized, file_bytes)
-                         VALUES (?1, 'front/main', 'front', 'main', ?2, ?3, ?4, 0, 8, 1, 1024)",
-                        turso::params![
-                            id.as_str(),
-                            started_ms,
-                            started_ms + 5_000,
-                            format!("/archive/{id}.mp4")
-                        ],
-                    )
-                    .await
-                    .unwrap();
-                if ordinal % 5 != 0 {
-                    for seq in 0..3_i64 {
-                        connection
-                            .execute(
-                                "INSERT INTO recording_fragments
-                                 (recording_id, sequence, start_ms, duration_ms, byte_offset, byte_len, random_access)
-                                 VALUES (?1, ?2, ?3, 1000, ?4, 256, 1)",
-                                turso::params![
-                                    id.as_str(),
-                                    seq,
-                                    started_ms + seq * 1_000,
-                                    8 + seq * 256
-                                ],
-                            )
-                            .await
-                            .unwrap();
-                        connection
-                            .execute(
-                                "INSERT INTO recording_keyframes
-                                 (recording_id, fragment_sequence, byte_offset, byte_len)
-                                 VALUES (?1, ?2, ?3, 64)",
-                                turso::params![id.as_str(), seq, 8 + seq * 256],
-                            )
-                            .await
-                            .unwrap();
-                    }
-                    connection
-                        .execute(
-                            "INSERT INTO recording_coverage_ranges (recording_id, start_ms, end_ms)
-                             VALUES (?1, ?2, ?3)",
-                            turso::params![id.as_str(), started_ms, started_ms + 3_000],
-                        )
-                        .await
-                        .unwrap();
-                    connection
-                        .execute(
-                            "INSERT INTO recording_coverage_files
-                             (recording_id, stream_id, source_id, logical_stream_id, fragment_count, fragment_bytes, coverage_ms, committed_at_ms)
-                             VALUES (?1, 'front/main', 'front', 'main', 3, 768, 3000, ?2)",
-                            turso::params![id.as_str(), started_ms + 3_000],
-                        )
-                        .await
-                        .unwrap();
-                }
-            }
+            seed_batched_fingerprint_rows(&connection, total_rows).await;
 
             let deadline = Instant::now() + Duration::from_secs(10);
             let inputs = read(&connection, deadline).await.unwrap();

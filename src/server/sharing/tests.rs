@@ -837,13 +837,13 @@ fn overdue_audit_records_are_hidden_before_bounded_maintenance_purges_them() {
         .join("audit-review")
         .join("grants.db");
     let mut store = Store::open(&path, ancient).unwrap();
-    for index in 0..257 {
-        let clock = Clock {
-            unix_ms: ancient + i64::from(index) * 2,
-            monotonic: sampled.monotonic,
-        };
-        store
-            .create(
+    let seeded: Vec<_> = (0..256)
+        .map(|index| {
+            let clock = Clock {
+                unix_ms: ancient + i64::from(index) * 2,
+                monotonic: sampled.monotonic,
+            };
+            (
                 CreateGrant {
                     request_id: Uuid::new_v4(),
                     issuer: IssuerBinding::LocalAdministrator,
@@ -858,8 +858,30 @@ fn overdue_audit_records_are_hidden_before_bounded_maintenance_purges_them() {
                 },
                 clock,
             )
-            .unwrap();
-    }
+        })
+        .collect();
+    store.seed_grants_for_test(seeded).unwrap();
+    let final_clock = Clock {
+        unix_ms: ancient + 256 * 2,
+        monotonic: sampled.monotonic,
+    };
+    store
+        .create(
+            CreateGrant {
+                request_id: Uuid::new_v4(),
+                issuer: IssuerBinding::LocalAdministrator,
+                binding,
+                label: "Expired historical grant".into(),
+                note: String::new(),
+                expires_at_ms: final_clock.unix_ms + 1,
+                allow_stream: true,
+                allow_download: false,
+                max_views: Some(1),
+                max_downloads: None,
+            },
+            final_clock,
+        )
+        .unwrap();
     let anchor = ClockAnchor::new(Clock {
         unix_ms: ancient,
         monotonic: sampled.monotonic,
