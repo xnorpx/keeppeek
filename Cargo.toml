@@ -8,6 +8,7 @@ members = [
   "crates/g711",
   "crates/hap-video",
   "crates/isapi",
+  "crates/keeppeek-ice-client",
   "crates/keeppeek-supervisor",
   "crates/mp4",
   "crates/onvif/onvif",
@@ -59,6 +60,7 @@ dahua = { path = "crates/dahua", version = "0.1.0" }
 hap-video = { path = "crates/hap-video", version = "0.1.0" }
 isapi = { path = "crates/isapi", version = "0.1.0" }
 tapo = { path = "crates/tapo", version = "0.1.0" }
+keeppeek-ice-client = { path = "crates/keeppeek-ice-client", version = "0.1.0" }
 keeppeek-supervisor = { path = "crates/keeppeek-supervisor", version = "0.1.0" }
 rallocator = "0.6.0"
 plurality = "0.2.6"
@@ -253,6 +255,7 @@ dahua = { workspace = true }
 digest_auth = { workspace = true }
 hap-video = { workspace = true }
 isapi = { workspace = true }
+keeppeek-ice-client = { workspace = true }
 keeppeek-supervisor = { workspace = true }
 rallocator = { workspace = true }
 seismograph = { version = "0.7.0", features = ["monitor"] }

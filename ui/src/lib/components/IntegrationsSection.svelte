@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { useCapabilityState } from '$lib/capability-context';
 	import { mcpAccessCapability } from '$lib/control-client-mcp-access';
+	import { remoteRelayCapability } from '$lib/control-client-remote-relay';
 	import { useControlClient } from '$lib/control-context';
 	import {
 		homeAssistantCardYaml,
@@ -18,12 +19,16 @@
 	import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 	import McpAccessPanel from './McpAccessPanel.svelte';
 	import MqttIntegrationPanel from './MqttIntegrationPanel.svelte';
+	import RemoteRelayPanel from './RemoteRelayPanel.svelte';
 
 	let { administrator = false }: { administrator?: boolean } = $props();
 
 	const controlClient = useControlClient();
 	const capabilities = useCapabilityState();
 	let mcpAccessAvailable = $derived(administrator && capabilities.supports(mcpAccessCapability));
+	let remoteRelayAvailable = $derived(
+		administrator && capabilities.supports(remoteRelayCapability)
+	);
 	const evidence = integrationsEvidence();
 	const metricsEndpoint = '/metrics';
 	const visibleIntegrations = evidence.integrations.filter(
@@ -90,13 +95,16 @@
 		<span
 			class="inline-flex h-8 items-center gap-2 rounded-full border border-hairline px-3 font-mono text-2xs tracking-caps text-text-muted"
 		>
-			<span class="size-1.5 rounded-full bg-healthy"></span> NO THIRD-PARTY MEDIA RELAY
+			<span class="size-1.5 rounded-full bg-healthy"></span> DIRECT BY DEFAULT · OPTIONAL ENCRYPTED RELAY
 		</span>
 	</header>
 
 	<div class="divide-y divide-hairline">
 		{#if mcpAccessAvailable}
 			<McpAccessPanel controller={controlClient.mcpAccess} />
+		{/if}
+		{#if remoteRelayAvailable}
+			<RemoteRelayPanel controller={controlClient.remoteRelay} />
 		{/if}
 		<HomeKitIntegrationPanel {administrator} />
 		{#each visibleIntegrations as integration (integration.id)}

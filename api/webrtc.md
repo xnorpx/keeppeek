@@ -2240,3 +2240,21 @@ analytics and browser consumers correlate decoded RTP frames without DataChannel
     requires a fresh installer, requests an on-demand supervised update through
     `keeppeek-supervisor`, and returns `Ok.apply_update_result` (tag `69`, `ApplyUpdateResult`
     carrying `channel`, `queued`, `detail`, and `supervisor`).
+
+## Remote relay signaling
+
+The `keeppeek.remote-relay.v1` capability gates Administrator-only configuration and pairing for
+optional outbound remote relay signaling (`RemoteRelayCommand` on `Request` tag `42`, returning
+`RemoteRelayResult` on `Ok` tag `70`). See [relay-signaling.md](relay-signaling.md) for the wire
+protocol.
+
+- `GetRemoteRelaySettings` returns the current non-secret `[remote_relay]` settings (`revision`,
+  `enabled`, `service_origin`, `keepalive_secs`, `nvr_id`, `paired`, `static_ice_server_count`).
+- `UpdateRemoteRelaySettings` requires `expected_revision` and updates `enabled`, optional
+  `service_origin` (`https://` only), and optional `keepalive_secs` (clamped `30..=45`).
+- `GetRemoteRelayStatus` returns live tunnel state, `active_sessions`, `max_sessions`, reconnect
+  counters, and the recorder Ed25519 public key.
+- `RedeemPairingCode` claims a short-lived single-use pairing code over HTTPS with an Ed25519
+  proof and saves tokens to `secrets.toml`.
+- `UnpairRemoteRelay` clears stored relay tokens, stops the tunnel, and revokes the paired mobile
+  binding.

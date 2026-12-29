@@ -45,6 +45,20 @@ client uses to connect. The offerer does not need to include any `a=candidate` l
 that is still gathering local candidates may send the offer immediately; KeepPeek does not wait
 for, request, or accept later candidates. Client candidates present in the offer are unused.
 
+### Full ICE and trickle ICE for optional relay sessions
+
+When a viewer connects through the optional [remote relay signaling protocol](relay-signaling.md)
+instead of `POST /create`, KeepPeek runs full ICE (not ICE Lite) with trickle ICE:
+
+- The SDP offer and answer keep the exact same data-channel topology, opaque MID rules,
+  initial-only RTP `StreamId` allocation, and simulcast rules defined in this document.
+- The recorder emits local host, server-reflexive (`srflx`), and relayed (`relay`) candidates as
+  they are gathered via `ice_candidate` messages, followed by `ice_end`.
+- Remote candidates arrive via `ice_candidate` messages followed by `ice_end`.
+- TURN allocations use UDP or TCP (`TCP_NODELAY`) with ephemeral credentials and 4-byte
+  `ChannelData` framing once bound.
+- Direct HTTP `POST /create` and `POST /delete` remain unchanged and continue using ICE Lite.
+
 ## Data transport
 
 The offer must contain exactly one SCTP-capable `m=application` section for WebRTC data

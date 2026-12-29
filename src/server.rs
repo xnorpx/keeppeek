@@ -146,6 +146,7 @@ mod recorded_audio_settings;
 mod recorded_audio_settings_tests;
 pub(crate) mod recording_coverage;
 mod recording_maintenance;
+mod remote_relay;
 mod reporting;
 mod retention_bookmarks;
 mod stored_encoding;
@@ -527,6 +528,9 @@ fn required_access_role(command: Option<&control_request::Command>) -> AccessRol
         Some(control_request::Command::CloudNotificationCommand(command)) => {
             cloud_notifications::required_role(command)
         }
+        Some(control_request::Command::RemoteRelayCommand(command)) => {
+            remote_relay::required_role(command)
+        }
         Some(control_request::Command::ServerCommand(command)) => match command.action {
             Some(server_command::Action::GetAccessSession(_)) => AccessRole::User,
             _ => AccessRole::Administrator,
@@ -594,6 +598,7 @@ const fn access_operation(command: Option<&control_request::Command>) -> &'stati
         Some(control_request::Command::ArchiveCommand(_)) => "archive",
         Some(control_request::Command::NotificationRuleCommand(_)) => "notification_rule",
         Some(control_request::Command::CloudNotificationCommand(_)) => "cloud_notification",
+        Some(control_request::Command::RemoteRelayCommand(_)) => "remote_relay",
         Some(control_request::Command::ConfigurationCommand(_)) => "configuration",
         Some(control_request::Command::RecordingCoverageCommand(_)) => "recording_coverage",
         Some(control_request::Command::ReportingCommand(_)) => "reporting",
@@ -770,6 +775,9 @@ const fn sensitive_administrator_operation(
         }
         Some(control_request::Command::CloudNotificationCommand(command)) => {
             cloud_notifications::audit_operation(command)
+        }
+        Some(control_request::Command::RemoteRelayCommand(command)) => {
+            remote_relay::audit_operation(command)
         }
         Some(control_request::Command::PublishEvent(_)) => Some("event_publish"),
         Some(control_request::Command::EventPublicationCommand(command)) => {
@@ -981,6 +989,9 @@ impl ControlRequestHandler for ServerControlHandler {
                     Some(control_request::Command::CloudNotificationCommand(command)) => {
                         cloud_notifications::dispatch(&self.state, session_id, &principal, command)
                             .map(Some)
+                    }
+                    Some(control_request::Command::RemoteRelayCommand(command)) => {
+                        remote_relay::dispatch(&self.state, &principal, command).map(Some)
                     }
                     Some(control_request::Command::ConfigurationCommand(command)) => {
                         self.handle_configuration(session_id, &principal, command)
@@ -1633,6 +1644,9 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
         capability_ids.push("keeppeek.rules.v1".to_owned());
         if state.cloud_notifications.is_some() && state.camera_config_path.is_some() {
             capability_ids.push(cloud_notifications::CAPABILITY_ID.to_owned());
+        }
+        if state.camera_config_path.is_some() {
+            capability_ids.push(remote_relay::CAPABILITY_ID.to_owned());
         }
     }
     if let Ok(catalog) = event_search_catalog(state) {
@@ -10063,6 +10077,7 @@ pub struct ServerState {
     usage_reporting: usage_reporting::Runtime,
     notifications: Option<NotificationHandle>,
     cloud_notifications: Option<crate::notifications::cloud::CloudSignalRuntime>,
+    remote_relay: Option<crate::relay::RemoteRelayHandle>,
     event_forwarder: Option<EventForwarderHandle>,
     supervisor_runtime: supervisor_updates::SupervisorRuntime,
     capabilities_revision: Arc<AtomicU64>,
@@ -10096,6 +10111,45 @@ impl ServerState {
 
     pub(crate) fn privacy_registry(&self) -> Arc<PrivacyRegistry> {
         self.privacy.clone()
+    }
+
+    pub(crate) const fn access_manager(&self) -> &AccessManager {
+        &self.access_manager
+    }
+
+    pub(crate) fn register_relayed_session_owner(&self, session_id: SessionId, key_id: &str) {
+        let now_at = Instant::now();
+        let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
+        let absolute_timeout_ms =
+            i64::try_from(self.api_session_policy.absolute_timeout.as_millis()).unwrap_or(i64::MAX);
+        let principal = ApiPrincipal {
+            identity: ApiPrincipalIdentity::Credential {
+                id: Uuid::parse_str(key_id).unwrap_or_else(|_| Uuid::nil()),
+                revision: 1,
+            },
+            display_name: format!("Relay ({key_id})"),
+            role: AccessRole::User,
+            credential_expires_at_ms: None,
+        };
+        let classification = ClientClassification {
+            peer_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            effective_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            local: false,
+            reason: ClientClassificationReason::RelayRemote,
+        };
+        let record = ApiSessionRecord {
+            lifecycle: Arc::default(),
+            principal,
+            classification,
+            created_at_ms: now_ms,
+            last_activity_at_ms: now_ms,
+            absolute_expires_at_ms: now_ms.saturating_add(absolute_timeout_ms),
+            last_activity: now_at,
+        };
+        self.api_session_owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id, record);
     }
 
     pub(crate) fn reload_privacy_from_configuration(
@@ -10330,6 +10384,7 @@ impl ServerState {
             usage_reporting: usage_reporting::Runtime::new(config.usage_reporting.clone()),
             notifications: None,
             cloud_notifications: None,
+            remote_relay: None,
             event_forwarder: None,
             supervisor_runtime: supervisor_updates::SupervisorRuntime::from_env_and_config(
                 &config.updates,
@@ -11175,6 +11230,14 @@ impl ServerState {
         cloud_notifications: crate::notifications::cloud::CloudSignalRuntime,
     ) -> Self {
         self.cloud_notifications = Some(cloud_notifications);
+        self
+    }
+
+    pub(crate) fn with_remote_relay(
+        mut self,
+        remote_relay: crate::relay::RemoteRelayHandle,
+    ) -> Self {
+        self.remote_relay = Some(remote_relay);
         self
     }
 

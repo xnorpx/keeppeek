@@ -2815,6 +2815,7 @@ dependencies = [
  "ipnet",
  "isapi",
  "jsonwebtoken",
+ "keeppeek-ice-client",
  "keeppeek-supervisor",
  "mime",
  "mp4",
@@ -2875,6 +2876,17 @@ dependencies = [
  "windows-service",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "keeppeek-ice-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hmac",
+ "md-5 0.11.0",
+ "sha1",
+ "sha2 0.11.0",
 ]
 
 [[package]]

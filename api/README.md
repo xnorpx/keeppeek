@@ -12,6 +12,11 @@ The in-band WebRTC data-channel contract is defined by [webrtc.proto](webrtc.pro
 [webrtc.md](webrtc.md). The SDP data-channel topology required to establish a session is defined
 in [sdp-offer.md](sdp-offer.md).
 
+Optional outbound remote relay signaling (full ICE, trickle ICE, STUN, TURN, and pairing) is
+defined in [relay-signaling.md](relay-signaling.md). Recorder configuration and pairing commands
+negotiate `keeppeek.remote-relay.v1` over WebRTC control (`RemoteRelayCommand` /
+`RemoteRelayResult`). Direct HTTP `POST /create` and `POST /delete` remain unchanged.
+
 The [recorded-audio timing contract](webrtc.md#recorded-audio-timing) defines camera/stream
 inheritance, cursor-only calibration previews, and immutable export timing snapshots. These
 settings do not activate live-audio correction or change source recordings.
