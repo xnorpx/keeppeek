@@ -379,7 +379,9 @@ jobs:
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Build prebuilt UI once
+        shell: bash
         run: |
+          set -euo pipefail
           bun run build
           rm -rf ../target/e2e-ui-build
           mkdir -p ../target
@@ -517,11 +519,7 @@ jobs:
       - name: Install Chromium
         run: bunx playwright install chromium
       - name: Build prebuilt UI once
-        run: |
-          bun run build
-          rm -rf ../target/e2e-ui-build
-          mkdir -p ../target
-          cp -R build ../target/e2e-ui-build
+        run: bun run build
       - name: Build shared Playwright binaries and fixtures
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
