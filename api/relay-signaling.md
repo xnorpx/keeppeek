@@ -49,19 +49,19 @@ TURN servers accept time-limited credentials with the following format:
 Every text frame is a UTF-8 JSON object with `"v": 1` and a `"type"` discriminator. Unknown fields
 are rejected.
 
-| `type`             | Direction     | Purpose                                                                                                 |
-| ------------------ | ------------- | ------------------------------------------------------------------------------------------------------- |
-| `hello`            | Both          | Greeting with `role`, optional `nvr_id`, `server_time`, and optional `heartbeat_secs`.                 |
-| `ping`             | Both          | Application-level keepalive probe with monotonic `seq`.                                                |
-| `pong`             | Both          | Reply to `ping` echoing `seq`.                                                                         |
-| `session_open`     | App -> Relay  | Opens a session with `session_id`, `nvr_id`, `sdp_offer`, and `e2e_auth`.                              |
-| `ice_config`       | Relay -> App  | Delivers ephemeral STUN/TURN `ice_servers` and `expires_at` for the session.                           |
-| `session_incoming` | Relay -> NVR  | Forwards `session_id`, `sdp_offer`, `ice_servers`, `expires_at`, and `e2e_auth` to the recorder.       |
-| `sdp_answer`       | NVR -> App    | Returns `session_id`, `sdp_answer`, and Ed25519 `nvr_sig` over the answer.                             |
-| `ice_candidate`    | Both          | Delivers one trickle ICE candidate (`session_id`, `candidate`, optional `sdp_mid`, `sdp_mline_index`). |
-| `ice_end`          | Both          | Signals end-of-candidates for `session_id`.                                                            |
-| `session_close`    | Both          | Ends negotiation (for example `reason: "connected"` or caller cancellation).                           |
-| `session_error`    | Both          | Reports a terminal `code`, optional `session_id`, and optional non-secret `message`.                   |
+| `type`             | Direction    | Purpose                                                                                                |
+| ------------------ | ------------ | ------------------------------------------------------------------------------------------------------ |
+| `hello`            | Both         | Greeting with `role`, optional `nvr_id`, `server_time`, and optional `heartbeat_secs`.                 |
+| `ping`             | Both         | Application-level keepalive probe with monotonic `seq`.                                                |
+| `pong`             | Both         | Reply to `ping` echoing `seq`.                                                                         |
+| `session_open`     | App -> Relay | Opens a session with `session_id`, `nvr_id`, `sdp_offer`, and `e2e_auth`.                              |
+| `ice_config`       | Relay -> App | Delivers ephemeral STUN/TURN `ice_servers` and `expires_at` for the session.                           |
+| `session_incoming` | Relay -> NVR | Forwards `session_id`, `sdp_offer`, `ice_servers`, `expires_at`, and `e2e_auth` to the recorder.       |
+| `sdp_answer`       | NVR -> App   | Returns `session_id`, `sdp_answer`, and Ed25519 `nvr_sig` over the answer.                             |
+| `ice_candidate`    | Both         | Delivers one trickle ICE candidate (`session_id`, `candidate`, optional `sdp_mid`, `sdp_mline_index`). |
+| `ice_end`          | Both         | Signals end-of-candidates for `session_id`.                                                            |
+| `session_close`    | Both         | Ends negotiation (for example `reason: "connected"` or caller cancellation).                           |
+| `session_error`    | Both         | Reports a terminal `code`, optional `session_id`, and optional non-secret `message`.                   |
 
 ## End-to-end authentication
 

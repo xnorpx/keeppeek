@@ -218,6 +218,117 @@ fn enable_windows_ctrl_c() {
     }
 }
 
+fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
+    match args.command {
+        RelayCommand::Pair {
+            code,
+            service_origin,
+            config,
+        } => {
+            let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
+            let origin = keeppeek::config::remote_relay::validate_service_origin(&service_origin)?;
+            let secrets_path = keeppeek::config::secrets_path(&config_path);
+            let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
+            let existing =
+                secrets.get(keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
+            let (kp, priv_b64, pub_b64) =
+                keeppeek::relay::load_or_generate_ed25519_keypair(existing)?;
+            let mut settings = keeppeek::config::load_config(&config_path)?.remote_relay;
+            let nvr_id = settings
+                .nvr_id
+                .clone()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let claim =
+                keeppeek::relay::claim_pairing_code(&origin, &code, &nvr_id, &pub_b64, &kp)?;
+            keeppeek::config::secrets_store::set_secret_entry(
+                &secrets_path,
+                keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
+                priv_b64.as_str(),
+            )?;
+            keeppeek::config::secrets_store::set_secret_entry(
+                &secrets_path,
+                keeppeek::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY,
+                claim.signal_token.as_str(),
+            )?;
+            settings.enabled = true;
+            settings.service_origin = Some(origin);
+            settings.nvr_id = Some(claim.nvr_id.clone());
+            settings.relay_token = Some(keeppeek::config::remote_relay::default_relay_token_ref());
+            settings.nvr_ed25519_key =
+                Some(keeppeek::config::remote_relay::default_nvr_ed25519_key_ref());
+            settings.revision = settings.revision.saturating_add(1);
+            let raw = std::fs::read_to_string(&config_path)?;
+            let mut root: toml::Table = toml::from_str(&raw)?;
+            root.insert("remote_relay".to_owned(), toml::Value::try_from(&settings)?);
+            let serialized = toml::to_string_pretty(&root)?;
+            let tmp = config_path.with_extension("toml.tmp");
+            std::fs::write(&tmp, serialized)?;
+            std::fs::rename(&tmp, &config_path)?;
+            println!(
+                "Paired recorder {} with remote relay ({}).",
+                claim.nvr_id, claim.signaling_url
+            );
+            Ok(())
+        }
+        RelayCommand::TestTurn {
+            service_origin,
+            config,
+            token_env,
+        } => {
+            let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
+            let settings = keeppeek::config::load_config(&config_path)
+                .map(|c| c.remote_relay)
+                .unwrap_or_default();
+            let raw_origin = service_origin
+                .or(settings.service_origin)
+                .unwrap_or_else(|| "https://keeppeek.app".to_owned());
+            let origin = keeppeek::config::remote_relay::validate_service_origin(&raw_origin)?;
+            let bearer_jwt = if let Some(var_name) = token_env {
+                std::env::var(&var_name)
+                    .map_err(|_| anyhow::anyhow!("environment variable {var_name} is not set"))?
+            } else {
+                let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
+                let key = settings
+                    .relay_token
+                    .as_deref()
+                    .and_then(|raw| {
+                        raw.strip_prefix("{secret:")
+                            .and_then(|rest| rest.strip_suffix('}'))
+                    })
+                    .unwrap_or(keeppeek::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY);
+                secrets.get(key).map(ToOwned::to_owned).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "missing relay token secret {key}; pair first or pass --token-env"
+                    )
+                })?
+            };
+            let report = keeppeek::relay::run_turn_probe(&origin, &bearer_jwt)?;
+            println!(
+                "TURN probe for {} (server: {}, TTL: {}s, quota_limited: {})",
+                report.service_origin,
+                report.turn_server.as_deref().unwrap_or("none"),
+                report
+                    .token_ttl_secs
+                    .map_or_else(|| "n/a".to_owned(), |s| s.to_string()),
+                report.quota_limited
+            );
+            for leg in &report.legs {
+                let status = match leg.status {
+                    keeppeek::relay::TurnProbeLegStatus::Pass => "PASS",
+                    keeppeek::relay::TurnProbeLegStatus::Fail => "FAIL",
+                    keeppeek::relay::TurnProbeLegStatus::Skipped => "SKIP",
+                };
+                let rtt = leg
+                    .rtt_ms
+                    .map_or_else(String::new, |ms| format!(" ({ms} ms)"));
+                println!("[{status}] {}{rtt}: {}", leg.leg, leg.detail);
+            }
+            anyhow::ensure!(report.ok, "TURN probe reported one or more failures");
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,116 +448,5 @@ mod tests {
         assert!(!seismograph_monitor_enabled("0"));
         assert!(!seismograph_monitor_enabled("false"));
         assert!(!seismograph_monitor_enabled(""));
-    }
-}
-
-fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
-    match args.command {
-        RelayCommand::Pair {
-            code,
-            service_origin,
-            config,
-        } => {
-            let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
-            let origin = keeppeek::config::remote_relay::validate_service_origin(&service_origin)?;
-            let secrets_path = keeppeek::config::secrets_path(&config_path);
-            let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
-            let existing =
-                secrets.get(keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
-            let (kp, priv_b64, pub_b64) =
-                keeppeek::relay::load_or_generate_ed25519_keypair(existing)?;
-            let mut settings = keeppeek::config::load_config(&config_path)?.remote_relay;
-            let nvr_id = settings
-                .nvr_id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let claim =
-                keeppeek::relay::claim_pairing_code(&origin, &code, &nvr_id, &pub_b64, &kp)?;
-            keeppeek::config::secrets_store::set_secret_entry(
-                &secrets_path,
-                keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
-                priv_b64.as_str(),
-            )?;
-            keeppeek::config::secrets_store::set_secret_entry(
-                &secrets_path,
-                keeppeek::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY,
-                claim.signal_token.as_str(),
-            )?;
-            settings.enabled = true;
-            settings.service_origin = Some(origin);
-            settings.nvr_id = Some(claim.nvr_id.clone());
-            settings.relay_token = Some(keeppeek::config::remote_relay::default_relay_token_ref());
-            settings.nvr_ed25519_key =
-                Some(keeppeek::config::remote_relay::default_nvr_ed25519_key_ref());
-            settings.revision = settings.revision.saturating_add(1);
-            let raw = std::fs::read_to_string(&config_path)?;
-            let mut root: toml::Table = toml::from_str(&raw)?;
-            root.insert("remote_relay".to_owned(), toml::Value::try_from(&settings)?);
-            let serialized = toml::to_string_pretty(&root)?;
-            let tmp = config_path.with_extension("toml.tmp");
-            std::fs::write(&tmp, serialized)?;
-            std::fs::rename(&tmp, &config_path)?;
-            println!(
-                "Paired recorder {} with remote relay ({}).",
-                claim.nvr_id, claim.signaling_url
-            );
-            Ok(())
-        }
-        RelayCommand::TestTurn {
-            service_origin,
-            config,
-            token_env,
-        } => {
-            let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
-            let settings = keeppeek::config::load_config(&config_path)
-                .map(|c| c.remote_relay)
-                .unwrap_or_default();
-            let raw_origin = service_origin
-                .or(settings.service_origin)
-                .unwrap_or_else(|| "https://keeppeek.app".to_owned());
-            let origin = keeppeek::config::remote_relay::validate_service_origin(&raw_origin)?;
-            let bearer_jwt = if let Some(var_name) = token_env {
-                std::env::var(&var_name)
-                    .map_err(|_| anyhow::anyhow!("environment variable {var_name} is not set"))?
-            } else {
-                let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
-                let key = settings
-                    .relay_token
-                    .as_deref()
-                    .and_then(|raw| {
-                        raw.strip_prefix("{secret:")
-                            .and_then(|rest| rest.strip_suffix('}'))
-                    })
-                    .unwrap_or(keeppeek::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY);
-                secrets.get(key).map(ToOwned::to_owned).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "missing relay token secret {key}; pair first or pass --token-env"
-                    )
-                })?
-            };
-            let report = keeppeek::relay::run_turn_probe(&origin, &bearer_jwt)?;
-            println!(
-                "TURN probe for {} (server: {}, TTL: {}s, quota_limited: {})",
-                report.service_origin,
-                report.turn_server.as_deref().unwrap_or("none"),
-                report
-                    .token_ttl_secs
-                    .map_or_else(|| "n/a".to_owned(), |s| s.to_string()),
-                report.quota_limited
-            );
-            for leg in &report.legs {
-                let status = match leg.status {
-                    keeppeek::relay::TurnProbeLegStatus::Pass => "PASS",
-                    keeppeek::relay::TurnProbeLegStatus::Fail => "FAIL",
-                    keeppeek::relay::TurnProbeLegStatus::Skipped => "SKIP",
-                };
-                let rtt = leg
-                    .rtt_ms
-                    .map_or_else(String::new, |ms| format!(" ({ms} ms)"));
-                println!("[{status}] {}{rtt}: {}", leg.leg, leg.detail);
-            }
-            anyhow::ensure!(report.ok, "TURN probe reported one or more failures");
-            Ok(())
-        }
     }
 }

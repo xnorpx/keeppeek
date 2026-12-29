@@ -333,7 +333,7 @@ mod tests {
             .unwrap();
         let mut expected_claim = Vec::new();
         expected_claim.extend_from_slice(PAIR_CLAIM_DOMAIN);
-        expected_claim.extend_from_slice(b"K7P401X2\0nvr-1\042");
+        expected_claim.extend_from_slice(b"K7P401X2\x00nvr-1\x0042");
         assert!(
             pubkey
                 .verify(&expected_claim, &Signature::from_bytes(&claim_sig))
@@ -348,7 +348,7 @@ mod tests {
             .unwrap();
         let mut expected_refresh = Vec::new();
         expected_refresh.extend_from_slice(NVR_REFRESH_DOMAIN);
-        expected_refresh.extend_from_slice(b"nvr-1\099\0");
+        expected_refresh.extend_from_slice(b"nvr-1\x0099\x00");
         expected_refresh.extend_from_slice(&nonce);
         assert!(
             pubkey

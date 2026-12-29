@@ -1022,20 +1022,6 @@ impl AccessManager {
         crate::relay::security::decode_base64_flexible(&encoded).ok()
     }
 
-    /// Associates an Ed25519 public key (Base64) with a paired mobile credential.
-    #[cfg(test)]
-    pub(crate) fn set_paired_mobile_pubkey(
-        &self,
-        id: Uuid,
-        pubkey_b64: String,
-    ) -> anyhow::Result<()> {
-        self.mutate_catalog(|catalog| {
-            let credential = credential_mut(catalog, id)?;
-            credential.ed25519_pubkey_b64 = Some(pubkey_b64);
-            Ok(())
-        })
-    }
-
     /// Returns the bound canonical NVR ID only when the credential is an active paired mobile endpoint.
     pub(crate) fn paired_mobile_nvr_binding(
         &self,
