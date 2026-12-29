@@ -7,12 +7,13 @@ use keeppeek_ice_client::{
     METHOD_ALLOCATE_ERROR, METHOD_ALLOCATE_REQUEST, METHOD_ALLOCATE_SUCCESS,
     METHOD_BINDING_REQUEST, METHOD_BINDING_SUCCESS, METHOD_CHANNEL_BIND_REQUEST,
     METHOD_CHANNEL_BIND_SUCCESS, METHOD_CREATE_PERMISSION_REQUEST,
-    METHOD_CREATE_PERMISSION_SUCCESS, METHOD_DATA_INDICATION, METHOD_REFRESH_REQUEST,
-    METHOD_REFRESH_SUCCESS, METHOD_SEND_INDICATION, PASSWORD_ALG_SHA256, StunDiscoveryClient,
-    StunDiscoveryState, StunMessage, TcpFrame, TcpFramer, TcpFramerError, TurnClient, TurnConfig,
-    TurnInputResult, TurnIntegrityAlg, TurnState, TurnTransport, compute_ha1_md5,
-    compute_ha1_sha256, crc32_ieee, decode_xor_address, derive_rest_password, encode_xor_address,
-    frame_tcp_channel_data, is_channel_data, is_stun_message, stun::StunEncoder,
+    METHOD_CREATE_PERMISSION_SUCCESS, METHOD_DATA_INDICATION, METHOD_REFRESH_ERROR,
+    METHOD_REFRESH_REQUEST, METHOD_REFRESH_SUCCESS, METHOD_SEND_INDICATION, PASSWORD_ALG_SHA256,
+    StunDiscoveryClient, StunDiscoveryState, StunMessage, TcpFrame, TcpFramer, TcpFramerError,
+    TurnClient, TurnConfig, TurnInputResult, TurnIntegrityAlg, TurnState, TurnTransport,
+    compute_ha1_md5, compute_ha1_sha256, crc32_ieee, decode_xor_address, derive_rest_password,
+    encode_xor_address, frame_tcp_channel_data, is_channel_data, is_stun_message,
+    stun::StunEncoder,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -415,4 +416,90 @@ fn tcp_framer_handles_splits_coalescing_padding_and_errors() {
         bad.next_frame(),
         Err(TcpFramerError::InvalidLeadingByte(0x80))
     );
+}
+
+#[test]
+fn turn_close_retries_on_438_stale_nonce_and_retransmits_on_timeout() {
+    let t0 = Instant::now();
+    let user = "1765682500:k1:0011223344556677";
+    let pass = derive_rest_password(b"test-secret", user);
+    let mut client = TurnClient::new(
+        TurnConfig {
+            server_addr: addr("20.42.8.10:3478"),
+            transport: TurnTransport::Udp,
+            username: user.to_owned(),
+            password: pass,
+            allow_sha256: false,
+        },
+        [4, 3, 2, 1],
+    );
+    client.start(t0);
+    let req1 = client.poll_output().unwrap();
+    let m1 = StunMessage::decode(&req1.data).unwrap();
+    let err401 = build_error_response(
+        METHOD_ALLOCATE_ERROR,
+        m1.transaction_id,
+        401,
+        "Unauthorized",
+        Some("keeppeek"),
+        Some("n1"),
+        false,
+    );
+    assert_eq!(client.handle_packet(t0, &err401), TurnInputResult::Handled);
+    let req2 = client.poll_output().unwrap();
+    let m2 = StunMessage::decode(&req2.data).unwrap();
+    let mut ok = StunEncoder::new(METHOD_ALLOCATE_SUCCESS, m2.transaction_id);
+    ok.add_xor_addr(
+        ATTR_XOR_RELAYED_ADDRESS,
+        addr("20.42.8.10:49152"),
+        &m2.transaction_id,
+    );
+    ok.add_u32(ATTR_LIFETIME, 600);
+    let ok_bytes = ok.finish();
+    assert!(matches!(
+        client.handle_packet(t0, &ok_bytes),
+        TurnInputResult::Allocated { .. }
+    ));
+
+    // Close sends Refresh(0); simulate drop for 500 ms and confirm retransmit.
+    client.close(t0);
+    assert_eq!(client.state(), TurnState::Closing);
+    let c1 = client.poll_output().unwrap();
+    assert_eq!(
+        StunMessage::decode(&c1.data).unwrap().msg_type,
+        METHOD_REFRESH_REQUEST
+    );
+    client.handle_timeout(t0 + Duration::from_millis(500));
+    let c2 = client.poll_output().unwrap();
+    let m_c2 = StunMessage::decode(&c2.data).unwrap();
+    assert_eq!(m_c2.msg_type, METHOD_REFRESH_REQUEST);
+    assert_eq!(client.state(), TurnState::Closing);
+
+    // Server returns 438 Stale Nonce -> must retry Refresh(0) instead of closing prematurely.
+    let err438 = build_error_response(
+        METHOD_REFRESH_ERROR,
+        m_c2.transaction_id,
+        438,
+        "Stale Nonce",
+        Some("keeppeek"),
+        Some("n2"),
+        false,
+    );
+    assert_eq!(
+        client.handle_packet(t0 + Duration::from_millis(520), &err438),
+        TurnInputResult::Handled
+    );
+    assert_eq!(client.state(), TurnState::Closing);
+    let c3 = client.poll_output().unwrap();
+    let m_c3 = StunMessage::decode(&c3.data).unwrap();
+    assert_eq!(m_c3.msg_type, METHOD_REFRESH_REQUEST);
+
+    let mut ok_close = StunEncoder::new(METHOD_REFRESH_SUCCESS, m_c3.transaction_id);
+    ok_close.add_u32(ATTR_LIFETIME, 0);
+    let ok_close_bytes = ok_close.finish();
+    assert_eq!(
+        client.handle_packet(t0 + Duration::from_millis(540), &ok_close_bytes),
+        TurnInputResult::Closed
+    );
+    assert_eq!(client.state(), TurnState::Closed);
 }

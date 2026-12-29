@@ -28,9 +28,10 @@ const CHANNEL_BIND_REFRESH_SECS: u64 = 480;
 pub const CHANNEL_BIND_MIN: u16 = 0x4000;
 pub const CHANNEL_BIND_MAX: u16 = 0x7FFF;
 pub const MAX_TURN_PEERS: usize = 64;
-pub const MAX_ALLOCATION_RETRIES: u8 = 2;
+pub const MAX_ALLOCATION_RETRIES: u8 = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
-const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+const CLOSE_RETRANSMIT_TIMEOUT: Duration = Duration::from_millis(500);
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(2_500);
 const REQUESTED_TRANSPORT_UDP: [u8; 4] = [17, 0, 0, 0];
 
 /// Transport used between this client and the TURN server.
@@ -521,6 +522,14 @@ impl TurnClient {
         msg: &StunMessage<'_>,
     ) -> TurnInputResult {
         if closing {
+            if msg.msg_type == METHOD_REFRESH_ERROR
+                && let Some((438, _)) = msg.error_code()
+                && retries < MAX_ALLOCATION_RETRIES
+                && self.capture_challenge(msg)
+            {
+                self.send_refresh(now, 0, true, retries + 1);
+                return TurnInputResult::Handled;
+            }
             self.state = TurnState::Closed;
             self.close_deadline = None;
             self.refresh_at = None;
@@ -543,6 +552,9 @@ impl TurnClient {
                 {
                     self.send_refresh(now, DEFAULT_ALLOCATION_LIFETIME_SECS, false, retries + 1);
                     return TurnInputResult::Handled;
+                }
+                if self.state == TurnState::Ready {
+                    self.refresh_at = Some(now + Duration::from_secs(15));
                 }
                 let (code, reason) = msg.error_code().unwrap_or((500, "refresh failed"));
                 TurnInputResult::Failed(TurnError::ServerError {
@@ -707,7 +719,12 @@ impl TurnClient {
         self.pending.push(PendingTx {
             tx_id,
             kind: PendingKind::Refresh { closing },
-            deadline: now + REQUEST_TIMEOUT,
+            deadline: now
+                + if closing {
+                    CLOSE_RETRANSMIT_TIMEOUT
+                } else {
+                    REQUEST_TIMEOUT
+                },
             retries,
         });
     }
@@ -807,6 +824,11 @@ impl TurnClient {
                 }
             } else if matches!(tx.kind, PendingKind::Allocate) {
                 self.state = TurnState::Failed;
+            } else if matches!(tx.kind, PendingKind::Refresh { closing: false })
+                && self.state == TurnState::Ready
+                && self.refresh_at.is_none()
+            {
+                self.refresh_at = Some(now + Duration::from_secs(15));
             }
         }
     }
