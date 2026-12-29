@@ -743,18 +743,104 @@ fn missing_root_retains_recording_journal_until_the_same_root_returns() -> anyho
     Ok(())
 }
 
+fn seed_bulk_published_recordings(
+    root: &Path,
+    first_protected: &str,
+    oldest_eligible: &str,
+) -> anyhow::Result<Vec<String>> {
+    let mut ids = Vec::with_capacity(250);
+    let mut authority =
+        crate::storage::catalog::authority::Lease::acquire(&root.join("catalog.db"))?;
+    let connection = authority.connect()?;
+    authority.verify(&connection)?;
+    let mut files_sql = String::from(
+        "INSERT INTO recording_files(id,stream_id,source_id,logical_stream_id,started_at_ms,ended_at_ms,finalized_at_ms,path,init_offset,init_len,finalized,protected,cleanup_pending,retention_pending,file_bytes,file_identity) VALUES ",
+    );
+    let mut frags_sql = String::from(
+        "INSERT INTO recording_fragments(recording_id,sequence,start_ms,duration_ms,byte_offset,byte_len,random_access) VALUES ",
+    );
+    let mut keys_sql = String::from(
+        "INSERT INTO recording_keyframes(recording_id,fragment_sequence,byte_offset,byte_len) VALUES ",
+    );
+    let mut allocs_sql = String::from(
+        "INSERT INTO storage_volume_allocations(operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,materialized_bytes,location_revision,file_identity,digest,state) VALUES ",
+    );
+    let primary_dir = root.join("primary").to_string_lossy().replace('\\', "/");
+    let mut first_row = true;
+    for index in 0..250_i64 {
+        if index == 0 {
+            ids.push(first_protected.to_owned());
+            continue;
+        }
+        if index == 5 {
+            ids.push(oldest_eligible.to_owned());
+            continue;
+        }
+        let id = format!("seeded-rec-{index:04}");
+        let op = format!("seeded-op-{index:04}");
+        let started = 10_000 + index;
+        let protected = i64::from(index < 5);
+        if !first_row {
+            files_sql.push(',');
+            frags_sql.push(',');
+            keys_sql.push(',');
+            allocs_sql.push(',');
+        }
+        first_row = false;
+        use std::fmt::Write as _;
+        write!(
+            files_sql,
+            "('{id}','camera/main','camera','main',{started},{},{},'{primary_dir}/{id}.mp4',0,4,1,{protected},0,0,8,'1:{index}')",
+            started + 100,
+            started + 100,
+        )?;
+        write!(frags_sql, "('{id}',1,{started},100,4,4,1)")?;
+        write!(keys_sql, "('{id}',1,4,4)")?;
+        write!(
+            allocs_sql,
+            "('{op}','recording','{id}','primary',1,'{id}.mp4','{primary_dir}/{id}.mp4',8,8,8,1,'1:{index}',zeroblob(32),'published')"
+        )?;
+        ids.push(id);
+    }
+    pollster::block_on(async {
+        connection
+            .execute_batch("PRAGMA synchronous = NORMAL; BEGIN IMMEDIATE;")
+            .await?;
+        connection.execute_batch(&files_sql).await?;
+        connection.execute_batch(&frags_sql).await?;
+        connection.execute_batch(&keys_sql).await?;
+        connection.execute_batch(&allocs_sql).await?;
+        connection
+            .execute_batch(
+                "UPDATE storage_volume_bindings
+                 SET allocated_bytes = (SELECT COALESCE(SUM(bytes), 0) FROM storage_volume_allocations WHERE volume_id='primary' AND state!='cancelled')
+                 WHERE id='primary';
+                 COMMIT;",
+            )
+            .await?;
+        anyhow::Ok(())
+    })?;
+    Ok(ids)
+}
+
 #[test]
 fn named_retirement_selects_oldest_eligible_across_many_recordings_within_deadline()
 -> anyhow::Result<()> {
-    let (_root, catalog, manager) = tests::fixture(16_384)?;
-    let mut ids = Vec::new();
-    for index in 0..250_i64 {
-        let (object, _path) = recording(&manager, &catalog, 10_000 + index, true)?;
-        if index < 5 {
-            catalog.handle().set_recording_protected(&object.id, true)?;
-        }
-        ids.push(object.id);
-    }
+    let (root, catalog, manager) = tests::fixture(16_384)?;
+    let (first_protected, _) = recording(&manager, &catalog, 10_000, true)?;
+    catalog
+        .handle()
+        .set_recording_protected(&first_protected.id, true)?;
+    let (oldest_eligible, _) = recording(&manager, &catalog, 10_005, true)?;
+    let configuration = manager.configuration().clone();
+    drop(manager);
+    catalog.shutdown();
+    let ids = seed_bulk_published_recordings(&root, &first_protected.id, &oldest_eligible.id)?;
+    let catalog = RecordingCatalog::open(&root.join("catalog.db"))?;
+    let manager = Manager::new(configuration, catalog.handle())?;
+    let stats = catalog.handle().stats()?;
+    assert_eq!(stats.finalized_files, 250);
+    assert_eq!(stats.protected_files, 5);
     let started = std::time::Instant::now();
     let job = begin(&catalog, "primary")?;
     assert_eq!(job.location.object.id, ids[5]);

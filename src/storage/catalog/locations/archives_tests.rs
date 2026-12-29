@@ -2,12 +2,24 @@ use super::*;
 
 async fn seed_archive_backlog(connection: &turso::Connection, policy: &str) -> anyhow::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE").await?;
-    for index in 0..4096 {
-        let id = format!("old-{index}");
-        connection.execute("INSERT INTO storage_volume_allocations
-            (operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state)
-            VALUES (?1,'recording',?1,'primary',1,?2,?3,1,1,'published')",
-            turso::params![id.clone(), format!("{id}.mp4"), format!("/{id}.mp4")]).await?;
+    for batch in 0..16 {
+        let start = batch * 256;
+        let end = start + 256;
+        let mut sql = String::from(
+            "INSERT INTO storage_volume_allocations
+             (operation,kind,object_id,volume_id,generation,relative_key,destination_path,bytes,intent_bytes,state) VALUES ",
+        );
+        for index in start..end {
+            if index > start {
+                sql.push(',');
+            }
+            use std::fmt::Write as _;
+            write!(
+                sql,
+                "('old-{index}','recording','old-{index}','primary',1,'old-{index}.mp4','/old-{index}.mp4',1,1,'published')"
+            )?;
+        }
+        connection.execute_batch(&sql).await?;
     }
     connection
         .execute(

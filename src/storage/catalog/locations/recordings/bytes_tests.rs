@@ -254,20 +254,28 @@ fn legacy_bytes_with_thousands_of_named_recordings_completes_well_below_busy_tim
                 WHERE kind='recording' AND state!='cancelled';",
         ).await?;
         connection.execute_batch("BEGIN IMMEDIATE").await?;
-        for idx in 0..4_000 {
-            let id = format!("rec-{idx:04}");
-            let path = format!("C:\\keeppeek-test\\media\\{id}.mp4");
-            let dest = format!("C:/keeppeek-test/media/{id}.mp4");
-            connection
-                .execute(
-                    "INSERT INTO recording_files VALUES (?1, ?2, 1024, 0)",
-                    [id.as_str(), path.as_str()],
-                )
-                .await?;
-            connection.execute(
-                "INSERT INTO storage_volume_allocations VALUES (?1, 'recording', 'published', ?2, ?3)",
-                [format!("op-{idx:04}").as_str(), id.as_str(), dest.as_str()],
-            ).await?;
+        for batch in 0..16 {
+            let start = batch * 250;
+            let end = start + 250;
+            let mut files_sql = String::from("INSERT INTO recording_files VALUES ");
+            let mut allocs_sql = String::from("INSERT INTO storage_volume_allocations VALUES ");
+            for idx in start..end {
+                if idx > start {
+                    files_sql.push(',');
+                    allocs_sql.push(',');
+                }
+                use std::fmt::Write as _;
+                write!(
+                    files_sql,
+                    "('rec-{idx:04}', 'C:\\keeppeek-test\\media\\rec-{idx:04}.mp4', 1024, 0)"
+                )?;
+                write!(
+                    allocs_sql,
+                    "('op-{idx:04}', 'recording', 'published', 'rec-{idx:04}', 'C:/keeppeek-test/media/rec-{idx:04}.mp4')"
+                )?;
+            }
+            connection.execute_batch(&files_sql).await?;
+            connection.execute_batch(&allocs_sql).await?;
         }
         connection
             .execute(
@@ -492,26 +500,34 @@ fn legacy_bytes_with_ten_thousand_initialized_named_recordings_is_constant_time(
                 UNIQUE (kind, object_id));",
         ).await?;
         super::initialize(&connection).await?;
-        let mut insert_alloc = connection
-            .prepare("INSERT INTO storage_volume_allocations VALUES (?1, 'recording', 'reserved', ?2, ?3)")
-            .await?;
-        let mut insert_file = connection
-            .prepare("INSERT INTO recording_files VALUES (?1, ?2, 1024, 0)")
-            .await?;
-        let mut publish_alloc = connection
-            .prepare("UPDATE storage_volume_allocations SET state='published' WHERE operation=?1")
-            .await?;
         connection.execute_batch("BEGIN IMMEDIATE").await?;
-        for idx in 0..10_000 {
-            let id = format!("rec-{idx:05}");
-            let op = format!("op-{idx:05}");
-            let path = format!("C:\\keeppeek-test\\media\\{id}.mp4");
-            let dest = format!("C:/keeppeek-test/media/{id}.mp4");
-            insert_alloc
-                .execute([op.as_str(), id.as_str(), dest.as_str()])
+        for batch in 0..40 {
+            let start = batch * 250;
+            let end = start + 250;
+            let mut allocs_sql = String::from("INSERT INTO storage_volume_allocations VALUES ");
+            let mut files_sql = String::from("INSERT INTO recording_files VALUES ");
+            for idx in start..end {
+                if idx > start {
+                    allocs_sql.push(',');
+                    files_sql.push(',');
+                }
+                use std::fmt::Write as _;
+                write!(
+                    allocs_sql,
+                    "('op-{idx:05}', 'recording', 'reserved', 'rec-{idx:05}', 'C:/keeppeek-test/media/rec-{idx:05}.mp4')"
+                )?;
+                write!(
+                    files_sql,
+                    "('rec-{idx:05}', 'C:\\keeppeek-test\\media\\rec-{idx:05}.mp4', 1024, 0)"
+                )?;
+            }
+            connection.execute_batch(&allocs_sql).await?;
+            connection.execute_batch(&files_sql).await?;
+            connection
+                .execute_batch(
+                    "UPDATE storage_volume_allocations SET state='published' WHERE state='reserved'",
+                )
                 .await?;
-            insert_file.execute([id.as_str(), path.as_str()]).await?;
-            publish_alloc.execute([op.as_str()]).await?;
         }
         connection
             .execute(
