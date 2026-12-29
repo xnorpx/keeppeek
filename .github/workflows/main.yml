@@ -378,38 +378,24 @@ jobs:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
         run: bun install --no-save --registry=https://registry.npmjs.org/
+      - name: Build prebuilt UI once
+        run: bun run build
       - name: Build shared Playwright binaries and fixtures
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: bun run test:e2e:prepare
       - name: Build shared authentication browser fixture
-        # ponytail: Reuse the compiled release test binary across platform E2E shards.
+        # ponytail: Build the standalone example binary instead of compiling all unit tests in release mode.
         working-directory: .
         shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: |
           set -euo pipefail
+          cargo build --locked --example authentication_browser_fixture --features auth-e2e-fixture
           mkdir -p target/e2e-authentication
-          messages="$RUNNER_TEMP/authentication-fixture-build.jsonl"
-          exe=".exe"
-          build_status=0
-          cargo test --locked --release --lib issue123_browser_fixture --no-run --message-format=json \
-            | head -c 16777217 > "$messages" || build_status=$?
-          if [ "$(wc -c < "$messages")" -gt 16777216 ]; then
-            echo "Authentication fixture Cargo JSON exceeds 16 MiB" >&2
-            exit 1
-          fi
-          jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$messages" >&2
-          test "$build_status" -eq 0
-          executable=$(jq -ers --arg manifest "$GITHUB_WORKSPACE/Cargo.toml" '
-            def norm: gsub("\\\\"; "/") | ascii_downcase;
-            [.[] | select(.reason == "compiler-artifact"
-              and (.manifest_path | norm) == ($manifest | norm)
-              and .target.name == "keeppeek"
-              and .target.kind == ["lib"]
-              and .profile.test == true
-              and (.executable | type == "string" and length > 0)) | .executable]
-            | if length == 1 then .[0] else error("Expected exactly one KeepPeek lib-test executable") end
-          ' "$messages")
-          test -f "$executable"
-          cp -- "$executable" "target/e2e-authentication/keeppeek-authentication-fixture${exe}"
+          test -f target/debug/examples/authentication_browser_fixture.exe
+          cp -- target/debug/examples/authentication_browser_fixture.exe target/e2e-authentication/keeppeek-authentication-fixture.exe
       - name: Upload shared Playwright binaries and fixtures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -524,41 +510,29 @@ jobs:
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Install Chromium
         run: bunx playwright install chromium
+      - name: Build prebuilt UI once
+        run: bun run build
       - name: Build shared Playwright binaries and fixtures
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: bun run test:e2e:prepare
       - name: Build shared authentication browser fixture
+        # ponytail: Build the standalone example binary instead of compiling all unit tests in release mode.
         working-directory: .
         shell: bash
+        env:
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: |
           set -euo pipefail
+          cargo build --locked --example authentication_browser_fixture --features auth-e2e-fixture,macos-test-aws-crypto
           mkdir -p target/e2e-authentication
-          messages="$RUNNER_TEMP/authentication-fixture-build.jsonl"
-          build_status=0
-          cargo test --locked --release --lib issue123_browser_fixture --no-run --message-format=json --features macos-test-aws-crypto \
-            | head -c 16777217 > "$messages" || build_status=$?
-          if [ "$(wc -c < "$messages")" -gt 16777216 ]; then
-            echo "Authentication fixture Cargo JSON exceeds 16 MiB" >&2
-            exit 1
-          fi
-          jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$messages" >&2
-          test "$build_status" -eq 0
-          executable=$(jq -ers --arg manifest "$GITHUB_WORKSPACE/Cargo.toml" '
-            def norm: gsub("\\\\"; "/") | ascii_downcase;
-            [.[] | select(.reason == "compiler-artifact"
-              and (.manifest_path | norm) == ($manifest | norm)
-              and .target.name == "keeppeek"
-              and .target.kind == ["lib"]
-              and .profile.test == true
-              and (.executable | type == "string" and length > 0)) | .executable]
-            | if length == 1 then .[0] else error("Expected exactly one KeepPeek lib-test executable") end
-          ' "$messages")
-          test -f "$executable"
-          test -x "$executable"
-          cp -- "$executable" target/e2e-authentication/keeppeek-authentication-fixture
+          test -x target/debug/examples/authentication_browser_fixture
+          cp -- target/debug/examples/authentication_browser_fixture target/e2e-authentication/keeppeek-authentication-fixture
       - name: Run macOS Playwright suite
         env:
           KEEPPEEK_PYTHON: ${{ steps.python.outputs.python-path }}
           KEEPPEEK_AUTH_E2E_BINARY: ${{ github.workspace }}/target/e2e-authentication/keeppeek-authentication-fixture
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
         run: bun run test:e2e:run -- --workers=1
       - name: Upload UI test reports
         if: always()
