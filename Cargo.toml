@@ -436,6 +436,10 @@ debug = "line-tables-only"
 # Skip dsymutil bundling on macOS. Windows MSVC writes separate PDB files by default.
 split-debuginfo = "unpacked"
 
+# Optimize turso_core once per cache update to accelerate SQL-heavy unit and integration tests.
+[profile.dev.package.turso_core]
+opt-level = 2
+
 [profile.bench]
 debug = true
 
