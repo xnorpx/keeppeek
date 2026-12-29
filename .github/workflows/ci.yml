@@ -206,21 +206,17 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: ui/.bun-version
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        working-directory: ui
-        run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
+      - name: Run Clippy
         if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
-        working-directory: ui
-        run: bun run build
-      - if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+        shell: bash
         env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-        run: cargo clippy --locked --all --all-targets -- -D warnings
+          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/target/stub-ui
+        run: |
+          set -euo pipefail
+          # ponytail: Pass a minimal prebuilt UI stub so compile-time lints skip Bun. ui-static checks the UI build.
+          mkdir -p target/stub-ui
+          printf '<!doctype html>' > target/stub-ui/index.html
+          cargo clippy --locked --all --all-targets -- -D warnings
 
   machete:
     name: Unused Dependencies
@@ -280,17 +276,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: ui/.bun-version
-      - working-directory: ui
-        run: bun install --no-save --registry=https://registry.npmjs.org/
-      - name: Build prebuilt UI once
-        working-directory: ui
-        run: bun run build
-      - env:
-          KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
-        run: cargo test --locked --doc --all
+      # ponytail: Run standalone crate doctests without compiling keeppeek or UI. rust-test core-1 runs keeppeek and test-camera doctests.
+      - run: cargo test --locked --doc --workspace --exclude keeppeek --exclude test-camera
 
   object-detection-example:
     name: Object Detection Example (${{ matrix.os }})
@@ -365,21 +352,33 @@ jobs:
           path: target
       - name: Restore executable permissions
         run: chmod +x target/release/keeppeek target/release/test_camera
-      - name: Fetch licensed Intel inference video
+      - name: Fetch licensed Intel inference video and Ultralytics model
         shell: bash
         run: |
-          git clone --depth 1 https://github.com/intel-iot-devkit/sample-videos.git data/sample-videos
-          test "$(git -C data/sample-videos rev-parse HEAD)" = "57978890822836f2b4743852f04f62fc511757e4"
-          echo "452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef  data/sample-videos/person-bicycle-car-detection.mp4" | sha256sum --check --strict
-          echo "e7edaaaeb0cd6da6a3dd97c54f3e8443ef027be685253fab64bf6eed2419ee7e  data/sample-videos/LICENSE" | sha256sum --check --strict
-          echo "77eac5b69b1901e7d349005dcdb118d83b1fa592b346f5f985fbae61a7a1123b  data/sample-videos/README.md" | sha256sum --check --strict
-      - name: Fetch pinned Ultralytics model
-        shell: bash
-        run: |
-          mkdir -p target
-          curl --fail --location --retry 3 --output target/yolo11n.pt \
-            https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11n.pt
-          echo "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1  target/yolo11n.pt" | sha256sum --check --strict
+          set -euo pipefail
+          fetch_video() {
+            git clone --depth 1 --filter=blob:none --no-checkout \
+              https://github.com/intel-iot-devkit/sample-videos.git data/sample-videos
+            git -C data/sample-videos sparse-checkout set --no-cone \
+              /person-bicycle-car-detection.mp4 /LICENSE /README.md
+            git -C data/sample-videos checkout
+            test "$(git -C data/sample-videos rev-parse HEAD)" = "57978890822836f2b4743852f04f62fc511757e4"
+            echo "452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef  data/sample-videos/person-bicycle-car-detection.mp4" | sha256sum --check --strict
+            echo "e7edaaaeb0cd6da6a3dd97c54f3e8443ef027be685253fab64bf6eed2419ee7e  data/sample-videos/LICENSE" | sha256sum --check --strict
+            echo "77eac5b69b1901e7d349005dcdb118d83b1fa592b346f5f985fbae61a7a1123b  data/sample-videos/README.md" | sha256sum --check --strict
+          }
+          fetch_model() {
+            mkdir -p target
+            curl --fail --location --retry 3 --retry-all-errors --output target/yolo11n.pt \
+              https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo11n.pt
+            echo "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1  target/yolo11n.pt" | sha256sum --check --strict
+          }
+          fetch_video &
+          video_pid=$!
+          fetch_model &
+          model_pid=$!
+          wait "$video_pid"
+          wait "$model_pid"
       - name: Publish a real Ultralytics detection to local KeepPeek
         working-directory: examples/object_detection_service
         env:
@@ -483,7 +482,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
           }
           try {
-            # ponytail: Use fast zlib compression in PR verification; windows-signing tests solid LZMA release installers on main.
+            # ponytail: Use fast zlib compression in PR checks. windows-signing tests solid LZMA release installers on main.
             $uninstaller = Join-Path $uninstDir 'uninstall.exe'
             & 'C:\Program Files (x86)\NSIS\makensis.exe' `
               '/XSetCompressor /FINAL zlib' `
@@ -675,13 +674,16 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: nextest
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - if: matrix.suite != 'durable-state'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Build prebuilt UI once
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun run build
       - if: matrix.suite != 'durable-state'
@@ -691,15 +693,23 @@ jobs:
         shell: bash
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
+          KEEPPEEK_STUB_UI_DIR: ${{ github.workspace }}/target/stub-ui
           KEEPPEEK_VALIDATE_EXPORT_MEDIA: "1"
           SUITE: ${{ matrix.suite }}
           PARTITION: ${{ matrix.partition }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           if [[ "$SUITE" == "durable-state" ]]; then
-            cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+            # ponytail: Durable state unit tests never serve UI_ASSETS. Use a minimal UI stub to skip Bun.
+            mkdir -p target/stub-ui
+            printf '<!doctype html>' > target/stub-ui/index.html
+            KEEPPEEK_PREBUILT_UI_DIR="$KEEPPEEK_STUB_UI_DIR" \
+              cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           else
             cargo nextest run --locked --workspace --lib --bins --tests --partition "$PARTITION" -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+            if [[ "$SUITE" == "core-1" ]]; then
+              cargo test --locked --doc -p keeppeek -p test-camera 2>&1 | tee -a rust-test-results.log
+            fi
           fi
       - name: Upload Rust test log
         if: always()
@@ -733,13 +743,16 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: nextest
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - if: matrix.suite != 'durable-state'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: ui/.bun-version
       - name: Install UI dependencies
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun install --no-save --registry=https://registry.npmjs.org/
       - name: Build prebuilt UI once
+        if: matrix.suite != 'durable-state'
         working-directory: ui
         run: bun run build
       - if: matrix.suite != 'durable-state'
@@ -749,11 +762,16 @@ jobs:
         shell: bash
         env:
           KEEPPEEK_PREBUILT_UI_DIR: ${{ github.workspace }}/ui/build
+          KEEPPEEK_STUB_UI_DIR: ${{ github.workspace }}/target/stub-ui
           SUITE: ${{ matrix.suite }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           if [[ "$SUITE" == "durable-state" ]]; then
-            cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
+            # ponytail: Durable state unit tests never serve UI_ASSETS. Use a minimal UI stub to skip Bun.
+            mkdir -p target/stub-ui
+            printf '<!doctype html>' > target/stub-ui/index.html
+            KEEPPEEK_PREBUILT_UI_DIR="$KEEPPEEK_STUB_UI_DIR" \
+              cargo nextest run --locked -p keeppeek --lib --test-threads=2 -E 'test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           else
             cargo nextest run --locked --workspace --lib --bins --tests -E 'not test(/server::state_store_durable::/)' 2>&1 | tee rust-test-results.log
           fi
