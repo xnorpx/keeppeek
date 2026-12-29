@@ -48,10 +48,6 @@ const dependabotPullRequestJobs = new Set([
 	'ci.yml:fmt',
 	'ci.yml:godzilla',
 	'ci.yml:rust-compatibility-gate',
-	'ci.yml:ui-e2e',
-	'ci.yml:ui-playback-performance',
-	'ci.yml:home-assistant-container',
-	'ci.yml:external-analysis-conformance',
 	'ci.yml:ui-gate',
 	'ci.yml:quality-report',
 	'codeql.yml:analyze',
@@ -335,5 +331,53 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		expect(String(mainWorkflow.jobs?.['macos-ui-e2e']?.if ?? '')).toContain(
 			"github.event.schedule == '17 6 * * *'"
 		);
+	});
+
+	it('restricts realtime and duplicate cross-platform jobs to post-merge push runs gated by main-release-gate', () => {
+		const ci = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
+		) as WorkflowDocument;
+		const jobs = ci.jobs ?? {};
+		const toNeeds = (job?: WorkflowJob) =>
+			Array.isArray(job?.needs) ? job.needs : job?.needs ? [job.needs] : [];
+
+		const mainGateNeeds = new Set(toNeeds(jobs['main-release-gate']));
+		const uiGateNeeds = new Set(toNeeds(jobs['ui-gate']));
+		const rustGateNeeds = new Set(toNeeds(jobs['rust-compatibility-gate']));
+		const qualityReportNeeds = new Set(toNeeds(jobs['quality-report']));
+
+		expect(mainGateNeeds.has('ui-gate')).toBe(true);
+		expect(mainGateNeeds.has('rust-compatibility-gate')).toBe(true);
+
+		const postMergeOnlyJobs = [
+			'rust-test-realtime',
+			'ui-e2e-build',
+			'ui-authentication-e2e-build',
+			'ui-e2e',
+			'ui-playback-performance',
+			'home-assistant-container',
+			'external-analysis-conformance',
+			'object-detection-integration',
+			'container',
+			'fake-cameras-container',
+			'ui-windows-build',
+			'object-detection-example-windows'
+		] as const;
+
+		for (const jobId of postMergeOnlyJobs) {
+			const job = jobs[jobId];
+			expect(job, `ci.yml:${jobId} must exist`).toBeDefined();
+			expect(job?.if, `ci.yml:${jobId} must run only on push`).toBe("github.event_name == 'push'");
+			const gatedByMainRelease =
+				mainGateNeeds.has(jobId) || uiGateNeeds.has(jobId) || rustGateNeeds.has(jobId);
+			expect(
+				gatedByMainRelease,
+				`ci.yml:${jobId} must gate main-release-gate directly or via ui-gate / rust-compatibility-gate`
+			).toBe(true);
+			expect(
+				qualityReportNeeds.has(jobId),
+				`ci.yml:${jobId} must not delay PR quality-report`
+			).toBe(false);
+		}
 	});
 });

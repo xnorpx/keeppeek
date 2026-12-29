@@ -100,10 +100,8 @@ def _simulate_3_way_shards(tests: list[dict[str, Any]]) -> dict[str, Any]:
     hash_loads = [0.0, 0.0, 0.0]
     for idx, test in enumerate(by_name):
         count_loads[idx % 3] += test["duration_s"]
-        key = f"{test['binary']}::{test['name']}".encode("utf-8")
-        bucket = (
-            int.from_bytes(hashlib.blake2b(key, digest_size=4).digest(), "little") % 3
-        )
+        key = f"{test['binary']}::{test['name']}".encode()
+        bucket = int.from_bytes(hashlib.blake2b(key, digest_size=4).digest(), "little") % 3
         hash_loads[bucket] += test["duration_s"]
     return {
         "count_cpu_s": [round(x, 2) for x in count_loads],
@@ -123,12 +121,10 @@ def _parse_playwright_reports(report_root: Path) -> dict[str, Any]:
         data = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
         total_ms = 0.0
 
-        def walk(suite: dict[str, Any], prefix: str) -> None:
+        def walk(suite: dict[str, Any], prefix: str, shard: str = shard_name) -> None:
             nonlocal total_ms
             title = suite.get("title") or ""
-            next_prefix = (
-                f"{prefix} > {title}" if prefix and title else (prefix or title)
-            )
+            next_prefix = f"{prefix} > {title}" if prefix and title else (prefix or title)
             for spec in suite.get("specs", []):
                 spec_title = spec.get("title") or ""
                 for test in spec.get("tests", []):
@@ -137,7 +133,7 @@ def _parse_playwright_reports(report_root: Path) -> dict[str, Any]:
                         total_ms += dur_ms
                         cases.append(
                             {
-                                "shard": shard_name,
+                                "shard": shard,
                                 "file": spec.get("file") or suite.get("file") or "",
                                 "title": f"{next_prefix} :: {spec_title}",
                                 "duration_s": round(dur_ms / 1000.0, 3),
@@ -145,7 +141,7 @@ def _parse_playwright_reports(report_root: Path) -> dict[str, Any]:
                             }
                         )
             for child in suite.get("suites", []):
-                walk(child, next_prefix)
+                walk(child, next_prefix, shard)
 
         for root_suite in data.get("suites", []):
             walk(root_suite, "")
@@ -311,9 +307,7 @@ def measure_t3_windows_pr() -> dict[str, Any]:
 
 def measure_t4_e2e_builds() -> dict[str, Any]:
     out: dict[str, Any] = {}
-    e_prep, rc_prep, log_prep = _run_timed(
-        ["bun", "run", "test:e2e:prepare"], cwd=UI_ROOT
-    )
+    e_prep, rc_prep, log_prep = _run_timed(["bun", "run", "test:e2e:prepare"], cwd=UI_ROOT)
     out["test_e2e_prepare_s"] = round(e_prep, 3)
     out["test_e2e_prepare_rc"] = rc_prep
     if rc_prep != 0:
@@ -339,25 +333,19 @@ def measure_t4_e2e_builds() -> dict[str, Any]:
 
 def measure_t5_ui_tests() -> dict[str, Any]:
     out: dict[str, Any] = {}
-    e_static, rc_static, log_static = _run_timed(
-        ["bun", "run", "quality:static"], cwd=UI_ROOT
-    )
+    e_static, rc_static, log_static = _run_timed(["bun", "run", "quality:static"], cwd=UI_ROOT)
     out["quality_static_s"] = round(e_static, 3)
     out["quality_static_rc"] = rc_static
     if rc_static != 0:
         out["quality_static_tail"] = _strip_ansi(log_static)[-2000:]
 
-    e_cov, rc_cov, log_cov = _run_timed(
-        ["bun", "run", "test:unit:coverage:ci"], cwd=UI_ROOT
-    )
+    e_cov, rc_cov, log_cov = _run_timed(["bun", "run", "test:unit:coverage:ci"], cwd=UI_ROOT)
     out["unit_coverage_ci_s"] = round(e_cov, 3)
     out["unit_coverage_ci_rc"] = rc_cov
     if rc_cov != 0:
         out["unit_coverage_ci_tail"] = _strip_ansi(log_cov)[-2000:]
 
-    out["pr726_playwright_reports"] = _parse_playwright_reports(
-        RESULTS_DIR / "pr726-ci-logs"
-    )
+    out["pr726_playwright_reports"] = _parse_playwright_reports(RESULTS_DIR / "pr726-ci-logs")
     return out
 
 
@@ -395,15 +383,74 @@ def measure_t7_doctest_and_export() -> dict[str, Any]:
     return res
 
 
+def measure_t8_pr_gate_profiles() -> dict[str, Any]:
+    cmd_pr = [
+        "cargo",
+        "nextest",
+        "run",
+        "--locked",
+        "--workspace",
+        "--lib",
+        "--profile",
+        "pr-gate",
+        "--no-fail-fast",
+        "--success-output",
+        "never",
+        "--status-level",
+        "pass",
+        "--final-status-level",
+        "pass",
+    ]
+    e_pr, rc_pr, out_pr = _run_timed(cmd_pr)
+    pr_parsed = _parse_nextest_output(out_pr)
+    pr_parsed["wall_s"] = round(e_pr, 3)
+    pr_parsed["exit_code"] = rc_pr
+    pr_parsed["command"] = " ".join(cmd_pr)
+    if rc_pr != 0:
+        pr_parsed["output_tail"] = _strip_ansi(out_pr)[-2500:]
+
+    res: dict[str, Any] = {"pr_gate": pr_parsed}
+    if sys.platform == "win32":
+        cmd_win = [
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "-p",
+            "keeppeek",
+            "-p",
+            "keeppeek-supervisor",
+            "-p",
+            "keeppeek-webrtc",
+            "-p",
+            "rouille",
+            "--lib",
+            "--profile",
+            "pr-gate-windows",
+            "--no-fail-fast",
+            "--status-level",
+            "pass",
+            "--final-status-level",
+            "pass",
+        ]
+        e_win, rc_win, out_win = _run_timed(cmd_win)
+        win_parsed = _parse_nextest_output(out_win)
+        win_parsed["wall_s"] = round(e_win, 3)
+        win_parsed["exit_code"] = rc_win
+        win_parsed["command"] = " ".join(cmd_win)
+        if rc_win != 0:
+            win_parsed["output_tail"] = _strip_ansi(out_win)[-2500:]
+        res["pr_gate_windows"] = win_parsed
+    return res
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="KeepPeek PR gate test performance benchmark."
-    )
+    parser = argparse.ArgumentParser(description="KeepPeek PR gate test performance benchmark.")
     parser.add_argument("--label", default="snapshot", help="Output JSON label.")
     parser.add_argument(
         "--metrics",
         default="t1,t2,t5,t6,t7",
-        help="Comma-separated list: t1,t2,t3,t4,t5,t6,t7",
+        help="Comma-separated list: t1,t2,t3,t4,t5,t6,t7,t8",
     )
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.label):
@@ -429,8 +476,9 @@ def main() -> int:
         "t5": ("T5 UI static/unit/Playwright", measure_t5_ui_tests),
         "t6": ("T6 warm check_fast", measure_t6_check_fast),
         "t7": ("T7 doctests and export test", measure_t7_doctest_and_export),
+        "t8": ("T8 PR-gate profiles", measure_t8_pr_gate_profiles),
     }
-    for key in ("t1", "t2", "t3", "t4", "t5", "t6", "t7"):
+    for key in ("t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"):
         if key not in wanted:
             continue
         title, fn = runners[key]
