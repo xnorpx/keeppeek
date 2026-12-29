@@ -142,7 +142,7 @@ impl Transport {
         Self::with_roots(config, ureq::tls::RootCerts::PlatformVerifier)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "auth-e2e-fixture"))]
     pub(crate) fn for_test(
         config: &Oidc,
         certificate: ureq::tls::Certificate<'static>,

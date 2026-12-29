@@ -91,8 +91,9 @@ mod analytics;
 mod authentication;
 #[cfg(test)]
 mod authentication_benchmarks;
-#[cfg(test)]
-mod authentication_browser_fixture;
+#[cfg(any(test, feature = "auth-e2e-fixture"))]
+#[doc(hidden)]
+pub mod authentication_browser_fixture;
 #[cfg(test)]
 mod bearer_benchmarks;
 mod camera_access;

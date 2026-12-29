@@ -1,72 +1,67 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-
-type CargoArtifact = {
-	reason?: string;
-	manifest_path?: string;
-	target?: { name?: string; kind?: string[] };
-	profile?: { test?: boolean };
-	executable?: string | null;
-	message?: { rendered?: string };
-};
+import { join, resolve } from 'node:path';
+import { discoverE2eSpecs, parseShardOption, partitionE2eSpecs } from './e2e-shards';
+import { resolveCargoTargetRoot } from './release-target';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
+const uiRoot = resolve(repositoryRoot, 'ui');
+const executableExtension = process.platform === 'win32' ? '.exe' : '';
 const executable = process.env.KEEPPEEK_AUTH_E2E_BINARY ?? buildAuthenticationFixture();
 if (!existsSync(executable)) throw new Error('Authentication fixture executable is missing.');
-const arguments_ = process.argv.slice(2);
-if (arguments_[0] === '--') arguments_.shift();
-const child = spawnSync('bun', ['x', '--no-install', 'playwright', 'test', ...arguments_], {
-	cwd: resolve(repositoryRoot, 'ui'),
-	env: { ...process.env, KEEPPEEK_AUTH_E2E_BINARY: executable },
-	stdio: 'inherit',
-	windowsHide: true
-});
+
+const rawArguments = process.argv.slice(2);
+if (rawArguments[0] === '--') rawArguments.shift();
+const playwrightArguments = applyBalancedSharding(rawArguments);
+
+const child = spawnSync(
+	'bun',
+	['x', '--no-install', 'playwright', 'test', ...playwrightArguments],
+	{
+		cwd: uiRoot,
+		env: { ...process.env, KEEPPEEK_AUTH_E2E_BINARY: executable },
+		stdio: 'inherit',
+		windowsHide: true
+	}
+);
 if (child.error) throw child.error;
 process.exit(child.status ?? 1);
 
+function applyBalancedSharding(args: readonly string[]): string[] {
+	const shard = parseShardOption(args);
+	if (!shard) return [...args];
+	const hasExplicitSpec = shard.remaining.some((arg) => !arg.startsWith('-'));
+	if (hasExplicitSpec) return [...args];
+	const specs = discoverE2eSpecs(resolve(uiRoot, 'e2e'));
+	const assigned = partitionE2eSpecs(specs, shard.shardIndex, shard.shardTotal);
+	return [...shard.remaining, ...assigned.map((spec) => `e2e/${spec}`)];
+}
+
 function buildAuthenticationFixture(): string {
-	// Build before Playwright starts Vite: Cargo also regenerates the UI's SvelteKit files.
-	const features = process.platform === 'darwin' ? ['--features', 'macos-test-aws-crypto'] : [];
+	const features =
+		process.platform === 'darwin' ? 'auth-e2e-fixture,macos-test-aws-crypto' : 'auth-e2e-fixture';
+	const env = { ...process.env };
+	const prebuiltUi = resolve(uiRoot, 'build');
+	if (!env.KEEPPEEK_PREBUILT_UI_DIR && existsSync(join(prebuiltUi, 'index.html'))) {
+		env.KEEPPEEK_PREBUILT_UI_DIR = prebuiltUi;
+	}
 	const build = spawnSync(
 		'cargo',
-		[
-			'test',
-			'--locked',
-			'--lib',
-			'issue123_browser_fixture',
-			'--no-run',
-			'--message-format=json',
-			...features
-		],
+		['build', '--locked', '--example', 'authentication_browser_fixture', '--features', features],
 		{
 			cwd: repositoryRoot,
-			encoding: 'utf8',
-			maxBuffer: 16 * 1024 * 1024,
+			env,
 			timeout: 15 * 60 * 1000,
 			windowsHide: true,
-			stdio: ['ignore', 'pipe', 'inherit']
+			stdio: 'inherit'
 		}
 	);
-	const executables = new Set<string>();
 	if (build.error) throw build.error;
-	for (const line of build.stdout.split('\n').filter(Boolean)) {
-		const artifact = JSON.parse(line) as CargoArtifact;
-		if (artifact.reason === 'compiler-message' && artifact.message?.rendered) {
-			process.stderr.write(artifact.message.rendered);
-		}
-		if (
-			artifact.reason === 'compiler-artifact' &&
-			artifact.manifest_path &&
-			resolve(artifact.manifest_path) === resolve(repositoryRoot, 'Cargo.toml') &&
-			artifact.target?.name === 'keeppeek' &&
-			artifact.target.kind?.includes('lib') &&
-			artifact.profile?.test &&
-			typeof artifact.executable === 'string'
-		)
-			executables.add(artifact.executable);
-	}
 	if (build.status !== 0) throw new Error('Authentication fixture compilation failed.');
-	if (executables.size !== 1) throw new Error('Cargo did not identify one authentication fixture.');
-	return [...executables][0];
+	return join(
+		resolveCargoTargetRoot(repositoryRoot),
+		'debug',
+		'examples',
+		`authentication_browser_fixture${executableExtension}`
+	);
 }

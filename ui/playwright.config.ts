@@ -48,10 +48,15 @@ export default defineConfig({
 			timeout: 180_000
 		},
 		{
-			command: `bun run dev -- --host 127.0.0.1 --port ${frontendPort}`,
+			command: 'bun scripts/serve-e2e-ui.ts',
 			url: baseURL,
-			env: { ...environment, KEEPPEEK_API_TARGET: backendURL },
-			reuseExistingServer: false
+			env: {
+				...environment,
+				KEEPPEEK_E2E_FRONTEND_PORT: frontendPort,
+				KEEPPEEK_API_TARGET: backendURL
+			},
+			reuseExistingServer: false,
+			timeout: 120_000
 		}
 	]
 });

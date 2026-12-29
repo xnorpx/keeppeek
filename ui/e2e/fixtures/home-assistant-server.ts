@@ -255,34 +255,34 @@ async function fixtureCameras(
 		'crates/test-camera/testdata/cc-4k-640x360-h264.mp4'
 	)
 ): Promise<string[]> {
-	const configurations: string[] = [];
-	for (const [index, sourceId] of sourceIds.entries()) {
-		const sourceMedia = typeof media === 'function' ? media(index) : media;
-		const child = spawn(
-			binary,
-			[
-				'rtsp',
-				'--main',
-				sourceMedia,
-				'--sub',
-				sourceMedia,
-				'--start-at-seconds',
-				'0',
-				'--config-ip',
-				sourceId,
-				'--name',
-				nameBySource ? sourceId : `card-camera-${index}`
-			],
-			{ stdio: ['ignore', 'pipe', 'ignore'] }
-		);
-		children.push(child);
-		await once(child, 'spawn');
-		const configuration = await cameraConfig(child);
-		configurations.push(
-			nameBySource ? `${configuration}\ndisplay_name = "card-camera-${index}"\n` : configuration
-		);
-	}
-	return configurations;
+	return Promise.all(
+		sourceIds.map(async (sourceId, index) => {
+			const sourceMedia = typeof media === 'function' ? media(index) : media;
+			const child = spawn(
+				binary,
+				[
+					'rtsp',
+					'--main',
+					sourceMedia,
+					'--sub',
+					sourceMedia,
+					'--start-at-seconds',
+					'0',
+					'--config-ip',
+					sourceId,
+					'--name',
+					nameBySource ? sourceId : `card-camera-${index}`
+				],
+				{ stdio: ['ignore', 'pipe', 'ignore'] }
+			);
+			children.push(child);
+			await once(child, 'spawn');
+			const configuration = await cameraConfig(child);
+			return nameBySource
+				? `${configuration}\ndisplay_name = "card-camera-${index}"\n`
+				: configuration;
+		})
+	);
 }
 
 async function prepareArchiveFixture(

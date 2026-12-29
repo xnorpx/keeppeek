@@ -90,6 +90,10 @@ impl FixtureProvider {
         }
     }
 
+    pub(crate) fn ca_certificate_der(&self) -> Vec<u8> {
+        self._fixture.certificate.der().to_vec()
+    }
+
     pub(crate) fn browser_mode(&self, available: bool, administrator: bool) {
         let mut state = self.state.lock().unwrap();
         state.outage = !available;

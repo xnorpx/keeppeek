@@ -1,5 +1,75 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { mockControlPeer } from './fixtures/control-peer';
+
+let viteDevOrigin = '';
+let viteDevProcess: ChildProcess | null = null;
+
+async function reserveLoopbackPort(): Promise<number> {
+	const server = createServer();
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	const address = server.address();
+	if (!address || typeof address === 'string')
+		throw new Error('Unable to allocate dev server port');
+	await new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())));
+	return address.port;
+}
+
+async function waitForDevServer(url: string, child: ChildProcess): Promise<void> {
+	const deadline = Date.now() + 30_000;
+	while (Date.now() < deadline) {
+		if (child.exitCode !== null || child.signalCode !== null) {
+			throw new Error(`Scoped Vite dev server exited early (code ${child.exitCode}).`);
+		}
+		try {
+			const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
+			await response.body?.cancel();
+			if (response.ok) return;
+		} catch {
+			// Wait until Vite binds and serves index.
+		}
+		await new Promise((done) => setTimeout(done, 100));
+	}
+	throw new Error(`Scoped Vite dev server did not become ready at ${url}`);
+}
+
+// Guest isolation asserts unbundled Vite dev module URLs while other E2E specs use prebuilt UI.
+test.describe.configure({ mode: 'serial' });
+
+test.beforeAll(async () => {
+	const port = await reserveLoopbackPort();
+	viteDevOrigin = `http://127.0.0.1:${port}`;
+	const backendPort = process.env.KEEPPEEK_E2E_BACKEND_PORT ?? '4317';
+	viteDevProcess = spawn(
+		'bun',
+		['run', 'dev', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+		{
+			cwd: resolve(import.meta.dirname, '..'),
+			env: { ...process.env, KEEPPEEK_API_TARGET: `http://127.0.0.1:${backendPort}` },
+			stdio: 'ignore',
+			windowsHide: true
+		}
+	);
+	await waitForDevServer(viteDevOrigin, viteDevProcess);
+});
+
+test.afterAll(async () => {
+	const child = viteDevProcess;
+	viteDevProcess = null;
+	if (!child || child.exitCode !== null || child.signalCode !== null) return;
+	const exited = once(child, 'exit');
+	child.kill('SIGINT');
+	const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
+	try {
+		await exited;
+	} finally {
+		clearTimeout(timer);
+	}
+});
 
 const fixtureToken = 'A'.repeat(43);
 const sessionId = '00000000-0000-4000-8000-000000000132';
@@ -124,7 +194,7 @@ test('a fresh share document strips its fragment and never starts normal control
 		if (/\/(auth\/session|create)(?:\?|$)/.test(new URL(request.url()).pathname))
 			normalRequests.push(request.url());
 	});
-	await page.goto(`/share#${fixtureToken}`);
+	await page.goto(`${viteDevOrigin}/share#${fixtureToken}`);
 	await expectIsolatedGuest(page);
 	await expect
 		.poll(() => requests.filter((request) => request.method === 'GET').length)
@@ -146,10 +216,10 @@ test('an invalid fragment cannot resume an existing guest cookie', async ({ page
 		{
 			name: 'guest-fixture-existing-context',
 			value: 'nonsecret-fixture',
-			url: test.info().project.use.baseURL!
+			url: viteDevOrigin
 		}
 	]);
-	await page.goto('/share#invalid');
+	await page.goto(`${viteDevOrigin}/share#invalid`);
 	await expect(
 		page.getByRole('heading', { name: 'This link is unavailable.', exact: true })
 	).toBeVisible();
@@ -165,7 +235,7 @@ for (const queued of [false, true]) {
 		const audit = await auditStorage(page);
 		await mockControlPeer(page, { cameras: [], health: { status: 'healthy', cameras: [] } });
 		await mockGuest(page);
-		await page.goto('/');
+		await page.goto(`${viteDevOrigin}/`);
 		await expect(page.getByRole('heading', { name: 'No cameras yet', exact: true })).toBeVisible();
 		await installKitNavigation(page);
 		const before = await page.evaluate(() => performance.timeOrigin);
@@ -203,7 +273,7 @@ test('later hashes are consumed before Kit can preserve a fragment or reuse old 
 }) => {
 	const audit = await auditStorage(page);
 	const requests = await mockGuest(page);
-	await page.goto(`/share#${fixtureToken}`);
+	await page.goto(`${viteDevOrigin}/share#${fixtureToken}`);
 	await expectIsolatedGuest(page);
 	await page.evaluate((token) => {
 		location.hash = token;

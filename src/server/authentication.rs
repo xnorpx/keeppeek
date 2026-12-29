@@ -174,7 +174,7 @@ pub(super) fn prepare_configuration(
     Ok(next)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "auth-e2e-fixture"))]
 pub(super) fn activate_configuration(state: &ServerState, next: Option<Registry>) {
     if let Some(next) = next {
         let mut current = state

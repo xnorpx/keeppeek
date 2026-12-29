@@ -7,6 +7,12 @@ bun.lockb
 
 # Miscellaneous
 /static/
+/build/
+/.svelte-kit/
+/.cargo-ui/
+/coverage/
+/test-results/
+/playwright-report/
 ../target/
 ../data/sample-videos/
 
