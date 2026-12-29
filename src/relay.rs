@@ -9,8 +9,9 @@ pub mod security;
 pub mod ws;
 
 pub use client::{
-    PairingClaimResponse, RemoteRelayHandle, RemoteRelayService, RemoteRelayStatusSnapshot,
-    RemoteRelayTunnelState, claim_pairing_code, refresh_nvr_tokens,
+    MAX_TURN_CREDENTIAL_TTL_SECS, PairingClaimResponse, RemoteRelayHandle, RemoteRelayService,
+    RemoteRelayStatusSnapshot, RemoteRelayTunnelState, TurnProbeLeg, TurnProbeLegStatus,
+    TurnProbeReport, claim_pairing_code, refresh_nvr_tokens, run_turn_probe,
 };
 pub use protocol::{
     CLOSE_DRAIN, CLOSE_HEARTBEAT_TIMEOUT, CLOSE_PROTOCOL_ERROR, CLOSE_RATE_LIMITED, CLOSE_REVOKED,

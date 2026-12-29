@@ -54,6 +54,18 @@ enum RelayCommand {
         #[arg(long)]
         config: Option<std::path::PathBuf>,
     },
+    /// Probe the STUN/TURN relay using ephemeral credentials.
+    TestTurn {
+        /// Optional HTTPS origin of the relay signaling service.
+        #[arg(long)]
+        service_origin: Option<String>,
+        /// Optional path to config.toml.
+        #[arg(long)]
+        config: Option<std::path::PathBuf>,
+        /// Optional environment variable holding a bearer JWT.
+        #[arg(long)]
+        token_env: Option<String>,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -286,7 +298,20 @@ mod tests {
                 "pair",
                 "ABCD-1234",
                 "--service-origin",
-                "https://signal.example.com"
+                "https://keeppeek.app"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["keeppeek", "relay", "test-turn"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "keeppeek",
+                "relay",
+                "test-turn",
+                "--service-origin",
+                "https://keeppeek.app",
+                "--token-env",
+                "KEEPPEEK_RELAY_JWT",
             ])
             .is_ok()
         );
@@ -353,6 +378,62 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
                 "Paired recorder {} with remote relay ({}).",
                 claim.nvr_id, claim.signaling_url
             );
+            Ok(())
+        }
+        RelayCommand::TestTurn {
+            service_origin,
+            config,
+            token_env,
+        } => {
+            let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
+            let settings = keeppeek::config::load_config(&config_path)
+                .map(|c| c.remote_relay)
+                .unwrap_or_default();
+            let raw_origin = service_origin
+                .or(settings.service_origin)
+                .unwrap_or_else(|| "https://keeppeek.app".to_owned());
+            let origin = keeppeek::config::remote_relay::validate_service_origin(&raw_origin)?;
+            let bearer_jwt = if let Some(var_name) = token_env {
+                std::env::var(&var_name)
+                    .map_err(|_| anyhow::anyhow!("environment variable {var_name} is not set"))?
+            } else {
+                let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
+                let key = settings
+                    .relay_token
+                    .as_deref()
+                    .and_then(|raw| {
+                        raw.strip_prefix("{secret:")
+                            .and_then(|rest| rest.strip_suffix('}'))
+                    })
+                    .unwrap_or(keeppeek::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY);
+                secrets.get(key).map(ToOwned::to_owned).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "missing relay token secret {key}; pair first or pass --token-env"
+                    )
+                })?
+            };
+            let report = keeppeek::relay::run_turn_probe(&origin, &bearer_jwt)?;
+            println!(
+                "TURN probe for {} (server: {}, TTL: {}s, quota_limited: {})",
+                report.service_origin,
+                report.turn_server.as_deref().unwrap_or("none"),
+                report
+                    .token_ttl_secs
+                    .map_or_else(|| "n/a".to_owned(), |s| s.to_string()),
+                report.quota_limited
+            );
+            for leg in &report.legs {
+                let status = match leg.status {
+                    keeppeek::relay::TurnProbeLegStatus::Pass => "PASS",
+                    keeppeek::relay::TurnProbeLegStatus::Fail => "FAIL",
+                    keeppeek::relay::TurnProbeLegStatus::Skipped => "SKIP",
+                };
+                let rtt = leg
+                    .rtt_ms
+                    .map_or_else(String::new, |ms| format!(" ({ms} ms)"));
+                println!("[{status}] {}{rtt}: {}", leg.leg, leg.detail);
+            }
+            anyhow::ensure!(report.ok, "TURN probe reported one or more failures");
             Ok(())
         }
     }

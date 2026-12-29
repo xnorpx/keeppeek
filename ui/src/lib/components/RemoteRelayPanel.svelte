@@ -161,7 +161,7 @@
 					<input
 						type="url"
 						class="h-9 rounded-sm border border-hairline bg-raised px-3 text-sm text-foreground"
-						placeholder="https://signal.example.com"
+						placeholder="https://keeppeek.app"
 						bind:value={serviceOrigin}
 						required
 					/>

@@ -10,8 +10,14 @@ use super::ws::{WsClient, WsEvent};
 use crate::config::remote_relay::{DEFAULT_KEEPALIVE_SECS, Settings, validate_service_origin};
 use aws_lc_rs::signature::Ed25519KeyPair;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use keeppeek_ice_client::{
+    StunDiscoveryClient, StunDiscoveryState, TcpFrame, TcpFramer, TurnClient, TurnConfig,
+    TurnInputResult, TurnState, TurnTransport,
+};
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -641,4 +647,830 @@ fn unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+/// Maximum allowed lifetime (10 minutes) for ephemeral TURN credentials.
+pub const MAX_TURN_CREDENTIAL_TTL_SECS: i64 = 600;
+const TURN_PROBE_LEG_TIMEOUT: Duration = Duration::from_secs(3);
+const TURN_PROBE_PING_PAYLOAD: &[u8] = b"KP-TURN-DEBUG-PING";
+
+/// Outcome for one leg of [`run_turn_probe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnProbeLegStatus {
+    Pass,
+    Fail,
+    Skipped,
+}
+
+/// Single diagnostic step result inside [`TurnProbeReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnProbeLeg {
+    pub leg: String,
+    pub status: TurnProbeLegStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u64>,
+    pub detail: String,
+}
+
+/// Structured 5-leg report produced by [`run_turn_probe`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnProbeReport {
+    pub ok: bool,
+    pub service_origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_ttl_secs: Option<i64>,
+    pub quota_limited: bool,
+    pub legs: Vec<TurnProbeLeg>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct IceCredentialsPayload {
+    ice_servers: Vec<IceServerConfig>,
+    expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedIceUri {
+    host: String,
+    port: u16,
+    is_tcp: bool,
+}
+
+fn parse_ice_uri(raw: &str, expected_scheme: &str) -> Option<ParsedIceUri> {
+    let trimmed = raw.trim();
+    let prefix = format!("{expected_scheme}:");
+    let rest = trimmed.strip_prefix(&prefix)?;
+    let (host_port, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let (addr, remainder) = after_open.split_once(']')?;
+        let port = remainder
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(3478);
+        (addr.to_owned(), port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        let port = p.parse::<u16>().ok()?;
+        (h.to_owned(), port)
+    } else {
+        (host_port.to_owned(), 3478)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let is_tcp = query
+        .split('&')
+        .any(|kv| kv.eq_ignore_ascii_case("transport=tcp"));
+    Some(ParsedIceUri { host, port, is_tcp })
+}
+
+fn resolve_first_addr(host: &str, port: u16) -> anyhow::Result<SocketAddr> {
+    (host, port)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("no addresses resolved for {host}:{port}"))
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+fn drain_udp_turn(sock: &UdpSocket, client: &mut TurnClient) {
+    while let Some(out) = client.poll_output() {
+        let _ = sock.send_to(&out.data, out.destination);
+    }
+}
+
+fn drain_tcp_turn(stream: &mut TcpStream, client: &mut TurnClient) -> std::io::Result<()> {
+    while let Some(out) = client.poll_output() {
+        stream.write_all(&out.data)?;
+    }
+    stream.flush()
+}
+
+fn probe_stun_udp(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> (TurnProbeLegStatus, Option<u64>, String) {
+    let started = Instant::now();
+    let bind_addr = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = match UdpSocket::bind(bind_addr) {
+        Ok(s) => s,
+        Err(error) => {
+            return (
+                TurnProbeLegStatus::Fail,
+                None,
+                format!("UDP bind failed: {error}"),
+            );
+        }
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut client = StunDiscoveryClient::new(addr, *b"kp-stun-test");
+    client.start(Instant::now());
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0_u8; 2048];
+    loop {
+        while let Some(out) = client.poll_output() {
+            let _ = sock.send_to(&out.data, out.destination);
+        }
+        match client.state() {
+            StunDiscoveryState::Resolved(mapped) => {
+                return (
+                    TurnProbeLegStatus::Pass,
+                    Some(elapsed_ms(started)),
+                    format!("Server-reflexive address {mapped}"),
+                );
+            }
+            StunDiscoveryState::Failed => {
+                return (
+                    TurnProbeLegStatus::Fail,
+                    Some(elapsed_ms(started)),
+                    "STUN binding failed".to_owned(),
+                );
+            }
+            StunDiscoveryState::Idle | StunDiscoveryState::Pending => {}
+        }
+        if Instant::now() >= deadline {
+            return (
+                TurnProbeLegStatus::Fail,
+                Some(elapsed_ms(started)),
+                format!("STUN binding timed out against {addr}"),
+            );
+        }
+        if let Ok((n, _)) = sock.recv_from(&mut buf) {
+            client.handle_packet(&buf[..n]);
+        }
+        client.handle_timeout(Instant::now());
+    }
+}
+
+fn probe_turn_udp(
+    addr: SocketAddr,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> (TurnProbeLegStatus, Option<u64>, String) {
+    let started = Instant::now();
+    let bind_addr = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = match UdpSocket::bind(bind_addr) {
+        Ok(s) => s,
+        Err(error) => {
+            return (
+                TurnProbeLegStatus::Fail,
+                None,
+                format!("UDP bind failed: {error}"),
+            );
+        }
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+    let mut client = TurnClient::new(
+        TurnConfig {
+            server_addr: addr,
+            transport: TurnTransport::Udp,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            allow_sha256: false,
+        },
+        [0x4B, 0x50, 0x11, 0x01],
+    );
+    client.start(Instant::now());
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0_u8; 2048];
+    let mut allocated: Option<(SocketAddr, u64)> = None;
+    loop {
+        drain_udp_turn(&sock, &mut client);
+        if Instant::now() >= deadline {
+            return allocated.map_or_else(
+                || {
+                    (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("TURN UDP allocation timed out against {addr}"),
+                    )
+                },
+                |(relay, rtt)| {
+                    (
+                        TurnProbeLegStatus::Pass,
+                        Some(rtt),
+                        format!("Allocated {relay} (Refresh(0) teardown sent)"),
+                    )
+                },
+            );
+        }
+        if let Ok((n, _)) = sock.recv_from(&mut buf) {
+            match client.handle_packet(Instant::now(), &buf[..n]) {
+                TurnInputResult::Allocated { relay_addr, .. } => {
+                    allocated = Some((relay_addr, elapsed_ms(started)));
+                    client.close(Instant::now());
+                    drain_udp_turn(&sock, &mut client);
+                }
+                TurnInputResult::Closed => {
+                    return allocated.map_or_else(
+                        || {
+                            (
+                                TurnProbeLegStatus::Fail,
+                                Some(elapsed_ms(started)),
+                                "TURN UDP closed before allocation".to_owned(),
+                            )
+                        },
+                        |(relay, rtt)| {
+                            (
+                                TurnProbeLegStatus::Pass,
+                                Some(rtt),
+                                format!("Allocated {relay} and closed via Refresh(0)"),
+                            )
+                        },
+                    );
+                }
+                TurnInputResult::Failed(error) => {
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        error.to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        client.handle_timeout(Instant::now());
+    }
+}
+
+fn probe_turn_tcp(
+    addr: SocketAddr,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> (TurnProbeLegStatus, Option<u64>, String) {
+    let started = Instant::now();
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(error) => {
+            return (
+                TurnProbeLegStatus::Fail,
+                Some(elapsed_ms(started)),
+                format!("TCP connect failed: {error}"),
+            );
+        }
+    };
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let mut client = TurnClient::new(
+        TurnConfig {
+            server_addr: addr,
+            transport: TurnTransport::Tcp,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            allow_sha256: false,
+        },
+        [0x4B, 0x50, 0x12, 0x01],
+    );
+    let mut framer = TcpFramer::new();
+    client.start(Instant::now());
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0_u8; 4096];
+    let mut allocated: Option<(SocketAddr, u64)> = None;
+    loop {
+        if let Err(error) = drain_tcp_turn(&mut stream, &mut client) {
+            return (
+                TurnProbeLegStatus::Fail,
+                Some(elapsed_ms(started)),
+                format!("TCP write failed: {error}"),
+            );
+        }
+        if Instant::now() >= deadline {
+            return allocated.map_or_else(
+                || {
+                    (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("TURN TCP allocation timed out against {addr}"),
+                    )
+                },
+                |(relay, rtt)| {
+                    (
+                        TurnProbeLegStatus::Pass,
+                        Some(rtt),
+                        format!("TCP_NODELAY allocated {relay} (Refresh(0) teardown sent)"),
+                    )
+                },
+            );
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                return allocated.map_or_else(
+                    || {
+                        (
+                            TurnProbeLegStatus::Fail,
+                            Some(elapsed_ms(started)),
+                            "TURN TCP peer closed before allocation".to_owned(),
+                        )
+                    },
+                    |(relay, rtt)| {
+                        (
+                            TurnProbeLegStatus::Pass,
+                            Some(rtt),
+                            format!("TCP_NODELAY allocated {relay}"),
+                        )
+                    },
+                );
+            }
+            Ok(n) => {
+                if let Err(error) = framer.push(&buf[..n]) {
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        error.to_string(),
+                    );
+                }
+                loop {
+                    match framer.next_frame() {
+                        Ok(Some(TcpFrame::Stun(bytes))) => {
+                            match client.handle_packet(Instant::now(), &bytes) {
+                                TurnInputResult::Allocated { relay_addr, .. } => {
+                                    allocated = Some((relay_addr, elapsed_ms(started)));
+                                    client.close(Instant::now());
+                                    let _ = drain_tcp_turn(&mut stream, &mut client);
+                                }
+                                TurnInputResult::Closed => {
+                                    if let Some((relay, rtt)) = allocated {
+                                        return (
+                                            TurnProbeLegStatus::Pass,
+                                            Some(rtt),
+                                            format!(
+                                                "TCP_NODELAY allocated {relay} and closed via Refresh(0)"
+                                            ),
+                                        );
+                                    }
+                                }
+                                TurnInputResult::Failed(error) => {
+                                    return (
+                                        TurnProbeLegStatus::Fail,
+                                        Some(elapsed_ms(started)),
+                                        error.to_string(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(Some(TcpFrame::ChannelData { .. })) => {}
+                        Ok(None) => break,
+                        Err(error) => {
+                            return (
+                                TurnProbeLegStatus::Fail,
+                                Some(elapsed_ms(started)),
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => {
+                return (
+                    TurnProbeLegStatus::Fail,
+                    Some(elapsed_ms(started)),
+                    format!("TCP read failed: {error}"),
+                );
+            }
+        }
+        client.handle_timeout(Instant::now());
+    }
+}
+
+fn teardown_udp_pair(
+    sock_a: &UdpSocket,
+    a: &mut TurnClient,
+    sock_b: &UdpSocket,
+    b: &mut TurnClient,
+) {
+    let now = Instant::now();
+    a.close(now);
+    b.close(now);
+    drain_udp_turn(sock_a, a);
+    drain_udp_turn(sock_b, b);
+    let wait_until = Instant::now() + Duration::from_millis(300);
+    let mut buf = [0_u8; 2048];
+    while Instant::now() < wait_until
+        && (a.state() == TurnState::Closing || b.state() == TurnState::Closing)
+    {
+        if let Ok((n, _)) = sock_a.recv_from(&mut buf) {
+            let _ = a.handle_packet(Instant::now(), &buf[..n]);
+        }
+        if let Ok((n, _)) = sock_b.recv_from(&mut buf) {
+            let _ = b.handle_packet(Instant::now(), &buf[..n]);
+        }
+    }
+}
+
+fn probe_turn_hairpin(
+    addr: SocketAddr,
+    username: &str,
+    password: &str,
+    timeout: Duration,
+) -> (TurnProbeLegStatus, Option<u64>, String) {
+    let started = Instant::now();
+    let bind_addr = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let (Ok(sock_a), Ok(sock_b)) = (UdpSocket::bind(bind_addr), UdpSocket::bind(bind_addr)) else {
+        return (
+            TurnProbeLegStatus::Fail,
+            None,
+            "UDP bind failed for hairpin probe".to_owned(),
+        );
+    };
+    let _ = sock_a.set_read_timeout(Some(Duration::from_millis(80)));
+    let _ = sock_b.set_read_timeout(Some(Duration::from_millis(80)));
+    let mut a = TurnClient::new(
+        TurnConfig {
+            server_addr: addr,
+            transport: TurnTransport::Udp,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            allow_sha256: false,
+        },
+        [0x4B, 0x50, 0x13, 0x01],
+    );
+    let mut b = TurnClient::new(
+        TurnConfig {
+            server_addr: addr,
+            transport: TurnTransport::Udp,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            allow_sha256: false,
+        },
+        [0x4B, 0x50, 0x13, 0x02],
+    );
+    let now = Instant::now();
+    a.start(now);
+    b.start(now);
+    let deadline = now + timeout;
+    let mut buf = [0_u8; 2048];
+    let mut peers_ensured = false;
+    let mut ping_sent_at: Option<Instant> = None;
+
+    loop {
+        drain_udp_turn(&sock_a, &mut a);
+        drain_udp_turn(&sock_b, &mut b);
+        if let (Some(relay_a), Some(relay_b)) = (a.relay_addr(), b.relay_addr()) {
+            let now = Instant::now();
+            if !peers_ensured {
+                peers_ensured = true;
+                if let Err(error) = a.ensure_peer(now, relay_b) {
+                    teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("A ensure_peer failed: {error}"),
+                    );
+                }
+                if let Err(error) = b.ensure_peer(now, relay_a) {
+                    teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("B ensure_peer failed: {error}"),
+                    );
+                }
+            }
+            if ping_sent_at.is_none()
+                && a.bound_channel(relay_b).is_some()
+                && b.bound_channel(relay_a).is_some()
+            {
+                if let Err(error) = a.send_to_peer(now, relay_b, TURN_PROBE_PING_PAYLOAD) {
+                    teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("hairpin send failed: {error}"),
+                    );
+                }
+                drain_udp_turn(&sock_a, &mut a);
+                ping_sent_at = Some(now);
+            }
+        }
+        if Instant::now() >= deadline {
+            teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+            return (
+                TurnProbeLegStatus::Fail,
+                Some(elapsed_ms(started)),
+                "TURN hairpin echo timed out".to_owned(),
+            );
+        }
+        if let Ok((n, _)) = sock_a.recv_from(&mut buf)
+            && let TurnInputResult::Failed(error) = a.handle_packet(Instant::now(), &buf[..n])
+        {
+            teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+            return (
+                TurnProbeLegStatus::Fail,
+                Some(elapsed_ms(started)),
+                format!("allocation A failed: {error}"),
+            );
+        }
+        if let Ok((n, _)) = sock_b.recv_from(&mut buf) {
+            match b.handle_packet(Instant::now(), &buf[..n]) {
+                TurnInputResult::Data { payload, .. } if payload == TURN_PROBE_PING_PAYLOAD => {
+                    let rtt = ping_sent_at.map_or_else(|| elapsed_ms(started), elapsed_ms);
+                    teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+                    return (
+                        TurnProbeLegStatus::Pass,
+                        Some(rtt),
+                        "Hairpin ChannelData echo succeeded and closed via Refresh(0)".to_owned(),
+                    );
+                }
+                TurnInputResult::Failed(error) => {
+                    teardown_udp_pair(&sock_a, &mut a, &sock_b, &mut b);
+                    return (
+                        TurnProbeLegStatus::Fail,
+                        Some(elapsed_ms(started)),
+                        format!("allocation B failed: {error}"),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        a.handle_timeout(now);
+        b.handle_timeout(now);
+    }
+}
+
+fn evaluate_turn_probe(
+    service_origin: &str,
+    creds: &IceCredentialsPayload,
+    now_unix: i64,
+    timeout: Duration,
+) -> TurnProbeReport {
+    let mut legs = Vec::with_capacity(5);
+    let ttl = creds.expires_at.saturating_sub(now_unix);
+    let ttl_ok = ttl > 0 && ttl <= MAX_TURN_CREDENTIAL_TTL_SECS;
+
+    let mut stun_uri: Option<ParsedIceUri> = None;
+    let mut turn_udp_uri: Option<ParsedIceUri> = None;
+    let mut turn_tcp_uri: Option<ParsedIceUri> = None;
+    let mut turn_auth: Option<(&str, &str)> = None;
+
+    for server in &creds.ice_servers {
+        if let (Some(u), Some(p)) = (server.username.as_deref(), server.credential.as_deref())
+            && !u.is_empty()
+            && !p.is_empty()
+            && turn_auth.is_none()
+        {
+            turn_auth = Some((u, p));
+        }
+        for uri in &server.urls {
+            if stun_uri.is_none()
+                && let Some(parsed) = parse_ice_uri(uri, "stun")
+            {
+                stun_uri = Some(parsed);
+            }
+            if let Some(parsed) = parse_ice_uri(uri, "turn") {
+                if parsed.is_tcp && turn_tcp_uri.is_none() {
+                    turn_tcp_uri = Some(parsed);
+                } else if !parsed.is_tcp && turn_udp_uri.is_none() {
+                    turn_udp_uri = Some(parsed);
+                }
+            }
+        }
+    }
+
+    let has_turn = (turn_udp_uri.is_some() || turn_tcp_uri.is_some()) && turn_auth.is_some();
+    let quota_limited = !has_turn && stun_uri.is_some();
+    let turn_server = turn_udp_uri
+        .as_ref()
+        .or(turn_tcp_uri.as_ref())
+        .or(stun_uri.as_ref())
+        .map(|u| format!("{}:{}", u.host, u.port));
+
+    let cred_leg = if !ttl_ok {
+        TurnProbeLeg {
+            leg: "ice_credentials".to_owned(),
+            status: TurnProbeLegStatus::Fail,
+            rtt_ms: None,
+            detail: format!(
+                "Invalid TURN credential TTL {ttl}s (expected 1..={MAX_TURN_CREDENTIAL_TTL_SECS}s)"
+            ),
+        }
+    } else if quota_limited {
+        TurnProbeLeg {
+            leg: "ice_credentials".to_owned(),
+            status: TurnProbeLegStatus::Pass,
+            rtt_ms: None,
+            detail: "Monthly TURN egress cap reached — STUN-only P2P active".to_owned(),
+        }
+    } else if !has_turn {
+        TurnProbeLeg {
+            leg: "ice_credentials".to_owned(),
+            status: TurnProbeLegStatus::Fail,
+            rtt_ms: None,
+            detail: "Relay returned no STUN/TURN servers".to_owned(),
+        }
+    } else {
+        TurnProbeLeg {
+            leg: "ice_credentials".to_owned(),
+            status: TurnProbeLegStatus::Pass,
+            rtt_ms: None,
+            detail: format!(
+                "Issued valid TURN credentials (TTL {ttl}s <= {MAX_TURN_CREDENTIAL_TTL_SECS}s)"
+            ),
+        }
+    };
+    legs.push(cred_leg);
+
+    if let Some(stun) = stun_uri
+        .as_ref()
+        .or(turn_udp_uri.as_ref())
+        .or(turn_tcp_uri.as_ref())
+    {
+        match resolve_first_addr(&stun.host, stun.port) {
+            Ok(addr) => {
+                let (status, rtt_ms, detail) = probe_stun_udp(addr, timeout);
+                legs.push(TurnProbeLeg {
+                    leg: "stun_udp".to_owned(),
+                    status,
+                    rtt_ms,
+                    detail,
+                });
+            }
+            Err(error) => legs.push(TurnProbeLeg {
+                leg: "stun_udp".to_owned(),
+                status: TurnProbeLegStatus::Fail,
+                rtt_ms: None,
+                detail: error.to_string(),
+            }),
+        }
+    } else {
+        legs.push(TurnProbeLeg {
+            leg: "stun_udp".to_owned(),
+            status: TurnProbeLegStatus::Skipped,
+            rtt_ms: None,
+            detail: "No STUN server URI returned".to_owned(),
+        });
+    }
+
+    if quota_limited || !has_turn || !ttl_ok {
+        let reason = if quota_limited {
+            "skipped: monthly TURN egress cap reached"
+        } else if !ttl_ok {
+            "skipped: invalid credential TTL"
+        } else {
+            "skipped: no TURN credentials returned"
+        };
+        for leg in ["turn_udp", "turn_tcp", "turn_hairpin_echo"] {
+            legs.push(TurnProbeLeg {
+                leg: leg.to_owned(),
+                status: TurnProbeLegStatus::Skipped,
+                rtt_ms: None,
+                detail: reason.to_owned(),
+            });
+        }
+    } else if let Some((username, password)) = turn_auth {
+        let udp_target = turn_udp_uri.as_ref().or(turn_tcp_uri.as_ref());
+        let tcp_target = turn_tcp_uri.as_ref().or(turn_udp_uri.as_ref());
+        for (leg, target, is_tcp) in [
+            ("turn_udp", udp_target, false),
+            ("turn_tcp", tcp_target, true),
+        ] {
+            match target.map(|u| resolve_first_addr(&u.host, u.port)) {
+                Some(Ok(addr)) => {
+                    let (status, rtt_ms, detail) = if is_tcp {
+                        probe_turn_tcp(addr, username, password, timeout)
+                    } else {
+                        probe_turn_udp(addr, username, password, timeout)
+                    };
+                    legs.push(TurnProbeLeg {
+                        leg: leg.to_owned(),
+                        status,
+                        rtt_ms,
+                        detail,
+                    });
+                }
+                Some(Err(error)) => legs.push(TurnProbeLeg {
+                    leg: leg.to_owned(),
+                    status: TurnProbeLegStatus::Fail,
+                    rtt_ms: None,
+                    detail: error.to_string(),
+                }),
+                None => legs.push(TurnProbeLeg {
+                    leg: leg.to_owned(),
+                    status: TurnProbeLegStatus::Skipped,
+                    rtt_ms: None,
+                    detail: "No TURN URI returned".to_owned(),
+                }),
+            }
+        }
+        match udp_target.map(|u| resolve_first_addr(&u.host, u.port)) {
+            Some(Ok(addr)) => {
+                let (status, rtt_ms, detail) =
+                    probe_turn_hairpin(addr, username, password, timeout);
+                legs.push(TurnProbeLeg {
+                    leg: "turn_hairpin_echo".to_owned(),
+                    status,
+                    rtt_ms,
+                    detail,
+                });
+            }
+            Some(Err(error)) => legs.push(TurnProbeLeg {
+                leg: "turn_hairpin_echo".to_owned(),
+                status: TurnProbeLegStatus::Fail,
+                rtt_ms: None,
+                detail: error.to_string(),
+            }),
+            None => legs.push(TurnProbeLeg {
+                leg: "turn_hairpin_echo".to_owned(),
+                status: TurnProbeLegStatus::Skipped,
+                rtt_ms: None,
+                detail: "No TURN UDP URI for hairpin echo".to_owned(),
+            }),
+        }
+    }
+
+    let ok = legs.iter().all(|l| l.status != TurnProbeLegStatus::Fail);
+    TurnProbeReport {
+        ok,
+        service_origin: service_origin.to_owned(),
+        turn_server,
+        token_ttl_secs: Some(ttl),
+        quota_limited,
+        legs,
+    }
+}
+
+/// Runs a 5-leg STUN/TURN diagnostic probe using `POST /api/v1/signal/ice-credentials`.
+pub fn run_turn_probe(service_origin: &str, bearer_jwt: &str) -> anyhow::Result<TurnProbeReport> {
+    let origin = validate_service_origin(service_origin)?;
+    let endpoint = format!("{origin}/api/v1/signal/ice-credentials");
+    let mut resp = ureq::post(&endpoint)
+        .header("accept", "application/json")
+        .header("authorization", &format!("Bearer {}", bearer_jwt.trim()))
+        .send_empty()?;
+    let text = resp.body_mut().read_to_string()?;
+    let creds: IceCredentialsPayload = serde_json::from_str(&text)?;
+    Ok(evaluate_turn_probe(
+        &origin,
+        &creds,
+        unix_secs(),
+        TURN_PROBE_LEG_TIMEOUT,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_probe_validates_ttl_and_quota_mode() {
+        let over_ttl = IceCredentialsPayload {
+            ice_servers: vec![IceServerConfig {
+                urls: vec!["turn:127.0.0.1:1?transport=udp".to_owned()],
+                username: Some("u".to_owned()),
+                credential: Some("p".to_owned()),
+            }],
+            expires_at: 1_000 + 601,
+        };
+        let bad = evaluate_turn_probe(
+            "https://keeppeek.app",
+            &over_ttl,
+            1_000,
+            Duration::from_millis(200),
+        );
+        assert!(!bad.ok);
+        assert_eq!(bad.legs[0].status, TurnProbeLegStatus::Fail);
+
+        let quota = IceCredentialsPayload {
+            ice_servers: vec![IceServerConfig {
+                urls: vec!["stun:127.0.0.1:1".to_owned()],
+                username: None,
+                credential: None,
+            }],
+            expires_at: 1_000 + 600,
+        };
+        let report = evaluate_turn_probe(
+            "https://keeppeek.app",
+            &quota,
+            1_000,
+            Duration::from_millis(200),
+        );
+        assert!(report.quota_limited);
+        assert_eq!(report.legs[0].status, TurnProbeLegStatus::Pass);
+        assert_eq!(report.legs[2].status, TurnProbeLegStatus::Skipped);
+    }
 }
