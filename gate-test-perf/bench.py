@@ -72,7 +72,7 @@ def _run_timed(
 
 
 def _parse_nextest_output(text: str) -> dict[str, Any]:
-    tests: list[dict[str, Any]] = []
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for raw_line in text.splitlines():
         line = _strip_ansi(raw_line)
         match = NEXTEST_PASS_RE.match(line)
@@ -81,8 +81,8 @@ def _parse_nextest_output(text: str) -> dict[str, Any]:
         dur_s = float(match.group(1))
         binary = match.group(2)
         name = match.group(3)
-        tests.append({"duration_s": dur_s, "binary": binary, "name": name})
-    tests.sort(key=lambda t: t["duration_s"], reverse=True)
+        by_key[(binary, name)] = {"duration_s": dur_s, "binary": binary, "name": name}
+    tests = sorted(by_key.values(), key=lambda t: t["duration_s"], reverse=True)
     total_cpu_s = round(sum(t["duration_s"] for t in tests), 3)
     return {
         "parsed_test_count": len(tests),
@@ -101,7 +101,9 @@ def _simulate_3_way_shards(tests: list[dict[str, Any]]) -> dict[str, Any]:
     for idx, test in enumerate(by_name):
         count_loads[idx % 3] += test["duration_s"]
         key = f"{test['binary']}::{test['name']}".encode("utf-8")
-        bucket = int.from_bytes(hashlib.blake2b(key, digest_size=4).digest(), "little") % 3
+        bucket = (
+            int.from_bytes(hashlib.blake2b(key, digest_size=4).digest(), "little") % 3
+        )
         hash_loads[bucket] += test["duration_s"]
     return {
         "count_cpu_s": [round(x, 2) for x in count_loads],
@@ -124,7 +126,9 @@ def _parse_playwright_reports(report_root: Path) -> dict[str, Any]:
         def walk(suite: dict[str, Any], prefix: str) -> None:
             nonlocal total_ms
             title = suite.get("title") or ""
-            next_prefix = f"{prefix} > {title}" if prefix and title else (prefix or title)
+            next_prefix = (
+                f"{prefix} > {title}" if prefix and title else (prefix or title)
+            )
             for spec in suite.get("specs", []):
                 spec_title = spec.get("title") or ""
                 for test in spec.get("tests", []):
@@ -250,11 +254,30 @@ def measure_t3_windows_pr() -> dict[str, Any]:
         ),
         (
             "tui_terminal",
-            ["cargo", "test", "--locked", "-p", "keeppeek", "--test", "tui_terminal", "--", "--test-threads=1"],
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "keeppeek",
+                "--test",
+                "tui_terminal",
+                "--",
+                "--test-threads=1",
+            ],
         ),
         (
             "supervisor_lib",
-            ["cargo", "test", "--locked", "-p", "keeppeek-supervisor", "--lib", "--", "--test-threads=1"],
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "keeppeek-supervisor",
+                "--lib",
+                "--",
+                "--test-threads=1",
+            ],
         ),
         (
             "tui_recording_continuity",
@@ -288,14 +311,24 @@ def measure_t3_windows_pr() -> dict[str, Any]:
 
 def measure_t4_e2e_builds() -> dict[str, Any]:
     out: dict[str, Any] = {}
-    e_prep, rc_prep, log_prep = _run_timed(["bun", "run", "test:e2e:prepare"], cwd=UI_ROOT)
+    e_prep, rc_prep, log_prep = _run_timed(
+        ["bun", "run", "test:e2e:prepare"], cwd=UI_ROOT
+    )
     out["test_e2e_prepare_s"] = round(e_prep, 3)
     out["test_e2e_prepare_rc"] = rc_prep
     if rc_prep != 0:
         out["test_e2e_prepare_tail"] = _strip_ansi(log_prep)[-2000:]
 
     e_auth, rc_auth, log_auth = _run_timed(
-        ["cargo", "test", "--locked", "--release", "--lib", "issue123_browser_fixture", "--no-run"]
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--release",
+            "--lib",
+            "issue123_browser_fixture",
+            "--no-run",
+        ]
     )
     out["auth_fixture_norun_s"] = round(e_auth, 3)
     out["auth_fixture_norun_rc"] = rc_auth
@@ -306,19 +339,25 @@ def measure_t4_e2e_builds() -> dict[str, Any]:
 
 def measure_t5_ui_tests() -> dict[str, Any]:
     out: dict[str, Any] = {}
-    e_static, rc_static, log_static = _run_timed(["bun", "run", "quality:static"], cwd=UI_ROOT)
+    e_static, rc_static, log_static = _run_timed(
+        ["bun", "run", "quality:static"], cwd=UI_ROOT
+    )
     out["quality_static_s"] = round(e_static, 3)
     out["quality_static_rc"] = rc_static
     if rc_static != 0:
         out["quality_static_tail"] = _strip_ansi(log_static)[-2000:]
 
-    e_cov, rc_cov, log_cov = _run_timed(["bun", "run", "test:unit:coverage:ci"], cwd=UI_ROOT)
+    e_cov, rc_cov, log_cov = _run_timed(
+        ["bun", "run", "test:unit:coverage:ci"], cwd=UI_ROOT
+    )
     out["unit_coverage_ci_s"] = round(e_cov, 3)
     out["unit_coverage_ci_rc"] = rc_cov
     if rc_cov != 0:
         out["unit_coverage_ci_tail"] = _strip_ansi(log_cov)[-2000:]
 
-    out["pr726_playwright_reports"] = _parse_playwright_reports(RESULTS_DIR / "pr726-ci-logs")
+    out["pr726_playwright_reports"] = _parse_playwright_reports(
+        RESULTS_DIR / "pr726-ci-logs"
+    )
     return out
 
 
@@ -357,7 +396,9 @@ def measure_t7_doctest_and_export() -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="KeepPeek PR gate test performance benchmark.")
+    parser = argparse.ArgumentParser(
+        description="KeepPeek PR gate test performance benchmark."
+    )
     parser.add_argument("--label", default="snapshot", help="Output JSON label.")
     parser.add_argument(
         "--metrics",
@@ -396,7 +437,10 @@ def main() -> int:
         print(f"=== Running {title} ===", flush=True)
         started = time.perf_counter()
         report["metrics"][key] = fn()
-        print(f"=== Finished {title} in {time.perf_counter() - started:.2f}s ===", flush=True)
+        print(
+            f"=== Finished {title} in {time.perf_counter() - started:.2f}s ===",
+            flush=True,
+        )
 
     out_path = RESULTS_DIR / f"{args.label}.json"
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

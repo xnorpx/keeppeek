@@ -21,43 +21,43 @@ Every kept change must keep or increase coverage, pass tests, and follow reposit
 
 ## Baseline CI Timings (PR #726 Run `52337331038`)
 
-| Job                                       | Total (s) | Largest Steps                                                                    |
-| ----------------------------------------- | --------: | -------------------------------------------------------------------------------- |
-| `Rust Build (windows-latest)`             |      1201 | `Run Windows PR Rust tests=573s`, `Build Rust workspace=370s`, `NSIS=88s`        |
-| `UI Authentication E2E Build`             |       772 | `Build shared authentication browser fixture=747s`                               |
-| `Rust Test (ubuntu-latest, core-3)`       |       633 | `Run Rust tests=546s`                                                            |
-| `Rust Test (ubuntu-latest, durable-state)`|       632 | `Run Rust tests=569s`                                                            |
-| `UI E2E Build`                            |       595 | `Build shared Playwright binaries and fixtures=569s`                             |
-| `Fake Cameras Container Build & Smoke Test`|      564 | `docker build=546s`                                                              |
-| `Rust Test (ubuntu-latest, core-2)`       |       553 | `Run Rust tests=474s`                                                            |
-| `Rust Test (ubuntu-latest, core-1)`       |       535 | `Run Rust tests=439s`                                                            |
-| `Container Build & Smoke Test`            |       443 | `docker build=418s`                                                              |
-| `Object Detection Integration`            |       434 | `Build KeepPeek integration binaries=132s`, `Verify exported media=83s`          |
-| `UI E2E (4/4)`                            |       252 | `Run Playwright shard=204s`                                                      |
-| `UI E2E (3/4)`                            |       220 | `Run Playwright shard=185s`                                                      |
-| `Object Detection Example (windows-latest)`|      202 | `Install Python deps=82s`, `setup-ffmpeg=57s`                                    |
-| `Rust Doctests`                           |       196 | `cargo test --locked --doc --all=169s`                                           |
-| `UI E2E (2/4)`                            |       193 | `Run Playwright shard=161s`                                                      |
-| `Clippy`                                  |       187 | `cargo clippy=151s`                                                              |
-| `UI E2E (1/4)`                            |       137 | `Run Playwright shard=106s`                                                      |
-| `Coverage (Rust + UI)`                    |       136 | `Generate Svelte and TypeScript coverage=106s`                                   |
-| `Object Detection Example (ubuntu-latest)`|       121 | `Install Python deps=61s`, `setup-python=31s`                                    |
-| `External Analysis Conformance`           |       117 | `setup-python=30s`                                                               |
-| `UI (ubuntu-latest)`                      |        65 | `Run static UI quality checks=41s`                                               |
-| `UI Windows Build`                        |        57 | `Install UI deps=21s`, `Build production UI=20s`                                 |
+| Job                                         | Total (s) | Largest Steps                                                             |
+| ------------------------------------------- | --------: | ------------------------------------------------------------------------- |
+| `Rust Build (windows-latest)`               |      1201 | `Run Windows PR Rust tests=573s`, `Build Rust workspace=370s`, `NSIS=88s` |
+| `UI Authentication E2E Build`               |       772 | `Build shared authentication browser fixture=747s`                        |
+| `Rust Test (ubuntu-latest, core-3)`         |       633 | `Run Rust tests=546s`                                                     |
+| `Rust Test (ubuntu-latest, durable-state)`  |       632 | `Run Rust tests=569s`                                                     |
+| `UI E2E Build`                              |       595 | `Build shared Playwright binaries and fixtures=569s`                      |
+| `Fake Cameras Container Build & Smoke Test` |       564 | `docker build=546s`                                                       |
+| `Rust Test (ubuntu-latest, core-2)`         |       553 | `Run Rust tests=474s`                                                     |
+| `Rust Test (ubuntu-latest, core-1)`         |       535 | `Run Rust tests=439s`                                                     |
+| `Container Build & Smoke Test`              |       443 | `docker build=418s`                                                       |
+| `Object Detection Integration`              |       434 | `Build KeepPeek integration binaries=132s`, `Verify exported media=83s`   |
+| `UI E2E (4/4)`                              |       252 | `Run Playwright shard=204s`                                               |
+| `UI E2E (3/4)`                              |       220 | `Run Playwright shard=185s`                                               |
+| `Object Detection Example (windows-latest)` |       202 | `Install Python deps=82s`, `setup-ffmpeg=57s`                             |
+| `Rust Doctests`                             |       196 | `cargo test --locked --doc --all=169s`                                    |
+| `UI E2E (2/4)`                              |       193 | `Run Playwright shard=161s`                                               |
+| `Clippy`                                    |       187 | `cargo clippy=151s`                                                       |
+| `UI E2E (1/4)`                              |       137 | `Run Playwright shard=106s`                                               |
+| `Coverage (Rust + UI)`                      |       136 | `Generate Svelte and TypeScript coverage=106s`                            |
+| `Object Detection Example (ubuntu-latest)`  |       121 | `Install Python deps=61s`, `setup-python=31s`                             |
+| `External Analysis Conformance`             |       117 | `setup-python=30s`                                                        |
+| `UI (ubuntu-latest)`                        |        65 | `Run static UI quality checks=41s`                                        |
+| `UI Windows Build`                          |        57 | `Install UI deps=21s`, `Build production UI=20s`                          |
 
 ## Post-Merge Reference Timings (`main` Run `52358242669`)
 
-| Job                                        | Total (s) | Largest Steps                                     |
-| ------------------------------------------ | --------: | ------------------------------------------------- |
-| `macOS`                                    |      3260 | `Run macOS Rust tests=2264s`, `Build=792s`        |
-| `Rust Test (windows-latest, core)`         |      2556 | `Run Rust tests=2358s`                            |
-| `Rust Test (windows-latest, durable-state)`|      1038 | `Run Rust tests=886s`                             |
-| `Windows Release Build (windows-x86_64)`   |       854 | `Build Windows release binaries=769s`             |
-| `Rust Test (ubuntu-latest, core-3)`        |       635 | `Run Rust tests=580s`                             |
-| `UI Authentication E2E Build`              |       614 | `Build shared authentication browser fixture=580s`|
-| `UI E2E Build`                             |       593 | `Build shared Playwright binaries=555s`           |
-| `Rust Test (ubuntu-latest, durable-state)` |       554 | `Run Rust tests=510s`                             |
+| Job                                         | Total (s) | Largest Steps                                      |
+| ------------------------------------------- | --------: | -------------------------------------------------- |
+| `macOS`                                     |      3260 | `Run macOS Rust tests=2264s`, `Build=792s`         |
+| `Rust Test (windows-latest, core)`          |      2556 | `Run Rust tests=2358s`                             |
+| `Rust Test (windows-latest, durable-state)` |      1038 | `Run Rust tests=886s`                              |
+| `Windows Release Build (windows-x86_64)`    |       854 | `Build Windows release binaries=769s`              |
+| `Rust Test (ubuntu-latest, core-3)`         |       635 | `Run Rust tests=580s`                              |
+| `UI Authentication E2E Build`               |       614 | `Build shared authentication browser fixture=580s` |
+| `UI E2E Build`                              |       593 | `Build shared Playwright binaries=555s`            |
+| `Rust Test (ubuntu-latest, durable-state)`  |       554 | `Run Rust tests=510s`                              |
 
 ## Hypothesis Backlog
 
@@ -79,6 +79,6 @@ Pending baseline run via `gate-test-perf/bench.py --label baseline`.
 
 ## Experiment Log
 
-| Wave | Owner | Change | Metric Impact | Status |
-| ---- | ----- | ------ | ------------- | ------ |
-| 0 | coordinator | Add `gate-test-perf/bench.py` and `JOURNAL.md` | Harness ready | Done |
+| Wave | Owner       | Change                                         | Metric Impact | Status |
+| ---- | ----------- | ---------------------------------------------- | ------------- | ------ |
+| 0    | coordinator | Add `gate-test-perf/bench.py` and `JOURNAL.md` | Harness ready | Done   |
