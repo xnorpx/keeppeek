@@ -245,7 +245,7 @@ fn foreground_lifecycle(exit: Exit) -> Result<()> {
             Instant::now() < deadline,
             "Ctrl+C did not stop the recorder"
         );
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -290,9 +290,9 @@ fn explicit_never_mode_keeps_plain_logs_in_an_interactive_terminal() -> Result<(
             Instant::now() < deadline,
             "recorder with --tui never did not become healthy"
         );
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(15));
     }
-    thread::sleep(Duration::from_millis(200));
+    thread::sleep(Duration::from_millis(100));
     while let Ok(chunk) = output.chunks.try_recv() {
         output.handle_chunk(&chunk)?;
         captured.extend_from_slice(&chunk);
@@ -318,6 +318,6 @@ fn explicit_never_mode_keeps_plain_logs_in_an_interactive_terminal() -> Result<(
             Instant::now() < stop_deadline,
             "Ctrl+C did not stop the recorder in --tui never mode"
         );
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(15));
     }
 }
