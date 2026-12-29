@@ -1,13 +1,13 @@
 //! E2E Ed25519 authentication, TURN URI SSRF guard, and per-credential rate limiting.
 
 use super::protocol::E2eAuth;
-use ed25519_dalek::{
-    Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey,
-    pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _},
-};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL},
+};
+use ed25519_dalek::{
+    Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey,
+    pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _},
 };
 use rand::RngExt as _;
 use sha2::{Digest as _, Sha256};
@@ -301,7 +301,9 @@ mod tests {
             sig,
         };
 
-        assert!(verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth, ts + 30).is_ok());
+        assert!(
+            verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth, ts + 30).is_ok()
+        );
         assert!(
             verify_offer_e2e_auth(&pub_bytes, "nvr-1", "sess-1", offer, &auth, ts + 61).is_err()
         );

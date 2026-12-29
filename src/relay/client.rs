@@ -8,8 +8,8 @@ use super::protocol::{
 use super::security::{normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim};
 use super::ws::{WsClient, WsEvent};
 use crate::config::remote_relay::{DEFAULT_KEEPALIVE_SECS, Settings, validate_service_origin};
-use ed25519_dalek::SigningKey as Ed25519KeyPair;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use ed25519_dalek::SigningKey as Ed25519KeyPair;
 use keeppeek_ice_client::{
     StunDiscoveryClient, StunDiscoveryState, TcpFrame, TcpFramer, TurnClient, TurnConfig,
     TurnInputResult, TurnState, TurnTransport,
