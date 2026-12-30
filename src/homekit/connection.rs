@@ -596,6 +596,7 @@ struct ConnectionSession<'a> {
     local_ip: IpAddr,
     identity: &'a AccessoryIdentity,
     runtime: Arc<AccessoryRuntime>,
+    disconnect: Arc<AtomicBool>,
     encoder: Option<RecordEncoder>,
     decoder: Option<RecordDecoder>,
     verified_controller: Option<ControllerPairing>,
@@ -608,22 +609,24 @@ impl ConnectionSession<'_> {
     const fn is_verified(&self) -> bool {
         self.encoder.is_some() && self.decoder.is_some() && self.verified_controller.is_some()
     }
+
+    fn should_disconnect(&self) -> bool {
+        self.runtime.stopped.load(Ordering::Acquire) || self.disconnect.load(Ordering::Acquire)
+    }
 }
 
 struct RouteOutcome {
     response: Response,
     upgrade_session: Option<(SessionKeys, ControllerPairing)>,
     close_after_send: bool,
-    post_send: Option<Box<dyn FnOnce()>>,
 }
 
 impl RouteOutcome {
-    fn plain(response: Response) -> Self {
+    const fn plain(response: Response) -> Self {
         Self {
             response,
             upgrade_session: None,
             close_after_send: false,
-            post_send: None,
         }
     }
 }
@@ -652,6 +655,7 @@ fn run_connection(
         local_ip,
         identity: &identity,
         runtime: Arc::clone(&runtime),
+        disconnect,
         encoder: None,
         decoder: None,
         verified_controller: None,
@@ -664,7 +668,7 @@ fn run_connection(
     let mut plain_buf = Vec::new();
     let mut chunk = [0_u8; SOCKET_READ_CHUNK_BYTES];
 
-    while !runtime.stopped.load(Ordering::Acquire) && !disconnect.load(Ordering::Acquire) {
+    while !session.should_disconnect() {
         if session.is_verified() && !flush_pending_events(&mut stream, &mut session, &events) {
             break;
         }
@@ -675,6 +679,9 @@ fn run_connection(
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(len) => {
+                if session.should_disconnect() {
+                    break;
+                }
                 session.last_activity = Instant::now();
                 if !ingest_socket_bytes(
                     &chunk[..len],
@@ -744,11 +751,19 @@ fn process_plaintext_requests(
     plain_buf: &mut Vec<u8>,
 ) -> bool {
     loop {
+        if session.should_disconnect() {
+            return false;
+        }
         match Request::parse(plain_buf) {
             Ok(ParseResult::NeedMore { .. }) => return true,
             Ok(ParseResult::Complete { request, consumed }) => {
                 plain_buf.drain(..consumed);
                 let outcome = route_request(session, request);
+                if let Some((_, controller)) = outcome.upgrade_session.as_ref() {
+                    session
+                        .runtime
+                        .mark_verified(session.conn_id, controller.identifier.clone());
+                }
                 let wire = outcome
                     .response
                     .encode_with_connection_close(outcome.close_after_send);
@@ -758,13 +773,7 @@ fn process_plaintext_requests(
                 if let Some((keys, controller)) = outcome.upgrade_session {
                     session.encoder = Some(keys.encoder());
                     session.decoder = Some(keys.decoder());
-                    session
-                        .runtime
-                        .mark_verified(session.conn_id, controller.identifier.clone());
                     session.verified_controller = Some(controller);
-                }
-                if let Some(post_send) = outcome.post_send {
-                    post_send();
                 }
                 if outcome.close_after_send {
                     return false;
@@ -1053,7 +1062,6 @@ fn handle_pair_verify(session: &mut ConnectionSession<'_>, body: &[u8]) -> Route
             response: Response::new(Status::Ok, ContentType::PairingTlv8, bytes),
             upgrade_session: verified_upgrade,
             close_after_send: false,
-            post_send: None,
         },
     )
 }
@@ -1158,26 +1166,20 @@ fn handle_pairings(session: &ConnectionSession<'_>, body: &[u8]) -> RouteOutcome
         .as_deref()
         .is_some_and(|target| target == controller.identifier.as_slice());
     let close_after_send = remove_all_pairings || self_removed;
-    let runtime = Arc::clone(&session.runtime);
-    let conn_id = session.conn_id;
-    let post_send: Option<Box<dyn FnOnce()>> = if remove_all_pairings {
-        Some(Box::new(move || {
-            (runtime.on_pairings_changed)(false);
-            runtime.disconnect_all_except(conn_id);
-        }))
-    } else {
-        removed_target.map(|target| {
-            Box::new(move || {
-                runtime.disconnect_controller(&target, Some(conn_id));
-            }) as Box<dyn FnOnce()>
-        })
-    };
+    // Disconnect revoked peers before returning so callers see closed sessions after 200 OK.
+    if remove_all_pairings {
+        (session.runtime.on_pairings_changed)(false);
+        session.runtime.disconnect_all_except(session.conn_id);
+    } else if let Some(target) = removed_target.as_deref() {
+        session
+            .runtime
+            .disconnect_controller(target, Some(session.conn_id));
+    }
 
     RouteOutcome {
         response: Response::new(Status::Ok, ContentType::PairingTlv8, bytes),
         upgrade_session: None,
         close_after_send,
-        post_send,
     }
 }
 
@@ -1804,10 +1806,7 @@ mod tests {
     #[test]
     fn get_accessories_overlays_live_motion_streaming_status_mute_and_operating_mode() {
         use crate::{
-            homekit::{
-                config::HomeKitStreamPreference,
-                media::{MediaAccessoryOptions, MediaSlotManager},
-            },
+            homekit::{config::HomeKitStreamPreference, media::MediaAccessoryOptions},
             webrtc::WebRtc,
         };
         use hap_video::{
@@ -1899,6 +1898,7 @@ mod tests {
             local_ip: IpAddr::from([127, 0, 0, 1]),
             identity: &identity,
             runtime: Arc::clone(&runtime),
+            disconnect: Arc::new(AtomicBool::new(false)),
             encoder: None,
             decoder: None,
             verified_controller: None,
@@ -1946,5 +1946,162 @@ mod tests {
         assert_eq!(parse_hap_bool(&serde_json::json!(0)), Some(false));
         assert_eq!(parse_hap_bool(&serde_json::json!(2)), None);
         assert_eq!(parse_hap_bool(&serde_json::json!("true")), None);
+    }
+
+    struct TempTestDir(std::path::PathBuf);
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_pairing_runtime(
+        profile_id: &str,
+        pairings_changed: Arc<Mutex<Vec<bool>>>,
+    ) -> (TempTestDir, Arc<AccessoryRuntime>) {
+        use crate::{
+            homekit::{config::HomeKitStreamPreference, media::MediaAccessoryOptions},
+            webrtc::WebRtc,
+        };
+        use hap_video::model::AccessoryInformation;
+
+        let dir = TempTestDir(std::env::temp_dir().join(format!(
+            "keeppeek-homekit-pairings-test-{}",
+            uuid::Uuid::new_v4()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let store = HomeKitStateStore::open(&dir.0.join("homekit.db")).unwrap();
+        store
+            .get_or_create_accessory(profile_id, None, 50_000, 50_010, "fp-test")
+            .unwrap();
+        let media = Arc::new(MediaSlotManager::new(
+            IpAddr::from([127, 0, 0, 1]),
+            WebRtc::default(),
+            MediaAccessoryOptions {
+                stream_preference: HomeKitStreamPreference::Auto,
+                audio_enabled: false,
+            },
+            Arc::new(|_, _| {}),
+        ));
+        let runtime = Arc::new(
+            AccessoryRuntime::new(
+                profile_id.to_owned(),
+                store,
+                CameraAccessoryConfig {
+                    information: AccessoryInformation {
+                        name: "Gate".to_owned(),
+                        manufacturer: "KeepPeek".to_owned(),
+                        model: "TestCam".to_owned(),
+                        serial_number: "SN-88".to_owned(),
+                        firmware_revision: "1.0.0".to_owned(),
+                    },
+                    resolutions: Vec::new(),
+                    audio_enabled: false,
+                    motion_enabled: false,
+                },
+                media,
+                Arc::new(|_, _| Err(SnapshotError::Unavailable)),
+                Arc::new(move |paired| {
+                    pairings_changed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(paired);
+                }),
+            )
+            .unwrap(),
+        );
+        (dir, runtime)
+    }
+
+    fn insert_tracked_conn(
+        runtime: &AccessoryRuntime,
+        conn_id: u64,
+        controller_id: &[u8],
+    ) -> Arc<AtomicBool> {
+        let flag = Arc::new(AtomicBool::new(false));
+        runtime
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                conn_id,
+                ConnectionHandle {
+                    controller_id: Some(controller_id.to_vec()),
+                    subscriptions: HashSet::new(),
+                    events: Arc::new(CoalescingEventQueue::new()),
+                    disconnect: Arc::clone(&flag),
+                    stream_closer: None,
+                },
+            );
+        flag
+    }
+
+    fn encode_remove_pairing(controller_id: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut w = hap_video::tlv8::Tlv8Writer::new(&mut out);
+        w.push_u8(0x06, 1);
+        w.push_u8(0x00, 4);
+        w.push(0x01, controller_id);
+        out
+    }
+
+    #[test]
+    fn remove_pairing_disconnects_target_before_returning_response() {
+        let profile_id = "00000000-0000-4000-8000-000000000088";
+        let pairings_changed = Arc::new(Mutex::new(Vec::new()));
+        let (_dir, runtime) = test_pairing_runtime(profile_id, Arc::clone(&pairings_changed));
+        let store = &runtime.state_store;
+        store
+            .add_pairing(profile_id, b"admin", [1; 32], true)
+            .unwrap();
+        store
+            .add_pairing(profile_id, b"guest-a", [2; 32], false)
+            .unwrap();
+        store
+            .add_pairing(profile_id, b"guest-b", [3; 32], false)
+            .unwrap();
+
+        let admin_disc = insert_tracked_conn(&runtime, 1, b"admin");
+        let guest_a_disc = insert_tracked_conn(&runtime, 2, b"guest-a");
+        let guest_b_disc = insert_tracked_conn(&runtime, 3, b"guest-b");
+        let identity = AccessoryIdentity::new(b"02:00:00:00:00:88".to_vec(), [8; 32]).unwrap();
+        let session = ConnectionSession {
+            conn_id: 1,
+            local_ip: IpAddr::from([127, 0, 0, 1]),
+            identity: &identity,
+            runtime: Arc::clone(&runtime),
+            disconnect: Arc::clone(&admin_disc),
+            encoder: None,
+            decoder: None,
+            verified_controller: Some(ControllerPairing {
+                identifier: b"admin".to_vec(),
+                public_key: [1; 32],
+                administrator: true,
+            }),
+            pair_setup: None,
+            pair_verify: None,
+            last_activity: Instant::now(),
+        };
+
+        let rem_guest = handle_pairings(&session, &encode_remove_pairing(b"guest-a"));
+        assert!(!rem_guest.close_after_send);
+        assert!(guest_a_disc.load(Ordering::Acquire));
+        assert!(!guest_b_disc.load(Ordering::Acquire));
+        assert!(!admin_disc.load(Ordering::Acquire));
+        assert!(pairings_changed.lock().unwrap().is_empty());
+
+        let rem_admin = handle_pairings(&session, &encode_remove_pairing(b"admin"));
+        assert!(rem_admin.close_after_send);
+        assert!(guest_b_disc.load(Ordering::Acquire));
+        assert!(!admin_disc.load(Ordering::Acquire));
+        assert_eq!(*pairings_changed.lock().unwrap(), vec![false]);
+
+        assert!(!session.should_disconnect());
+        admin_disc.store(true, Ordering::Release);
+        assert!(session.should_disconnect());
+        admin_disc.store(false, Ordering::Release);
+        runtime.stopped.store(true, Ordering::Release);
+        assert!(session.should_disconnect());
     }
 }
