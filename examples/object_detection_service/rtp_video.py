@@ -676,6 +676,56 @@ class RtpVideoAssembler:
         return bytes(output)
 
 
+def extract_sps_from_decoder_config(codec: CodecName, decoder_config: bytes) -> bytes | None:
+    """Return the first canonical SPS NAL from an avcC or hvcC decoder config."""
+    if codec == "h264":
+        if len(decoder_config) < 8 or decoder_config[0] != 1:
+            return None
+        sps_count = decoder_config[5] & 0x1F
+        if sps_count < 1:
+            return None
+        sps_len = int.from_bytes(decoder_config[6:8], "big")
+        if sps_len < 1 or 8 + sps_len > len(decoder_config):
+            return None
+        sps = decoder_config[8 : 8 + sps_len]
+        return sps.rstrip(b"\x00") if (sps[0] & 0x1F) == 7 else None
+    if len(decoder_config) < 23:
+        return None
+    num_arrays = decoder_config[22]
+    pos = 23
+    for _ in range(num_arrays):
+        if pos + 3 > len(decoder_config):
+            return None
+        nal_type = decoder_config[pos] & 0x3F
+        num_nalus = int.from_bytes(decoder_config[pos + 1 : pos + 3], "big")
+        pos += 3
+        for _ in range(num_nalus):
+            if pos + 2 > len(decoder_config):
+                return None
+            nal_len = int.from_bytes(decoder_config[pos : pos + 2], "big")
+            pos += 2
+            if pos + nal_len > len(decoder_config):
+                return None
+            nal = decoder_config[pos : pos + nal_len]
+            pos += nal_len
+            if nal_type == 33 and nal_len >= 2 and ((nal[0] >> 1) & 0x3F) == 33:
+                return nal.rstrip(b"\x00")
+    return None
+
+
+def extract_sps_from_annexb(codec: CodecName, payload: bytes) -> bytes | None:
+    """Return the first canonical SPS NAL from a 4-byte-start-code Annex-B frame."""
+    for nal in payload.split(b"\x00\x00\x00\x01"):
+        if not nal:
+            continue
+        if codec == "h264":
+            if (nal[0] & 0x1F) == 7:
+                return nal.rstrip(b"\x00")
+        elif len(nal) >= 2 and ((nal[0] >> 1) & 0x3F) == 33:
+            return nal.rstrip(b"\x00")
+    return None
+
+
 def _unpack_aggregated_nals(payload: bytes, offset: int) -> list[bytes] | None:
     nals: list[bytes] = []
     pos = offset

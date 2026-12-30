@@ -28,6 +28,8 @@ from generated import webrtc_pb2 as pb
 from rtp_video import (
     DependencyDescriptor,
     RtpVideoAssembler,
+    extract_sps_from_annexb,
+    extract_sps_from_decoder_config,
     register_aiortc_video_extensions,
 )
 
@@ -41,6 +43,21 @@ MAX_SESSION_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_LIVE_EVENT_ATTACHMENT_BYTES = 8 * 1024 * 1024
 MAX_LIVE_EVENT_ATTACHMENT_CHUNKS = 256
 LiteralStream = Literal["auto", "main", "sub"]
+
+
+def _variant_sps(variant: pb.MediaVariantCapability) -> bytes | None:
+    if (
+        not variant.HasField("codec")
+        or not variant.HasField("format")
+        or variant.format.WhichOneof("format") != "video"
+    ):
+        return None
+    codec_name = variant.codec.name.casefold()
+    if codec_name not in {"h264", "h265"}:
+        return None
+    return extract_sps_from_decoder_config(
+        cast(CodecName, codec_name), bytes(variant.format.video.decoder_config)
+    )
 
 
 class ProtocolError(ServiceError):
@@ -534,7 +551,9 @@ class KeepPeekClient:
         self._rtp_codec: CodecName | None = None
         self._rtp_hook_installed = False
         self._active_variant_id: str | None = None
-        self._awaiting_variant_keyframe = False
+        self._awaiting_variant_keyframe = stream != "auto"
+        self._expected_variant_sps: bytes | None = None
+        self._rejected_variant_sps: frozenset[bytes] = frozenset()
         self._event_publisher = AtomicEventPublisher(self._request, self._send_reliable_message)
         self._session_id: str | None = None
         self._closed = False
@@ -874,6 +893,8 @@ class KeepPeekClient:
     async def _subscribe(self, source: pb.SourceSession) -> ActiveSubscription:
         exact_variant = "" if self._stream == "auto" else self._stream
         quality = pb.VIDEO_QUALITY_LOW if not exact_variant else pb.VIDEO_QUALITY_AUTO
+        if self._stream != "auto":
+            self._configure_exact_variant_filter(source, self._stream)
         response = await self._request(
             pb.Request(
                 subscribe_media=pb.SubscribeMedia(
@@ -910,7 +931,10 @@ class KeepPeekClient:
         )
         if self._active_variant_id is None:
             self._active_variant_id = initial_variant
-        if self._stream != "auto" and self._active_variant_id != self._stream:
+        if self._stream != "auto" and (
+            result.selected_variant_id != self._stream or self._active_variant_id != self._stream
+        ):
+            self._configure_exact_variant_filter(source, result.selected_variant_id)
             self._awaiting_variant_keyframe = True
         self._install_rtp_receiver(result.rtp.mid, codec)
         return ActiveSubscription(
@@ -920,6 +944,59 @@ class KeepPeekClient:
             mid=result.rtp.mid,
             codec=codec,
         )
+
+    def _configure_exact_variant_filter(self, source: pb.SourceSession, variant_id: str) -> None:
+        if self._stream == "auto":
+            self._expected_variant_sps = None
+            self._rejected_variant_sps = frozenset()
+            return
+        selected = next(
+            (
+                candidate
+                for candidate in source.video.variants
+                if candidate.variant_id == variant_id
+            ),
+            None,
+        )
+        expected = _variant_sps(selected) if selected is not None else None
+        rejected = frozenset(
+            sps
+            for candidate in source.video.variants
+            if candidate.variant_id != variant_id
+            and (sps := _variant_sps(candidate)) is not None
+            and sps != expected
+        )
+        self._expected_variant_sps = expected
+        self._rejected_variant_sps = rejected
+
+    def _matches_exact_variant(self, frame: EncodedFrame) -> bool:
+        if self._stream == "auto" or (
+            self._expected_variant_sps is None and not self._rejected_variant_sps
+        ):
+            return True
+        frame_sps = extract_sps_from_annexb(frame.codec, frame.payload)
+        if frame_sps is not None:
+            if frame_sps in self._rejected_variant_sps:
+                return False
+            return self._expected_variant_sps is None or frame_sps == self._expected_variant_sps
+        return not self._awaiting_variant_keyframe
+
+    def _handle_assembled_frame(self, assembled: EncodedFrame) -> None:
+        if self._stream != "auto" and self._active_variant_id != self._stream:
+            return
+        if self._awaiting_variant_keyframe:
+            if assembled.key_frame and self._matches_exact_variant(assembled):
+                self._awaiting_variant_keyframe = False
+                self._frame_handler(assembled)
+            elif assembled.key_frame:
+                # Drop stale keyframe from another variant after control-channel switch.
+                self._rtp_assembler.reset()
+            return
+        if assembled.key_frame and not self._matches_exact_variant(assembled):
+            self._awaiting_variant_keyframe = True
+            self._rtp_assembler.reset()
+            return
+        self._frame_handler(assembled)
 
     def _install_rtp_receiver(self, mid: str | None, codec: CodecName | None) -> None:
         if codec is not None:
@@ -995,14 +1072,7 @@ class KeepPeekClient:
                     generation=self._generation,
                 )
                 if assembled is not None:
-                    if self._stream != "auto" and self._active_variant_id != self._stream:
-                        pass
-                    elif self._awaiting_variant_keyframe:
-                        if assembled.key_frame:
-                            self._awaiting_variant_keyframe = False
-                            self._frame_handler(assembled)
-                    else:
-                        self._frame_handler(assembled)
+                    self._handle_assembled_frame(assembled)
             await original_handle_rtp_packet(packet, arrival_time_ms)
 
         cast(Any, receiver)._handle_rtp_packet = wrapped_handle_rtp_packet
@@ -1063,7 +1133,7 @@ class KeepPeekClient:
                 if state.subscription_id == "object-detector-input" and state.active_variant_id:
                     previous = self._active_variant_id
                     self._active_variant_id = state.active_variant_id
-                    if previous is not None and previous != state.active_variant_id:
+                    if previous != state.active_variant_id:
                         self._awaiting_variant_keyframe = True
                         self._rtp_assembler.reset()
             elif notification_kind == "camera_updated":
