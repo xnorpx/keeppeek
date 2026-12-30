@@ -996,6 +996,72 @@ impl AccessManager {
         })
     }
 
+    /// Registers or updates the Ed25519 public key for a relay-paired mobile device.
+    ///
+    /// Returns the lowercase 16-hex `key_id` matching the first 8 bytes of `SHA-256(pubkey)`.
+    pub(crate) fn register_paired_mobile_ed25519_key(
+        &self,
+        paired_nvr_id: &str,
+        app_pubkey_ed25519_b64: &str,
+        now: i64,
+    ) -> anyhow::Result<String> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
+        let raw = crate::relay::security::decode_base64_flexible(app_pubkey_ed25519_b64)?;
+        let bytes: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("app Ed25519 public key must be 32 bytes"))?;
+        ed25519_dalek::VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| anyhow::anyhow!("invalid app Ed25519 public key"))?;
+        let canonical_b64 = BASE64.encode(bytes);
+        let digest = Sha256::digest(bytes);
+        let key_id = digest[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let nvr_bytes = crate::config::cloud_notifications::parse_nvr_id(paired_nvr_id)?;
+        let canonical_nvr_id = Uuid::from_bytes(nvr_bytes).hyphenated().to_string();
+
+        self.mutate_catalog(|catalog| {
+            if let Some(existing) = catalog.credentials.iter_mut().find(|credential| {
+                credential.endpoint_kind == EndpointKind::PairedMobile
+                    && credential.revoked_at_ms.is_none()
+                    && !credential.disabled
+                    && credential.name == key_id
+                    && credential.paired_nvr_id.as_deref() == Some(canonical_nvr_id.as_str())
+            }) {
+                existing.ed25519_pubkey_b64 = Some(canonical_b64);
+                existing.revision = existing.revision.saturating_add(1);
+                return Ok(());
+            }
+            if catalog.credentials.len() >= MAX_CREDENTIALS {
+                anyhow::bail!("credential limit reached");
+            }
+            catalog.credentials.push(StoredCredential {
+                id: Uuid::new_v4(),
+                name: key_id.clone(),
+                description: Some("Remote relay paired mobile key".to_owned()),
+                role: AccessRole::User,
+                camera_access: Some(CameraAccess::unrestricted()),
+                verifier: AccessKey::generate().fingerprint(),
+                created_at_ms: now,
+                rotated_at_ms: None,
+                last_used_at_ms: None,
+                expires_at_ms: None,
+                disabled: false,
+                revoked_at_ms: None,
+                revision: 1,
+                legacy: false,
+                initial_secret_pending: false,
+                endpoint_kind: EndpointKind::PairedMobile,
+                paired_nvr_id: Some(canonical_nvr_id),
+                ed25519_pubkey_b64: Some(canonical_b64),
+            });
+            Ok(())
+        })?;
+        Ok(key_id)
+    }
+
     /// Returns the raw Ed25519 public key bytes for an active paired mobile credential.
     pub(crate) fn paired_mobile_pubkey(
         &self,

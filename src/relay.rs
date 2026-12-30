@@ -9,9 +9,10 @@ pub mod security;
 pub mod ws;
 
 pub use client::{
-    MAX_TURN_CREDENTIAL_TTL_SECS, PairingClaimResponse, RemoteRelayHandle, RemoteRelayService,
-    RemoteRelayStatusSnapshot, RemoteRelayTunnelState, TurnProbeLeg, TurnProbeLegStatus,
-    TurnProbeReport, claim_pairing_code, refresh_nvr_tokens, run_turn_probe,
+    MAX_TURN_CREDENTIAL_TTL_SECS, PairingClaimResponse, RemoteRelayHandle,
+    RemoteRelayRuntimeConfig, RemoteRelayService, RemoteRelayStatusSnapshot,
+    RemoteRelayTunnelState, TurnProbeLeg, TurnProbeLegStatus, TurnProbeReport, claim_pairing_code,
+    refresh_nvr_tokens, run_turn_probe,
 };
 pub use protocol::{
     CLOSE_DRAIN, CLOSE_HEARTBEAT_TIMEOUT, CLOSE_PROTOCOL_ERROR, CLOSE_RATE_LIMITED, CLOSE_REVOKED,
@@ -21,8 +22,9 @@ pub use protocol::{
 };
 pub use security::{
     CredentialRateLimiter, E2E_MAX_CLOCK_SKEW_SECS, NVR_REFRESH_DOMAIN, PAIR_CLAIM_DOMAIN,
-    RELAY_ANSWER_DOMAIN, RELAY_OFFER_DOMAIN, load_or_generate_ed25519_keypair, sign_answer,
-    sign_nvr_refresh, sign_pair_claim, validate_turn_uri_ssrf, verify_offer_e2e_auth,
+    RELAY_ANSWER_DOMAIN, RELAY_OFFER_DOMAIN, load_or_generate_ed25519_keypair,
+    normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim, validate_turn_uri_ssrf,
+    verify_offer_e2e_auth,
 };
 
 /// Maximum concurrent relayed WebRTC sessions permitted on one recorder.

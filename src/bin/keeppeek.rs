@@ -47,18 +47,12 @@ enum RelayCommand {
     Pair {
         /// Short-lived pairing code from the viewer client.
         code: String,
-        /// HTTPS origin of the relay signaling service.
-        #[arg(long)]
-        service_origin: String,
         /// Optional path to config.toml.
         #[arg(long)]
         config: Option<std::path::PathBuf>,
     },
     /// Probe the STUN/TURN relay using ephemeral credentials.
     TestTurn {
-        /// Optional HTTPS origin of the relay signaling service.
-        #[arg(long)]
-        service_origin: Option<String>,
         /// Optional path to config.toml.
         #[arg(long)]
         config: Option<std::path::PathBuf>,
@@ -220,13 +214,9 @@ fn enable_windows_ctrl_c() {
 
 fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
     match args.command {
-        RelayCommand::Pair {
-            code,
-            service_origin,
-            config,
-        } => {
+        RelayCommand::Pair { code, config } => {
             let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
-            let origin = keeppeek::config::remote_relay::validate_service_origin(&service_origin)?;
+            let origin = keeppeek::config::remote_relay::KEEPPEEK_REMOTE_RELAY_ORIGIN;
             let secrets_path = keeppeek::config::secrets_path(&config_path);
             let secrets = keeppeek::config::load_secrets(&config_path).unwrap_or_default();
             let existing =
@@ -238,8 +228,7 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
                 .nvr_id
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let claim =
-                keeppeek::relay::claim_pairing_code(&origin, &code, &nvr_id, &pub_b64, &kp)?;
+            let claim = keeppeek::relay::claim_pairing_code(origin, &code, &nvr_id, &pub_b64, &kp)?;
             keeppeek::config::secrets_store::set_secret_entry(
                 &secrets_path,
                 keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
@@ -251,7 +240,6 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
                 claim.signal_token.as_str(),
             )?;
             settings.enabled = true;
-            settings.service_origin = Some(origin);
             settings.nvr_id = Some(claim.nvr_id.clone());
             settings.relay_token = Some(keeppeek::config::remote_relay::default_relay_token_ref());
             settings.nvr_ed25519_key =
@@ -270,19 +258,12 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
             );
             Ok(())
         }
-        RelayCommand::TestTurn {
-            service_origin,
-            config,
-            token_env,
-        } => {
+        RelayCommand::TestTurn { config, token_env } => {
             let config_path = config.unwrap_or_else(|| std::path::PathBuf::from("config.toml"));
             let settings = keeppeek::config::load_config(&config_path)
                 .map(|c| c.remote_relay)
                 .unwrap_or_default();
-            let raw_origin = service_origin
-                .or(settings.service_origin)
-                .unwrap_or_else(|| "https://keeppeek.app".to_owned());
-            let origin = keeppeek::config::remote_relay::validate_service_origin(&raw_origin)?;
+            let origin = keeppeek::config::remote_relay::KEEPPEEK_REMOTE_RELAY_ORIGIN;
             let bearer_jwt = if let Some(var_name) = token_env {
                 std::env::var(&var_name)
                     .map_err(|_| anyhow::anyhow!("environment variable {var_name} is not set"))?
@@ -302,7 +283,7 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
                     )
                 })?
             };
-            let report = keeppeek::relay::run_turn_probe(&origin, &bearer_jwt)?;
+            let report = keeppeek::relay::run_turn_probe(origin, &bearer_jwt)?;
             println!(
                 "TURN probe for {} (server: {}, TTL: {}s, quota_limited: {})",
                 report.service_origin,

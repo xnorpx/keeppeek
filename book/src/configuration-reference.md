@@ -1163,18 +1163,19 @@ Stores settings-backed `StateStore` adapter namespaces directly in `config.toml`
 
 Optional outbound WebSocket signaling (`wss://`, `keeppeek.signal.v1`) for full-ICE WebRTC sessions with STUN and TURN without opening firewall ports. Direct HTTP signaling (`POST /create` and `POST /delete`) stays active and unchanged.
 
+KeepPeek always connects to the hardcoded HTTPS relay origin `https://keeppeek.app` and rejects `service_origin` in `[remote_relay]`.
+
 | Field             | Type                   | Default | Limits and notes                                                                                 |
 | ----------------- | ---------------------- | ------- | ------------------------------------------------------------------------------------------------ |
 | `revision`        | `u64`                  | `0`     | Monotonic write revision checked by `UpdateRemoteRelaySettings`.                                 |
 | `enabled`         | `bool`                 | `false` | Enables the outbound `keeppeek-relay` signaling tunnel when paired.                              |
-| `service_origin`  | Optional `String`      | Absent  | Canonical `https://` origin without path, query, or fragment (`<= 512` bytes).                   |
 | `nvr_id`          | Optional `String`      | Absent  | Recorder identifier returned during pairing.                                                     |
 | `relay_token`     | Optional `String`      | Absent  | Secret reference only, for example `{secret:REMOTE_RELAY_TOKEN}`.                                |
 | `nvr_ed25519_key` | Optional `String`      | Absent  | Secret reference only, for example `{secret:REMOTE_RELAY_NVR_ED25519_KEY}`.                      |
 | `keepalive_secs`  | `u32`                  | `35`    | Outbound keepalive interval in seconds, clamped to `30..=45`.                                    |
 | `ice_servers`     | `Vec<StaticIceServer>` | `[]`    | Optional static STUN/TURN entries (`<= 16`). URIs must start with `stun:`, `turn:`, or `turns:`. |
 
-Each `[[remote_relay.ice_servers]]` entry accepts `urls: Vec<String>`, optional `username`, and optional `credential` (must use `{secret:KEY}`). Bearer credentials cannot change `[remote_relay].service_origin` through `POST /config/apply`.
+Each `[[remote_relay.ice_servers]]` entry accepts `urls: Vec<String>`, optional `username`, and optional `credential` (must use `{secret:KEY}`).
 
 ## Pending storage migration
 
