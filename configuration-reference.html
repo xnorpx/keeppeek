@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5216407c.js";
+            window.path_to_searchindex_js = "searchindex-272dce66.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -1530,6 +1530,7 @@ maximum_attempts = 3
 <h2 id="remote-relay"><a class="header" href="#remote-relay">Remote relay</a></h2>
 <p><strong>Type:</strong> <code>config::remote_relay::Settings</code> | <strong>Section:</strong> <code>[remote_relay]</code> | <strong>Ownership:</strong> User or WebRTC <code>RemoteRelayCommand</code> | <strong>Apply:</strong> Live reload | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config/remote_relay.rs">src/config/remote_relay.rs</a></p>
 <p>Optional outbound WebSocket signaling (<code>wss://</code>, <code>keeppeek.signal.v1</code>) for full-ICE WebRTC sessions with STUN and TURN without opening firewall ports. Direct HTTP signaling (<code>POST /create</code> and <code>POST /delete</code>) stays active and unchanged.</p>
+<p>KeepPeek always connects to the hardcoded HTTPS relay origin <code>https://keeppeek.app</code> and rejects <code>service_origin</code> in <code>[remote_relay]</code>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1538,7 +1539,6 @@ maximum_attempts = 3
 <tbody>
 <tr><td><code>revision</code></td><td><code>u64</code></td><td><code>0</code></td><td>Monotonic write revision checked by <code>UpdateRemoteRelaySettings</code>.</td></tr>
 <tr><td><code>enabled</code></td><td><code>bool</code></td><td><code>false</code></td><td>Enables the outbound <code>keeppeek-relay</code> signaling tunnel when paired.</td></tr>
-<tr><td><code>service_origin</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Canonical <code>https://</code> origin without path, query, or fragment (<code>&lt;= 512</code> bytes).</td></tr>
 <tr><td><code>nvr_id</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Recorder identifier returned during pairing.</td></tr>
 <tr><td><code>relay_token</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Secret reference only, for example <code>{secret:REMOTE_RELAY_TOKEN}</code>.</td></tr>
 <tr><td><code>nvr_ed25519_key</code></td><td>Optional <code>String</code></td><td>Absent</td><td>Secret reference only, for example <code>{secret:REMOTE_RELAY_NVR_ED25519_KEY}</code>.</td></tr>
@@ -1547,7 +1547,7 @@ maximum_attempts = 3
 </tbody>
 </table>
 </div>
-<p>Each <code>[[remote_relay.ice_servers]]</code> entry accepts <code>urls: Vec&lt;String&gt;</code>, optional <code>username</code>, and optional <code>credential</code> (must use <code>{secret:KEY}</code>). Bearer credentials cannot change <code>[remote_relay].service_origin</code> through <code>POST /config/apply</code>.</p>
+<p>Each <code>[[remote_relay.ice_servers]]</code> entry accepts <code>urls: Vec&lt;String&gt;</code>, optional <code>username</code>, and optional <code>credential</code> (must use <code>{secret:KEY}</code>).</p>
 <h2 id="pending-storage-migration"><a class="header" href="#pending-storage-migration">Pending storage migration</a></h2>
 <p><strong>Type:</strong> <code>StorageMigration</code> | <strong>Section:</strong> <code>[storage_migration]</code> | <strong>Ownership:</strong> Server-managed (do not edit manually) | <strong>Apply:</strong> Startup migration (consumed and deleted on completion) | <strong>Source:</strong> <a href="https://github.com/xnorpx/keeppeek/blob/main/src/config.rs">src/config.rs</a></p>
 <div class="table-wrapper">
