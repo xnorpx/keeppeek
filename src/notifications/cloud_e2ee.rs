@@ -463,7 +463,13 @@ pub fn encode_bounded_jpeg_thumbnail(path: &Path) -> anyhow::Result<Vec<u8>> {
         max_alloc_bytes: MAX_SOURCE_DECODE_ALLOC_BYTES,
     };
     let decoded = decode_bounded_jpeg(&bytes, limits)?;
-    for (max_dim, qualities) in [(480_u32, &[75_u8, 60, 45][..]), (320, &[55][..])] {
+    for (max_dim, qualities) in [
+        (960_u32, &[75_u8, 62, 50][..]),
+        (768, &[70, 58, 48]),
+        (576, &[65, 50]),
+        (480, &[60, 45]),
+        (320, &[55]),
+    ] {
         let rgb = decoded.thumbnail(max_dim, max_dim);
         for &quality in qualities {
             let out = encode_jpeg(&rgb, quality)?;

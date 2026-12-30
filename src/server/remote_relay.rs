@@ -274,6 +274,26 @@ fn commit_pairing_claim(
     settings.nvr_ed25519_key = Some(default_nvr_ed25519_key_ref());
     settings.revision = settings.revision.saturating_add(1);
     persist_settings(config_path, &settings)?;
+    if let Some(app_pubkey) = claim
+        .app_pubkey_ed25519
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(i64::MAX);
+        state
+            .access_manager()
+            .register_paired_mobile_ed25519_key(&claim.nvr_id, app_pubkey, now_ms)
+            .map_err(|e| {
+                ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string())
+            })?;
+    }
     Ok(settings)
 }
 
@@ -546,5 +566,40 @@ mod tests {
         assert!(state.notifications.is_none());
         let caps = super::super::server_capability_ids(&state);
         assert!(caps.iter().any(|cap| cap == CAPABILITY_ID));
+    }
+
+    #[test]
+    fn commit_pairing_claim_registers_app_ed25519_pubkey() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest as _, Sha256};
+
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+        let (_, nvr_priv_b64, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let (app_kp, _, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let app_pub_bytes = app_kp.verifying_key().to_bytes();
+        let app_pub_b64url = URL_SAFE_NO_PAD.encode(app_pub_bytes);
+        let expected_key_id = Sha256::digest(app_pub_bytes)[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10";
+        let claim = PairingClaimResponse {
+            nvr_id: nvr_id.to_owned(),
+            signaling_url: "wss://keeppeek.app/api/v1/signal/nvr".to_owned(),
+            signal_token: "sig-token-e2e".to_owned(),
+            events_token: "evt-token-e2e".to_owned(),
+            rotate_after: None,
+            expires_at: None,
+            app_pubkey_ed25519: Some(app_pub_b64url),
+        };
+
+        commit_pairing_claim(&state, &config_path, &claim, nvr_priv_b64.as_str()).unwrap();
+        let now_ms = 1_800_000_000_000;
+        let stored = state
+            .access_manager()
+            .paired_mobile_pubkey(&expected_key_id, nvr_id, now_ms);
+        assert_eq!(stored.as_deref(), Some(app_pub_bytes.as_slice()));
     }
 }
