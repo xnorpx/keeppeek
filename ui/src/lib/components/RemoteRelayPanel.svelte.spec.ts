@@ -50,21 +50,72 @@ function makeController(paired: boolean) {
 }
 
 describe('RemoteRelayPanel', () => {
-	it('submits a pairing code when unpaired', async () => {
+	it('prefills the default relay URL, formats pairing codes, and submits when valid', async () => {
 		const { controller, redeemPairingCode } = makeController(false);
 		render(RemoteRelayPanel, { controller });
 
-		await page.getByLabelText('Relay service URL').fill('https://signal.example.com');
-		await page.getByLabelText('Pairing code').fill('ABCD-1234');
-		await page.getByRole('button', { name: 'Pair recorder' }).click();
+		const originInput = page.getByLabelText('Relay service URL');
+		await expect.element(originInput).toHaveValue('https://keeppeek.app');
+		await originInput.fill('https://signal.example.com');
+
+		const submit = page.getByRole('button', { name: 'Pair recorder' });
+		await expect.element(submit).toBeDisabled();
+
+		const codeInput = page.getByLabelText('Pairing code');
+		await codeInput.fill('abcd 1234');
+		await expect.element(codeInput).toHaveValue('ABCD-1234');
+		await expect.element(submit).toBeEnabled();
+
+		await submit.click();
 
 		await expect.element(page.getByRole('status')).toHaveTextContent('Paired recorder nvr-abc.');
-		expect(redeemPairingCode).toHaveBeenCalledWith('ABCD-1234', 'https://signal.example.com');
+		expect(redeemPairingCode).toHaveBeenCalledWith('ABCD1234', 'https://signal.example.com');
 	});
 
-	it('requires confirmation before unpairing', async () => {
+	it('shows status errors, toggles pause, saves advanced settings, and confirms unpair', async () => {
 		const { controller, unpair } = makeController(true);
+		vi.mocked(controller.getStatus).mockResolvedValue(
+			create(RemoteRelayStatusSchema, {
+				state: RemoteRelayState.ERROR,
+				paired: true,
+				nvrId: 'nvr-abc',
+				activeSessions: 1,
+				maxSessions: 32,
+				lastError: 'relay timeout',
+				reconnectAttempts: 2,
+				publicKeyEd25519: 'pubkey-abcdefghijklmnopqrstuvwxyz'
+			})
+		);
+		vi.mocked(controller.updateSettings).mockResolvedValue(
+			create(RemoteRelaySettingsSchema, {
+				revision: 2n,
+				enabled: false,
+				serviceOrigin: 'https://signal.example.com',
+				keepaliveSecs: 40,
+				nvrId: 'nvr-abc',
+				paired: true,
+				staticIceServerCount: 0
+			})
+		);
 		render(RemoteRelayPanel, { controller });
+
+		await expect.element(page.getByRole('alert')).toHaveTextContent('Last error: relay timeout');
+
+		await page.getByRole('button', { name: 'Pause relay' }).click();
+		expect(controller.updateSettings).toHaveBeenCalledWith({
+			expectedRevision: 1n,
+			enabled: false
+		});
+
+		await page.getByText('Advanced settings').click();
+		await page.getByLabelText('Keepalive interval (seconds)').fill('40');
+		await page.getByRole('button', { name: 'Save advanced settings' }).click();
+		expect(controller.updateSettings).toHaveBeenLastCalledWith({
+			expectedRevision: 1n,
+			enabled: true,
+			serviceOrigin: 'https://signal.example.com',
+			keepaliveSecs: 40
+		});
 
 		await page.getByRole('button', { name: 'Unpair relay' }).click();
 		expect(unpair).not.toHaveBeenCalled();
@@ -74,5 +125,16 @@ describe('RemoteRelayPanel', () => {
 			.element(page.getByRole('status'))
 			.toHaveTextContent('Remote relay disconnected and unpaired.');
 		expect(unpair).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows a retry button when the initial load fails', async () => {
+		const { controller } = makeController(false);
+		vi.mocked(controller.getSettings).mockRejectedValueOnce(new Error('network down'));
+		render(RemoteRelayPanel, { controller });
+
+		await expect.element(page.getByRole('alert')).toHaveTextContent('network down');
+		await page.getByRole('button', { name: 'Retry' }).click();
+
+		await expect.element(page.getByLabelText('Pairing code')).toBeVisible();
 	});
 });

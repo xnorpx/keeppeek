@@ -18,9 +18,8 @@ use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -204,11 +203,38 @@ pub trait RelaySessionHandler: Send + Sync + 'static {
     fn active_session_count(&self) -> u32;
 }
 
+/// Runtime configuration snapshot loaded on startup and live reload.
+#[derive(Clone)]
+pub struct RemoteRelayRuntimeConfig {
+    pub settings: Settings,
+    pub signaling_token: Option<Zeroizing<String>>,
+    pub keypair: Option<Arc<Ed25519KeyPair>>,
+    pub public_key_ed25519: String,
+}
+
+impl std::fmt::Debug for RemoteRelayRuntimeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteRelayRuntimeConfig")
+            .field("settings", &self.settings)
+            .field(
+                "signaling_token_configured",
+                &self.signaling_token.is_some(),
+            )
+            .field("keypair_configured", &self.keypair.is_some())
+            .field(
+                "public_key_ed25519_configured",
+                &!self.public_key_ed25519.is_empty(),
+            )
+            .finish()
+    }
+}
+
 /// Shared handle used by control commands to inspect status and signal reload/unpair.
 #[derive(Clone)]
 pub struct RemoteRelayHandle {
     status: Arc<Mutex<RemoteRelayStatusSnapshot>>,
     reload: Arc<AtomicBool>,
+    notify: Arc<(Mutex<u64>, Condvar)>,
 }
 
 impl RemoteRelayHandle {
@@ -224,6 +250,25 @@ impl RemoteRelayHandle {
     /// Requests the tunnel thread to reload config/secrets and reconnect.
     pub fn request_reload(&self) {
         self.reload.store(true, Ordering::Release);
+        wake_notify(&self.notify);
+    }
+
+    /// Immediately reflects saved settings in status and wakes the tunnel thread.
+    pub fn notify_config_changed(&self, settings: &Settings, public_key_ed25519: Option<String>) {
+        let mut guard = self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.paired = settings.is_paired();
+        guard.nvr_id = settings.nvr_id.clone().unwrap_or_default();
+        guard.state = initial_tunnel_state(settings);
+        guard.last_error.clear();
+        guard.reconnect_attempts = 0;
+        if let Some(pubkey) = public_key_ed25519 {
+            guard.public_key_ed25519 = pubkey;
+        }
+        drop(guard);
+        self.request_reload();
     }
 }
 
@@ -231,60 +276,56 @@ impl RemoteRelayHandle {
 pub struct RemoteRelayService {
     handle: RemoteRelayHandle,
     shutdown: Arc<AtomicBool>,
+    notify: Arc<(Mutex<u64>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl RemoteRelayService {
     /// Spawns the `keeppeek-relay` OS thread.
     pub fn start(
-        settings: Settings,
-        signaling_token: Option<Zeroizing<String>>,
-        keypair: Option<Arc<Ed25519KeyPair>>,
-        public_key_ed25519: String,
+        initial: RemoteRelayRuntimeConfig,
+        reload_config: Box<dyn Fn() -> anyhow::Result<RemoteRelayRuntimeConfig> + Send>,
         handler: Arc<dyn RelaySessionHandler>,
         shutdown: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
-        let initial_state = if !settings.enabled {
-            RemoteRelayTunnelState::Disabled
-        } else if !settings.is_paired() {
-            RemoteRelayTunnelState::Unpaired
-        } else {
-            RemoteRelayTunnelState::Connecting
-        };
         let status = Arc::new(Mutex::new(RemoteRelayStatusSnapshot {
-            state: initial_state,
-            paired: settings.is_paired(),
-            nvr_id: settings.nvr_id.clone().unwrap_or_default(),
+            state: initial_tunnel_state(&initial.settings),
+            paired: initial.settings.is_paired(),
+            nvr_id: initial.settings.nvr_id.clone().unwrap_or_default(),
             active_sessions: 0,
             max_sessions: MAX_RELAY_SESSIONS as u32,
             last_connected_at_ms: None,
             last_error_at_ms: None,
             last_error: String::new(),
             reconnect_attempts: 0,
-            public_key_ed25519,
+            public_key_ed25519: initial.public_key_ed25519.clone(),
         }));
         let reload = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new((Mutex::new(0u64), Condvar::new()));
         let handle = RemoteRelayHandle {
             status: Arc::clone(&status),
             reload: Arc::clone(&reload),
+            notify: Arc::clone(&notify),
         };
         let thread_shutdown = Arc::clone(&shutdown);
+        let thread_notify = Arc::clone(&notify);
         let thread = std::thread::Builder::new()
             .name("keeppeek-relay".to_owned())
             .spawn(move || {
                 run_relay_loop(
-                    settings,
-                    signaling_token,
-                    keypair,
+                    initial,
+                    reload_config,
                     handler,
                     status,
                     reload,
+                    thread_notify,
                     thread_shutdown,
                 );
             })?;
         Ok(Self {
             handle,
             shutdown,
+            notify,
             thread: Some(thread),
         })
     }
@@ -299,49 +340,153 @@ impl RemoteRelayService {
 impl Drop for RemoteRelayService {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        wake_notify(&self.notify);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
+const fn initial_tunnel_state(settings: &Settings) -> RemoteRelayTunnelState {
+    if !settings.enabled {
+        RemoteRelayTunnelState::Disabled
+    } else if !settings.is_paired() {
+        RemoteRelayTunnelState::Unpaired
+    } else {
+        RemoteRelayTunnelState::Connecting
+    }
+}
+
+fn wake_notify(notify: &(Mutex<u64>, Condvar)) {
+    let (lock, cvar) = notify;
+    let mut generation = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *generation = generation.wrapping_add(1);
+    cvar.notify_all();
+}
+
+fn wait_until_woken(
+    notify: &(Mutex<u64>, Condvar),
+    shutdown: &AtomicBool,
+    reload: &AtomicBool,
+    timeout: Option<Duration>,
+) {
+    let deadline = timeout.map(|dur| Instant::now() + dur);
+    let (lock, cvar) = notify;
+    let mut generation = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while !shutdown.load(Ordering::Acquire) && !reload.load(Ordering::Acquire) {
+        let observed = *generation;
+        let result = if let Some(limit) = deadline {
+            let remaining = limit.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            cvar.wait_timeout(generation, remaining)
+                .map(|(guard, _)| guard)
+                .unwrap_or_else(|e| e.into_inner().0)
+        } else {
+            cvar.wait(generation)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        generation = result;
+        if *generation != observed {
+            continue;
+        }
+    }
+}
+
+fn apply_reloaded_config(
+    next: RemoteRelayRuntimeConfig,
+    runtime: &mut RemoteRelayRuntimeConfig,
+    status: &Arc<Mutex<RemoteRelayStatusSnapshot>>,
+) -> (u32, u64, u64) {
+    let keepalive_secs = next.settings.clamped_keepalive_secs();
+    let dead_link_secs = u64::from(keepalive_secs)
+        .saturating_mul(2)
+        .saturating_add(15)
+        .clamp(80, 90);
+    let mut guard = status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.paired = next.settings.is_paired();
+    guard.nvr_id = next.settings.nvr_id.clone().unwrap_or_default();
+    guard.public_key_ed25519 = next.public_key_ed25519.clone();
+    guard.state = initial_tunnel_state(&next.settings);
+    guard.last_error.clear();
+    guard.reconnect_attempts = 0;
+    drop(guard);
+    *runtime = next;
+    (keepalive_secs, dead_link_secs, BACKOFF_INITIAL_MS)
+}
+
 fn run_relay_loop(
-    settings: Settings,
-    mut token: Option<Zeroizing<String>>,
-    keypair: Option<Arc<Ed25519KeyPair>>,
+    mut runtime: RemoteRelayRuntimeConfig,
+    reload_config: Box<dyn Fn() -> anyhow::Result<RemoteRelayRuntimeConfig> + Send>,
     handler: Arc<dyn RelaySessionHandler>,
     status: Arc<Mutex<RemoteRelayStatusSnapshot>>,
     reload: Arc<AtomicBool>,
+    notify: Arc<(Mutex<u64>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 ) {
-    let keepalive_secs = settings.clamped_keepalive_secs();
-    let dead_link_secs = u64::from(keepalive_secs)
+    let mut keepalive_secs = runtime.settings.clamped_keepalive_secs();
+    let mut dead_link_secs = u64::from(keepalive_secs)
         .saturating_mul(2)
         .saturating_add(15)
         .clamp(80, 90);
     let mut backoff_ms = BACKOFF_INITIAL_MS;
 
     while !shutdown.load(Ordering::Acquire) {
-        if !settings.enabled || !settings.is_paired() {
-            std::thread::sleep(Duration::from_millis(500));
-            if reload.swap(false, Ordering::AcqRel) {
-                break;
+        if reload.swap(false, Ordering::AcqRel) {
+            match reload_config() {
+                Ok(next) => {
+                    (keepalive_secs, dead_link_secs, backoff_ms) =
+                        apply_reloaded_config(next, &mut runtime, &status);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "remote relay config reload failed");
+                    record_error(&status, &format!("config reload failed: {err}"));
+                    wait_until_woken(
+                        &notify,
+                        &shutdown,
+                        &reload,
+                        Some(Duration::from_millis(backoff_ms)),
+                    );
+                    backoff_ms = (backoff_ms.saturating_mul(2)).min(BACKOFF_MAX_MS);
+                    continue;
+                }
             }
+        }
+        if !runtime.settings.enabled {
+            clear_state_without_error(&status, RemoteRelayTunnelState::Disabled);
+            wait_until_woken(&notify, &shutdown, &reload, None);
             continue;
         }
-        let Some(origin) = settings.service_origin.as_deref() else {
-            break;
+        if !runtime.settings.is_paired() {
+            clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
+            wait_until_woken(&notify, &shutdown, &reload, None);
+            continue;
+        }
+        let Some(origin) = runtime.settings.service_origin.as_deref() else {
+            clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
+            wait_until_woken(&notify, &shutdown, &reload, None);
+            continue;
         };
-        let Some(nvr_id) = settings.nvr_id.as_deref() else {
-            break;
+        let Some(nvr_id) = runtime.settings.nvr_id.as_deref() else {
+            clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
+            wait_until_woken(&notify, &shutdown, &reload, None);
+            continue;
         };
-        let Some(bearer) = token.as_ref() else {
+        let Some(bearer) = runtime.signaling_token.as_ref() else {
             update_status(
                 &status,
                 RemoteRelayTunnelState::Unpaired,
                 Some("missing relay token"),
             );
-            break;
+            wait_until_woken(&notify, &shutdown, &reload, None);
+            continue;
         };
         let ws_url_str = format!(
             "{}/api/v1/signal/nvr",
@@ -355,7 +500,8 @@ fn run_relay_loop(
                 RemoteRelayTunnelState::Error,
                 Some("invalid signaling URL"),
             );
-            break;
+            wait_until_woken(&notify, &shutdown, &reload, None);
+            continue;
         };
         update_status(&status, RemoteRelayTunnelState::Connecting, None);
         let close_code = match WsClient::connect_wss(&ws_url, bearer.as_str()) {
@@ -367,7 +513,7 @@ fn run_relay_loop(
                     nvr_id,
                     keepalive_secs,
                     Duration::from_secs(dead_link_secs),
-                    keypair.as_deref(),
+                    runtime.keypair.as_deref(),
                     handler.as_ref(),
                     &status,
                     &reload,
@@ -380,15 +526,15 @@ fn run_relay_loop(
             }
         };
 
-        if shutdown.load(Ordering::Acquire) {
-            break;
+        if shutdown.load(Ordering::Acquire) || reload.load(Ordering::Acquire) {
+            continue;
         }
         match close_code {
             Some(CLOSE_TOKEN_EXPIRED) => {
-                if let Some(kp) = keypair.as_deref()
+                if let Some(kp) = runtime.keypair.as_deref()
                     && let Ok(refreshed) = refresh_nvr_tokens(origin, nvr_id, kp)
                 {
-                    token = Some(Zeroizing::new(refreshed.signal_token));
+                    runtime.signaling_token = Some(Zeroizing::new(refreshed.signal_token));
                     continue;
                 }
             }
@@ -398,7 +544,7 @@ fn run_relay_loop(
                     RemoteRelayTunnelState::StoppedSubscriptionInactive,
                     Some("subscription inactive"),
                 );
-                sleep_interruptible(SLOW_PROBE_INTERVAL, &shutdown, &reload);
+                wait_until_woken(&notify, &shutdown, &reload, Some(SLOW_PROBE_INTERVAL));
                 continue;
             }
             Some(CLOSE_REVOKED) => {
@@ -407,17 +553,19 @@ fn run_relay_loop(
                     RemoteRelayTunnelState::Revoked,
                     Some("recorder revoked"),
                 );
-                break;
+                wait_until_woken(&notify, &shutdown, &reload, None);
+                continue;
             }
             _ => {}
         }
         update_status(&status, RemoteRelayTunnelState::BackingOff, None);
         increment_reconnect_attempts(&status);
         let jitter: u64 = rand::rng().random_range(0..=backoff_ms / 4);
-        sleep_interruptible(
-            Duration::from_millis(backoff_ms.saturating_add(jitter)),
+        wait_until_woken(
+            &notify,
             &shutdown,
             &reload,
+            Some(Duration::from_millis(backoff_ms.saturating_add(jitter))),
         );
         backoff_ms = (backoff_ms.saturating_mul(2)).min(BACKOFF_MAX_MS);
     }
@@ -585,14 +733,15 @@ fn send_session_error(ws: &mut WsClient, session_id: &str, code: &str, message: 
     }
 }
 
-fn sleep_interruptible(total: Duration, shutdown: &AtomicBool, reload: &AtomicBool) {
-    let deadline = Instant::now() + total;
-    while Instant::now() < deadline {
-        if shutdown.load(Ordering::Acquire) || reload.load(Ordering::Acquire) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+fn clear_state_without_error(
+    status: &Arc<Mutex<RemoteRelayStatusSnapshot>>,
+    state: RemoteRelayTunnelState,
+) {
+    let mut guard = status
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.state = state;
+    guard.last_error.clear();
 }
 
 fn update_status(
@@ -1472,5 +1621,101 @@ mod tests {
         assert!(report.quota_limited);
         assert_eq!(report.legs[0].status, TurnProbeLegStatus::Pass);
         assert_eq!(report.legs[2].status, TurnProbeLegStatus::Skipped);
+    }
+
+    struct NoopHandler;
+
+    impl RelaySessionHandler for NoopHandler {
+        fn on_incoming_offer(
+            &self,
+            _session_id: String,
+            _sdp_offer: String,
+            _ice_servers: Vec<IceServerConfig>,
+            _e2e_auth: E2eAuth,
+            _candidate_tx: std::sync::mpsc::Sender<SignalMessage>,
+        ) -> anyhow::Result<String> {
+            anyhow::bail!("unused")
+        }
+
+        fn on_remote_candidate(
+            &self,
+            _session_id: &str,
+            _candidate: &str,
+            _sdp_mid: Option<&str>,
+            _sdp_m_line_index: Option<u16>,
+        ) {
+        }
+
+        fn on_remote_ice_end(&self, _session_id: &str) {}
+
+        fn on_session_close(&self, _session_id: &str) {}
+
+        fn active_session_count(&self) -> u32 {
+            0
+        }
+    }
+
+    #[test]
+    fn remote_relay_service_starts_unpaired_and_reloads_live_on_notify() {
+        use std::sync::atomic::AtomicUsize;
+
+        let initial = RemoteRelayRuntimeConfig {
+            settings: Settings::default(),
+            signaling_token: None,
+            keypair: None,
+            public_key_ed25519: String::new(),
+        };
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let reloads_for_cb = Arc::clone(&reloads);
+        let reload_fn = Box::new(move || {
+            reloads_for_cb.fetch_add(1, Ordering::AcqRel);
+            Ok(RemoteRelayRuntimeConfig {
+                settings: Settings {
+                    enabled: true,
+                    service_origin: Some("https://relay.example".to_owned()),
+                    nvr_id: Some("nvr-live-1".to_owned()),
+                    relay_token: Some("{secret:REMOTE_RELAY_TOKEN}".to_owned()),
+                    nvr_ed25519_key: Some("{secret:REMOTE_RELAY_NVR_ED25519_KEY}".to_owned()),
+                    ..Settings::default()
+                },
+                signaling_token: None,
+                keypair: None,
+                public_key_ed25519: "pub-live".to_owned(),
+            })
+        });
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let service =
+            RemoteRelayService::start(initial, reload_fn, Arc::new(NoopHandler), shutdown).unwrap();
+        let handle = service.handle();
+
+        assert_eq!(
+            handle.status_snapshot().state,
+            RemoteRelayTunnelState::Disabled
+        );
+        assert!(!handle.status_snapshot().paired);
+
+        let updated_settings = Settings {
+            enabled: true,
+            service_origin: Some("https://relay.example".to_owned()),
+            nvr_id: Some("nvr-live-1".to_owned()),
+            relay_token: Some("{secret:REMOTE_RELAY_TOKEN}".to_owned()),
+            nvr_ed25519_key: Some("{secret:REMOTE_RELAY_NVR_ED25519_KEY}".to_owned()),
+            ..Settings::default()
+        };
+        handle.notify_config_changed(&updated_settings, Some("pub-live".to_owned()));
+        let immediate = handle.status_snapshot();
+        assert!(immediate.paired);
+        assert_eq!(immediate.nvr_id, "nvr-live-1");
+        assert_eq!(immediate.public_key_ed25519, "pub-live");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while reloads.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(reloads.load(Ordering::Acquire) >= 1);
+
+        let drop_start = Instant::now();
+        drop(service);
+        assert!(drop_start.elapsed() < Duration::from_secs(1));
     }
 }

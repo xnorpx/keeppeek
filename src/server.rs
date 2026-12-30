@@ -1656,13 +1656,13 @@ fn server_capability_ids(state: &ServerState) -> Vec<String> {
             capability_ids.push(timelapse::EXPORT_CAPABILITY_ID.to_owned());
         }
     }
+    if state.camera_config_path.is_some() {
+        capability_ids.push(remote_relay::CAPABILITY_ID.to_owned());
+    }
     if state.notifications.is_some() {
         capability_ids.push("keeppeek.rules.v1".to_owned());
         if state.cloud_notifications.is_some() && state.camera_config_path.is_some() {
             capability_ids.push(cloud_notifications::CAPABILITY_ID.to_owned());
-        }
-        if state.camera_config_path.is_some() {
-            capability_ids.push(remote_relay::CAPABILITY_ID.to_owned());
         }
     }
     if let Ok(catalog) = event_search_catalog(state) {

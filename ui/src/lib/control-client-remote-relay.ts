@@ -10,9 +10,86 @@ import {
 } from './proto/webrtc_pb';
 
 export const remoteRelayCapability = 'keeppeek.remote-relay.v1' as const;
+export const DEFAULT_REMOTE_RELAY_ORIGIN = 'https://keeppeek.app' as const;
+export const MIN_KEEPALIVE_SECS = 30;
+export const MAX_KEEPALIVE_SECS = 45;
+
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export type ValidationResult = {
+	valid: boolean;
+	normalized: string;
+	error: string | null;
+};
 
 type Send = (command: Request['command'], timeoutMs?: number) => Promise<Ok['result']>;
 const invalidResponseMessage = 'Server returned an invalid remote relay response.';
+
+export function formatPairingCode(raw: string): string {
+	const compact = raw
+		.toUpperCase()
+		.replace(/[\s-]+/g, '')
+		.slice(0, 8);
+	return compact.length > 4 ? `${compact.slice(0, 4)}-${compact.slice(4)}` : compact;
+}
+
+export function validatePairingCode(raw: string): ValidationResult {
+	let normalized = '';
+	for (const ch of raw) {
+		if (ch === '-' || ch === ' ') continue;
+		const upper = ch.toUpperCase();
+		const mapped = upper === 'I' || upper === 'L' ? '1' : upper === 'O' ? '0' : upper;
+		if (!CROCKFORD_ALPHABET.includes(mapped)) {
+			return {
+				valid: false,
+				normalized: '',
+				error: 'Remove invalid characters from the pairing code.'
+			};
+		}
+		if (normalized.length >= 8) {
+			return {
+				valid: false,
+				normalized: '',
+				error: 'Enter an 8-character pairing code.'
+			};
+		}
+		normalized += mapped;
+	}
+	if (normalized.length !== 8) {
+		return {
+			valid: false,
+			normalized: '',
+			error: 'Enter an 8-character pairing code.'
+		};
+	}
+	return { valid: true, normalized, error: null };
+}
+
+export function validateRelayOrigin(raw: string): ValidationResult {
+	const trimmed = raw.trim().replace(/\/+$/, '');
+	if (!trimmed) {
+		return { valid: false, normalized: '', error: 'Enter a relay service URL.' };
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		return { valid: false, normalized: '', error: 'Enter a valid https:// relay URL.' };
+	}
+	if (parsed.protocol !== 'https:') {
+		return { valid: false, normalized: '', error: 'Relay URL must start with https://.' };
+	}
+	if (!parsed.hostname) {
+		return { valid: false, normalized: '', error: 'Enter a valid https:// relay URL.' };
+	}
+	if (parsed.username || parsed.password) {
+		return { valid: false, normalized: '', error: 'Relay URL must not include credentials.' };
+	}
+	if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+		return { valid: false, normalized: '', error: 'Relay URL must not include a path or query.' };
+	}
+	return { valid: true, normalized: trimmed, error: null };
+}
 
 export function formatRemoteRelayState(state: RemoteRelayState): string {
 	switch (state) {
@@ -72,15 +149,23 @@ export class RemoteRelayControlClient {
 	}
 
 	async redeemPairingCode(code: string, serviceOrigin?: string): Promise<RemoteRelayPairingResult> {
-		const trimmed = code.trim();
-		if (!trimmed) {
-			throw new Error('Enter a pairing code.');
+		const codeCheck = validatePairingCode(code);
+		if (!codeCheck.valid) {
+			throw new Error(codeCheck.error ?? 'Enter a valid pairing code.');
+		}
+		let normalizedOrigin: string | undefined;
+		if (serviceOrigin !== undefined && serviceOrigin.trim() !== '') {
+			const originCheck = validateRelayOrigin(serviceOrigin);
+			if (!originCheck.valid) {
+				throw new Error(originCheck.error ?? 'Enter a valid https:// relay URL.');
+			}
+			normalizedOrigin = originCheck.normalized;
 		}
 		const result = await this.request({
 			case: 'redeemPairingCode',
 			value: {
-				code: trimmed,
-				serviceOrigin: serviceOrigin?.trim() || undefined
+				code: formatPairingCode(codeCheck.normalized),
+				serviceOrigin: normalizedOrigin
 			}
 		});
 		if (result.case !== 'pairing') throw new Error(invalidResponseMessage);

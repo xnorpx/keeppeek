@@ -359,49 +359,46 @@ pub fn run_with_dashboard(
     if let Some(service) = &homekit_service {
         server_state = server_state.with_homekit(service.handle());
     }
-    let _remote_relay_service = if cfg.remote_relay.enabled && cfg.remote_relay.is_paired() {
-        let secrets = crate::config::load_secrets(config_path).unwrap_or_default();
-        let token = secrets
-            .get(crate::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY)
-            .map(|v| zeroize::Zeroizing::new(v.to_owned()));
-        let key_opt = secrets.get(crate::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
-        let (kp_opt, pub_b64) = match crate::relay::load_or_generate_ed25519_keypair(key_opt) {
-            Ok((kp, _, pub_b64)) => (Some(Arc::new(kp)), pub_b64),
-            Err(error) => {
-                tracing::warn!(%error, "remote relay Ed25519 key unavailable");
-                (None, String::new())
+    let shared_relay_nvr_id = Arc::new(std::sync::Mutex::new(
+        cfg.remote_relay.nvr_id.clone().unwrap_or_default(),
+    ));
+    let initial_relay_cfg = load_remote_relay_runtime_config(config_path, &shared_relay_nvr_id)
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "remote relay initial config load failed");
+            crate::relay::RemoteRelayRuntimeConfig {
+                settings: cfg.remote_relay.clone(),
+                signaling_token: None,
+                keypair: None,
+                public_key_ed25519: String::new(),
             }
-        };
-        let handler = Arc::new(ServerRelaySessionHandler {
-            nvr_id: cfg.remote_relay.nvr_id.clone().unwrap_or_default(),
-            server_state: server_state.clone(),
-            webrtc: webrtc.clone(),
-            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
-            rate_limiter: std::sync::Mutex::new(crate::relay::CredentialRateLimiter::new(
-                10,
-                std::time::Duration::from_secs(60),
-            )),
         });
-        let relay_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(shutdown.is_cancelled()));
-        match crate::relay::RemoteRelayService::start(
-            cfg.remote_relay.clone(),
-            token,
-            kp_opt,
-            pub_b64,
-            handler,
-            relay_shutdown,
-        ) {
-            Ok(service) => {
-                server_state = server_state.with_remote_relay(service.handle());
-                Some(service)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "remote relay service failed to start");
-                None
-            }
+    let relay_handler = Arc::new(ServerRelaySessionHandler {
+        nvr_id: Arc::clone(&shared_relay_nvr_id),
+        server_state: server_state.clone(),
+        webrtc: webrtc.clone(),
+        sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+        rate_limiter: std::sync::Mutex::new(crate::relay::CredentialRateLimiter::new(
+            10,
+            std::time::Duration::from_secs(60),
+        )),
+    });
+    let relay_config_path = config_path.to_path_buf();
+    let reload_nvr_id = Arc::clone(&shared_relay_nvr_id);
+    let relay_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(shutdown.is_cancelled()));
+    let _remote_relay_service = match crate::relay::RemoteRelayService::start(
+        initial_relay_cfg,
+        Box::new(move || load_remote_relay_runtime_config(&relay_config_path, &reload_nvr_id)),
+        relay_handler,
+        relay_shutdown,
+    ) {
+        Ok(service) => {
+            server_state = server_state.with_remote_relay(service.handle());
+            Some(service)
         }
-    } else {
-        None
+        Err(error) => {
+            tracing::warn!(%error, "remote relay service failed to start");
+            None
+        }
     };
 
     let (mut router, router_tx) = Router::new()?;
@@ -801,8 +798,56 @@ fn with_camera_events(state: ServerState, keeppeek: &mut KeepPeekLoop) -> Server
     state
 }
 
+fn secret_ref_key(reference: &str) -> Option<&str> {
+    reference
+        .trim()
+        .strip_prefix("{secret:")
+        .and_then(|rest| rest.strip_suffix('}'))
+}
+
+fn load_remote_relay_runtime_config(
+    config_path: &Path,
+    shared_nvr_id: &std::sync::Mutex<String>,
+) -> anyhow::Result<crate::relay::RemoteRelayRuntimeConfig> {
+    let settings = crate::config::load_config(config_path)?.remote_relay;
+    let secrets = crate::config::load_secrets(config_path).unwrap_or_default();
+    let token_key = settings
+        .relay_token
+        .as_deref()
+        .and_then(secret_ref_key)
+        .unwrap_or(crate::config::remote_relay::DEFAULT_RELAY_TOKEN_SECRET_KEY);
+    let key_name = settings
+        .nvr_ed25519_key
+        .as_deref()
+        .and_then(secret_ref_key)
+        .unwrap_or(crate::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
+    let signaling_token = secrets
+        .get(token_key)
+        .map(|v| zeroize::Zeroizing::new(v.to_owned()));
+    let (keypair, public_key_ed25519) = secrets.get(key_name).map_or_else(
+        || (None, String::new()),
+        |raw_key| match crate::relay::load_or_generate_ed25519_keypair(Some(raw_key)) {
+            Ok((kp, _, pub_b64)) => (Some(Arc::new(kp)), pub_b64),
+            Err(error) => {
+                tracing::warn!(%error, "remote relay Ed25519 key unavailable");
+                (None, String::new())
+            }
+        },
+    );
+    *shared_nvr_id
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        settings.nvr_id.clone().unwrap_or_default();
+    Ok(crate::relay::RemoteRelayRuntimeConfig {
+        settings,
+        signaling_token,
+        keypair,
+        public_key_ed25519,
+    })
+}
+
 struct ServerRelaySessionHandler {
-    nvr_id: String,
+    nvr_id: Arc<std::sync::Mutex<String>>,
     server_state: ServerState,
     webrtc: WebRtc,
     sessions: std::sync::Mutex<std::collections::HashMap<String, crate::webrtc::SessionId>>,
@@ -818,6 +863,15 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         e2e_auth: crate::relay::E2eAuth,
         candidate_tx: std::sync::mpsc::Sender<crate::relay::SignalMessage>,
     ) -> anyhow::Result<String> {
+        let nvr_id = self
+            .nvr_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        anyhow::ensure!(
+            !nvr_id.is_empty(),
+            "recorder is not paired with remote relay"
+        );
         let now_ms = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -839,12 +893,12 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         let pubkey = self
             .server_state
             .access_manager()
-            .paired_mobile_pubkey(&e2e_auth.key_id, &self.nvr_id, now_ms)
+            .paired_mobile_pubkey(&e2e_auth.key_id, &nvr_id, now_ms)
             .ok_or_else(|| anyhow::anyhow!("unknown or revoked paired mobile key"))?;
         // Verify E2E Ed25519 signature BEFORE allocating a WebRTC session or TURN relay.
         crate::relay::verify_offer_e2e_auth(
             &pubkey,
-            &self.nvr_id,
+            &nvr_id,
             &session_id,
             &sdp_offer,
             &e2e_auth,

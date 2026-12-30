@@ -14,7 +14,10 @@ use crate::{
         },
         secrets_store,
     },
-    relay::{RemoteRelayTunnelState, claim_pairing_code, load_or_generate_ed25519_keypair},
+    relay::{
+        PairingClaimResponse, RemoteRelayTunnelState, claim_pairing_code,
+        load_or_generate_ed25519_keypair, normalize_pairing_code,
+    },
 };
 use std::path::Path;
 use uuid::Uuid;
@@ -68,7 +71,7 @@ pub(super) fn dispatch(
         Some(remote_relay_command::Action::UpdateRemoteRelaySettings(req)) => {
             let updated = update_settings(state, config_path, &req)?;
             if let Some(handle) = &state.remote_relay {
-                handle.request_reload();
+                handle.notify_config_changed(&updated, None);
             }
             remote_relay_result::Result::Settings(proto_settings(&updated))
         }
@@ -97,16 +100,16 @@ pub(super) fn dispatch(
             remote_relay_result::Result::Status(status)
         }
         Some(remote_relay_command::Action::RedeemPairingCode(req)) => {
-            let pairing = redeem_pairing_code(state, config_path, &req)?;
+            let (pairing, updated, pub_b64) = redeem_pairing_code(state, config_path, &req)?;
             if let Some(handle) = &state.remote_relay {
-                handle.request_reload();
+                handle.notify_config_changed(&updated, Some(pub_b64));
             }
             remote_relay_result::Result::Pairing(pairing)
         }
         Some(remote_relay_command::Action::UnpairRemoteRelay(_)) => {
-            unpair_remote_relay(state, config_path)?;
+            let updated = unpair_remote_relay(state, config_path)?;
             if let Some(handle) = &state.remote_relay {
-                handle.request_reload();
+                handle.notify_config_changed(&updated, None);
             }
             remote_relay_result::Result::Unpair(proto::RemoteRelayUnpairResult { unpaired: true })
         }
@@ -173,73 +176,104 @@ fn redeem_pairing_code(
     state: &ServerState,
     config_path: &Path,
     req: &proto::RedeemPairingCode,
-) -> Result<proto::RemoteRelayPairingResult, ControlCommandError> {
+) -> Result<(proto::RemoteRelayPairingResult, Settings, String), ControlCommandError> {
+    let normalized_code = normalize_pairing_code(&req.code).map_err(|_| {
+        ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            "pairing code must be 8 valid characters (for example ABCD-1234)",
+        )
+    })?;
+    let (origin, nvr_id, kp, priv_b64, pub_b64) = {
+        let _guard = state
+            .config_update
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settings = load_current_settings(config_path)?;
+        let origin_raw = req
+            .service_origin
+            .as_deref()
+            .or(settings.service_origin.as_deref())
+            .ok_or_else(|| {
+                ControlCommandError::new(
+                    proto::ErrorCode::InvalidRequest,
+                    400,
+                    "service_origin is required to redeem a pairing code",
+                )
+            })?;
+        let origin = validate_service_origin(origin_raw).map_err(|error| {
+            ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.to_string())
+        })?;
+        let secrets = config::load_secrets(config_path).unwrap_or_default();
+        let existing_key = secrets.get(DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
+        let (kp, priv_b64, pub_b64) =
+            load_or_generate_ed25519_keypair(existing_key).map_err(|e| {
+                ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string())
+            })?;
+        let nvr_id = settings
+            .nvr_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        (origin, nvr_id, kp, priv_b64, pub_b64)
+    };
+    let claim =
+        claim_pairing_code(&origin, &normalized_code, &nvr_id, &pub_b64, &kp).map_err(|e| {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                format!("pairing claim failed: {e}"),
+            )
+        })?;
+    let updated = commit_pairing_claim(state, config_path, &origin, &claim, priv_b64.as_str())?;
+    let pairing = proto::RemoteRelayPairingResult {
+        nvr_id: claim.nvr_id,
+        signaling_url: claim.signaling_url,
+        public_key_ed25519: pub_b64.clone(),
+        expires_at_ms: claim.expires_at.map(|s| s.saturating_mul(1000)),
+        rotate_after_ms: claim.rotate_after.map(|s| s.saturating_mul(1000)),
+    };
+    Ok((pairing, updated, pub_b64))
+}
+
+fn commit_pairing_claim(
+    state: &ServerState,
+    config_path: &Path,
+    origin: &str,
+    claim: &PairingClaimResponse,
+    priv_b64: &str,
+) -> Result<Settings, ControlCommandError> {
     let _guard = state
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut settings = load_current_settings(config_path)?;
-    let origin_raw = req
-        .service_origin
-        .as_deref()
-        .or(settings.service_origin.as_deref())
-        .ok_or_else(|| {
-            ControlCommandError::new(
-                proto::ErrorCode::InvalidRequest,
-                400,
-                "service_origin is required to redeem a pairing code",
-            )
-        })?;
-    let origin = validate_service_origin(origin_raw).map_err(|error| {
-        ControlCommandError::new(proto::ErrorCode::InvalidRequest, 400, error.to_string())
-    })?;
     let secrets_path = config::secrets_path(config_path);
-    let secrets = config::load_secrets(config_path).unwrap_or_default();
-    let existing_key = secrets.get(DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
-    let (kp, priv_b64, pub_b64) = load_or_generate_ed25519_keypair(existing_key)
-        .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
-    let nvr_id = settings
-        .nvr_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let claim = claim_pairing_code(&origin, &req.code, &nvr_id, &pub_b64, &kp).map_err(|e| {
-        ControlCommandError::new(
-            proto::ErrorCode::Unavailable,
-            502,
-            format!("pairing claim failed: {e}"),
-        )
-    })?;
-    secrets_store::set_secret_entry_with_lock(
+    secrets_store::set_secret_entry_locked(
         &secrets_path,
-        &state.config_update,
         DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
-        priv_b64.as_str(),
+        priv_b64,
     )
     .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
-    secrets_store::set_secret_entry_with_lock(
+    secrets_store::set_secret_entry_locked(
         &secrets_path,
-        &state.config_update,
         DEFAULT_RELAY_TOKEN_SECRET_KEY,
         claim.signal_token.as_str(),
     )
     .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
     settings.enabled = true;
-    settings.service_origin = Some(origin);
+    settings.service_origin = Some(origin.to_owned());
     settings.nvr_id = Some(claim.nvr_id.clone());
     settings.relay_token = Some(default_relay_token_ref());
     settings.nvr_ed25519_key = Some(default_nvr_ed25519_key_ref());
     settings.revision = settings.revision.saturating_add(1);
     persist_settings(config_path, &settings)?;
-    Ok(proto::RemoteRelayPairingResult {
-        nvr_id: claim.nvr_id,
-        signaling_url: claim.signaling_url,
-        public_key_ed25519: pub_b64,
-        expires_at_ms: claim.expires_at.map(|s| s.saturating_mul(1000)),
-        rotate_after_ms: claim.rotate_after.map(|s| s.saturating_mul(1000)),
-    })
+    Ok(settings)
 }
 
-fn unpair_remote_relay(state: &ServerState, config_path: &Path) -> Result<(), ControlCommandError> {
+fn unpair_remote_relay(
+    state: &ServerState,
+    config_path: &Path,
+) -> Result<Settings, ControlCommandError> {
     let _guard = state
         .config_update
         .lock()
@@ -251,12 +285,9 @@ fn unpair_remote_relay(state: &ServerState, config_path: &Path) -> Result<(), Co
     settings.revision = settings.revision.saturating_add(1);
     persist_settings(config_path, &settings)?;
     let secrets_path = config::secrets_path(config_path);
-    let _ = secrets_store::remove_secret_entry_with_lock(
-        &secrets_path,
-        &state.config_update,
-        DEFAULT_RELAY_TOKEN_SECRET_KEY,
-    );
-    Ok(())
+    let _ =
+        secrets_store::remove_secret_entry_locked(&secrets_path, DEFAULT_RELAY_TOKEN_SECRET_KEY);
+    Ok(settings)
 }
 
 fn persist_settings(config_path: &Path, settings: &Settings) -> Result<(), ControlCommandError> {
@@ -267,11 +298,7 @@ fn persist_settings(config_path: &Path, settings: &Settings) -> Result<(), Contr
     let value = toml::Value::try_from(settings)
         .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
     root.insert("remote_relay".to_owned(), value);
-    let serialized = toml::to_string_pretty(&root)
-        .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
-    let tmp = config_path.with_extension("toml.tmp");
-    std::fs::write(&tmp, serialized)
-        .and_then(|()| std::fs::rename(&tmp, config_path))
+    config::write_configuration_table(config_path, &root)
         .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))
 }
 
@@ -311,5 +338,211 @@ fn proto_status(snapshot: crate::relay::RemoteRelayStatusSnapshot) -> proto::Rem
         last_error: snapshot.last_error,
         reconnect_attempts: snapshot.reconnect_attempts,
         public_key_ed25519: snapshot.public_key_ed25519,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{RecordingDemand, StorageConfig};
+    use crate::webrtc::WebRtc;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    struct TempConfigDir(std::path::PathBuf);
+
+    impl TempConfigDir {
+        fn new() -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("keeppeek-remote-relay-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write_minimal_config(&self) -> std::path::PathBuf {
+            let path = self.0.join("config.toml");
+            std::fs::write(&path, "host = \"127.0.0.1\"\nport = 8081\n").unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempConfigDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_state(config_path: &Path) -> ServerState {
+        let cfg = config::load_config(config_path).unwrap();
+        ServerState::new(
+            &cfg,
+            &HashMap::new(),
+            &HashMap::new(),
+            &StorageConfig::default(),
+            RecordingDemand::new(Duration::from_secs(5)),
+            WebRtc::new(),
+        )
+        .with_camera_config_path(config_path.to_path_buf())
+    }
+
+    #[test]
+    fn commit_pairing_claim_persists_secrets_and_config_without_deadlock() {
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+        let (_, priv_b64, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let claim = PairingClaimResponse {
+            nvr_id: "nvr-paired-1".to_owned(),
+            signaling_url: "wss://relay.example/api/v1/signal/nvr".to_owned(),
+            signal_token: "sig-token-123".to_owned(),
+            events_token: "evt-token-456".to_owned(),
+            rotate_after: None,
+            expires_at: None,
+            app_pubkey_ed25519: None,
+        };
+
+        let updated = commit_pairing_claim(
+            &state,
+            &config_path,
+            "https://relay.example",
+            &claim,
+            priv_b64.as_str(),
+        )
+        .unwrap();
+
+        assert!(updated.enabled);
+        assert!(updated.is_paired());
+        assert_eq!(updated.revision, 1);
+
+        let loaded = config::load_config(&config_path).unwrap();
+        assert_eq!(loaded.remote_relay, updated);
+        let secrets = config::load_secrets(&config_path).unwrap();
+        assert_eq!(
+            secrets.get(DEFAULT_RELAY_TOKEN_SECRET_KEY),
+            Some("sig-token-123")
+        );
+        assert_eq!(
+            secrets.get(DEFAULT_NVR_ED25519_KEY_SECRET_KEY),
+            Some(priv_b64.as_str())
+        );
+    }
+
+    #[test]
+    fn unpair_remote_relay_removes_token_without_deadlock_and_keeps_service_origin() {
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+        let (_, priv_b64, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let claim = PairingClaimResponse {
+            nvr_id: "nvr-paired-2".to_owned(),
+            signaling_url: "wss://custom.example/api/v1/signal/nvr".to_owned(),
+            signal_token: "sig-token-abc".to_owned(),
+            events_token: "evt-token-def".to_owned(),
+            rotate_after: None,
+            expires_at: None,
+            app_pubkey_ed25519: None,
+        };
+        commit_pairing_claim(
+            &state,
+            &config_path,
+            "https://custom.example",
+            &claim,
+            priv_b64.as_str(),
+        )
+        .unwrap();
+
+        let unpaired = unpair_remote_relay(&state, &config_path).unwrap();
+        assert!(!unpaired.enabled);
+        assert!(!unpaired.is_paired());
+        assert_eq!(unpaired.nvr_id, None);
+        assert_eq!(unpaired.relay_token, None);
+        assert_eq!(
+            unpaired.service_origin.as_deref(),
+            Some("https://custom.example")
+        );
+        assert_eq!(unpaired.revision, 2);
+
+        let secrets = config::load_secrets(&config_path).unwrap();
+        assert_eq!(secrets.get(DEFAULT_RELAY_TOKEN_SECRET_KEY), None);
+    }
+
+    #[test]
+    fn update_settings_clamps_keepalive_and_enforces_revision() {
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+
+        let updated = update_settings(
+            &state,
+            &config_path,
+            &proto::UpdateRemoteRelaySettings {
+                expected_revision: 0,
+                enabled: true,
+                service_origin: Some("https://relay.example/".to_owned()),
+                keepalive_secs: Some(99),
+            },
+        )
+        .unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.revision, 1);
+        assert_eq!(updated.keepalive_secs, 45);
+        assert_eq!(
+            updated.service_origin.as_deref(),
+            Some("https://relay.example")
+        );
+
+        let conflict = update_settings(
+            &state,
+            &config_path,
+            &proto::UpdateRemoteRelaySettings {
+                expected_revision: 0,
+                enabled: false,
+                service_origin: None,
+                keepalive_secs: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(conflict._http_status, 409);
+    }
+
+    #[test]
+    fn redeem_pairing_code_rejects_invalid_code_and_origin_before_network() {
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+
+        let bad_code = redeem_pairing_code(
+            &state,
+            &config_path,
+            &proto::RedeemPairingCode {
+                code: "BAD".to_owned(),
+                service_origin: Some("https://keeppeek.app".to_owned()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad_code._http_status, 400);
+        assert_eq!(bad_code.code, proto::ErrorCode::InvalidRequest);
+
+        let bad_origin = redeem_pairing_code(
+            &state,
+            &config_path,
+            &proto::RedeemPairingCode {
+                code: "ABCD-1234".to_owned(),
+                service_origin: Some("http://keeppeek.app".to_owned()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad_origin._http_status, 400);
+        assert_eq!(bad_origin.code, proto::ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn capability_advertised_without_notifications_when_config_path_exists() {
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+        assert!(state.notifications.is_none());
+        let caps = super::super::server_capability_ids(&state);
+        assert!(caps.iter().any(|cap| cap == CAPABILITY_ID));
     }
 }
