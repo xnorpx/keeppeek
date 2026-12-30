@@ -2,8 +2,39 @@
 
 use super::{Manager, Publication, Reply, Request, VolumeHealth, VolumeState};
 use crate::storage::catalog::locations::recordings::{Action, Job, Reason};
+use std::time::{Duration, Instant};
 
 pub(super) const PRIORITY_OPERATIONS_MAX: usize = 64;
+pub(super) const PRESSURE_BACKOFF_BASE: Duration = Duration::from_secs(2);
+const PRESSURE_BACKOFF_MAX: Duration = Duration::from_secs(60);
+pub(super) const THUMBNAIL_HYSTERESIS_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+const _: () = {
+    assert!(PRESSURE_BACKOFF_BASE.as_secs() > 0);
+    assert!(PRESSURE_BACKOFF_BASE.as_secs() <= PRESSURE_BACKOFF_MAX.as_secs());
+    assert!(THUMBNAIL_HYSTERESIS_MAX_BYTES > 0);
+};
+
+pub(super) fn thumbnail_hysteresis_bytes(capacity_bytes: u64) -> u64 {
+    (capacity_bytes / 10).min(THUMBNAIL_HYSTERESIS_MAX_BYTES)
+}
+
+pub(super) struct PressureInspectionGuard<'a> {
+    manager: &'a Manager,
+    volume_id: super::super::VolumeId,
+}
+
+impl Drop for PressureInspectionGuard<'_> {
+    fn drop(&mut self) {
+        self.manager
+            .inner
+            .pressure_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .in_flight
+            .remove(&self.volume_id);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RetirementStep {
@@ -23,6 +54,10 @@ fn serves_recordings(volume: &super::super::Volume) -> bool {
             super::super::VolumeRole::Active | super::super::VolumeRole::Archive
         )
     })
+}
+
+fn is_thumbnail_only(volume: &super::super::Volume) -> bool {
+    !serves_recordings(volume) && volume.roles.contains(&super::super::VolumeRole::Thumbnail)
 }
 
 fn proactive_pressure_runway_bytes(
@@ -242,7 +277,154 @@ impl Manager {
         self.inspect_volume_retention(id, required_bytes, true)
     }
 
-    fn inspect_volume_retention(
+    pub(super) fn try_acquire_pressure_inspection(
+        &self,
+        id: &super::super::VolumeId,
+        now: Instant,
+    ) -> Option<PressureInspectionGuard<'_>> {
+        let mut control = self
+            .inner
+            .pressure_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if control.in_flight.contains(id) {
+            return None;
+        }
+        if control
+            .backoff
+            .get(id)
+            .is_some_and(|&(_, retry_after)| now < retry_after)
+        {
+            return None;
+        }
+        control.in_flight.insert(id.clone());
+        Some(PressureInspectionGuard {
+            manager: self,
+            volume_id: id.clone(),
+        })
+    }
+
+    pub(super) fn record_pressure_outcome(
+        &self,
+        id: &super::super::VolumeId,
+        result: &anyhow::Result<Option<String>>,
+        now: Instant,
+    ) {
+        let mut control = self
+            .inner
+            .pressure_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match result {
+            Ok(_) => {
+                control.backoff.remove(id);
+            }
+            Err(error) if error.is::<crate::storage::catalog::locations::UnconfirmedOutcome>() => {
+                let attempts = control
+                    .backoff
+                    .get(id)
+                    .map_or(1, |&(prev, _)| prev.saturating_add(1));
+                let shift = attempts.saturating_sub(1).min(5);
+                let delay = PRESSURE_BACKOFF_BASE
+                    .saturating_mul(1 << shift)
+                    .min(PRESSURE_BACKOFF_MAX);
+                control.backoff.insert(id.clone(), (attempts, now + delay));
+            }
+            Err(_) => {}
+        }
+    }
+
+    pub(super) fn thumbnail_hysteresis_active(&self, id: &super::super::VolumeId) -> bool {
+        self.inner
+            .pressure_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .thumbnail_hysteresis_active
+            .contains(id)
+    }
+
+    fn set_thumbnail_hysteresis(&self, id: &super::super::VolumeId, active: bool) {
+        let mut control = self
+            .inner
+            .pressure_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active {
+            control.thumbnail_hysteresis_active.insert(id.clone());
+        } else {
+            control.thumbnail_hysteresis_active.remove(id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn inspect_volume_retention_with_simulated_capacity_for_test(
+        &self,
+        id: &super::super::VolumeId,
+        capacity_bytes: u64,
+        over_cap: bool,
+    ) {
+        let floor = capacity_bytes.saturating_sub(thumbnail_hysteresis_bytes(capacity_bytes));
+        let active = over_cap || (self.thumbnail_hysteresis_active(id) && capacity_bytes > floor);
+        self.set_thumbnail_hysteresis(id, active);
+    }
+
+    pub(super) fn inspect_volume_retention(
+        &self,
+        id: &super::super::VolumeId,
+        required_bytes: u64,
+        notify_worker: bool,
+    ) -> anyhow::Result<Option<String>> {
+        // Record valid demand before single-flight coalescing so a concurrent scan cannot lose it.
+        if required_bytes > 0
+            && let Some(volume) = self
+                .inner
+                .configuration
+                .volumes
+                .iter()
+                .find(|volume| volume.id == *id)
+            && matches!(volume.state, VolumeState::Enabled | VolumeState::Draining)
+            && volume
+                .capacity_bytes
+                .is_none_or(|cap| required_bytes <= cap)
+        {
+            let _ = self.record_pressure_demand(id, required_bytes);
+            if notify_worker {
+                self.inner
+                    .rescan_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let Some(_guard) = self.try_acquire_pressure_inspection(id, Instant::now()) else {
+            return Ok(None);
+        };
+        let result = self.inspect_volume_retention_inner(id, required_bytes, notify_worker);
+        self.record_pressure_outcome(id, &result, Instant::now());
+        result
+    }
+
+    fn evaluate_thumbnail_capacity_pressure(
+        &self,
+        id: &super::super::VolumeId,
+        capacity_bytes: Option<u64>,
+        owned_bytes: u64,
+        tracked: u64,
+    ) -> bool {
+        capacity_bytes.is_some_and(|cap| {
+            let over_cap = owned_bytes.saturating_add(tracked) > cap;
+            let hysteresis_floor = cap.saturating_sub(thumbnail_hysteresis_bytes(cap));
+            if over_cap {
+                self.set_thumbnail_hysteresis(id, true);
+                true
+            } else if self.thumbnail_hysteresis_active(id) && owned_bytes > hysteresis_floor {
+                true
+            } else {
+                self.set_thumbnail_hysteresis(id, false);
+                false
+            }
+        })
+    }
+
+    fn inspect_volume_retention_inner(
         &self,
         id: &super::super::VolumeId,
         required_bytes: u64,
@@ -257,6 +439,7 @@ impl Manager {
             .ok_or_else(|| anyhow::anyhow!("retention volume is not configured"))?;
         if !matches!(volume.state, VolumeState::Enabled | VolumeState::Draining) {
             self.clear_pressure_demand(id);
+            self.set_thumbnail_hysteresis(id, false);
             return Ok(None);
         }
         if volume
@@ -281,9 +464,19 @@ impl Manager {
         let safety_target = self.safety_retention_target();
         let (tracked, generation) = self.record_pressure_demand(id, required_bytes);
         let disk_required = tracked.max(proactive_pressure_runway_bytes(volume, safety_target));
-        let reason = if volume
-            .capacity_bytes
-            .is_some_and(|cap| observation.owned_bytes.saturating_add(tracked) > cap)
+        let thumbnail_only = is_thumbnail_only(volume);
+        let thumbnail_over_target = thumbnail_only
+            && self.evaluate_thumbnail_capacity_pressure(
+                id,
+                volume.capacity_bytes,
+                observation.owned_bytes,
+                tracked,
+            );
+        let reason = if thumbnail_over_target
+            || (!thumbnail_only
+                && volume
+                    .capacity_bytes
+                    .is_some_and(|cap| observation.owned_bytes.saturating_add(tracked) > cap))
             || self.exceeds_safety_archive_target(
                 volume,
                 observation.owned_bytes,
@@ -353,8 +546,9 @@ impl Manager {
                             .unwrap_or(0);
                         safety.set_retention_block(held > 0, held);
                     }
-                    // Clear tracked demand only if no newer pressure demand superseded it concurrently.
+                    // Clear tracked demand and hysteresis when no eligible item can be retired.
                     self.clear_pressure_demand_if(id, demand_generation);
+                    self.set_thumbnail_hysteresis(id, false);
                 }
                 Ok(None)
             }

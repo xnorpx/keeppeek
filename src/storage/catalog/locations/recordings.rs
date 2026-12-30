@@ -375,7 +375,8 @@ const CANDIDATE_FENCES_SQL: &str = "
     AND NOT EXISTS(SELECT 1 FROM archive_replicas q WHERE q.kind='recording' AND q.recording_id=r.id AND (q.state IN('ready','deleting') OR q.local_evicted!=0))
     AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.recording_id=r.id AND c.active=1)
     AND NOT EXISTS(SELECT 1 FROM recording_maintenance_claims c WHERE c.active=1 AND replace(c.path,char(92),'/') COLLATE NOCASE=a.destination_path)
-    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND (m.phase NOT IN ('complete','cancelled') OR m.receipt_acknowledged=0))
+    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND m.phase NOT IN ('complete','cancelled'))
+    AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind='recording' AND m.object_id=r.id AND m.receipt_acknowledged=0)
     AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.source_operation=a.operation AND m.phase IN ('published','retiring','complete'))";
 
 fn sparse_volume_candidate_query_sql() -> String {
