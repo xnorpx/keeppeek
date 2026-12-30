@@ -395,6 +395,7 @@ mod tests {
         assert!(
             Cli::try_parse_from(["keeppeek", "mcp", "skill", "--list", "--output", "out"]).is_err()
         );
+        assert!(Cli::try_parse_from(["keeppeek", "relay", "pair", "ABCD-1234"]).is_ok());
         assert!(
             Cli::try_parse_from([
                 "keeppeek",
@@ -404,7 +405,7 @@ mod tests {
                 "--service-origin",
                 "https://keeppeek.app"
             ])
-            .is_ok()
+            .is_err()
         );
         assert!(Cli::try_parse_from(["keeppeek", "relay", "test-turn"]).is_ok());
         assert!(
@@ -412,8 +413,6 @@ mod tests {
                 "keeppeek",
                 "relay",
                 "test-turn",
-                "--service-origin",
-                "https://keeppeek.app",
                 "--token-env",
                 "KEEPPEEK_RELAY_JWT",
             ])
