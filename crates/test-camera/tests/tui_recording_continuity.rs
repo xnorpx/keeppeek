@@ -181,7 +181,7 @@ fn spawn_pty_recorder(
         .with_context(|| format!("unable to create test directory {}", directory.display()))?;
     let config_path = directory.join("config.toml");
     let config_text = format!(
-        "host = \"127.0.0.1\"\nport = {port}\n\n[storage]\nshort_term_secs = 0\nmedium_term_secs = 60\nflush_interval_secs = 1\nwrite_buffer_bytes = 8192\n\n{}recording_mode = \"both\"\n",
+        "host = \"127.0.0.1\"\nport = {port}\n\n[storage]\nshort_term_secs = 0\nmedium_term_secs = 60\nflush_interval_secs = 1\nwrite_buffer_bytes = 8192\nminimum_free_gb = 0\nwarning_free_gb = 0\ncritical_free_gb = 0\ncleanup_hysteresis_gb = 0\n\n{}recording_mode = \"both\"\n",
         camera.connection().toml_entry("front"),
     );
     fs::write(&config_path, config_text)?;
