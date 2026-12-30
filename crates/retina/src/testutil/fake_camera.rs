@@ -27,6 +27,7 @@ const FAKE_SSRC: u32 = 0x0102_0304;
 const RTP_CLOCK_RATE: u32 = 90_000;
 const RTP_PAYLOAD_TYPE: u8 = 96;
 const RTP_MAX_PAYLOAD_SIZE: u16 = 1_200;
+const TRANSCRIPT_REQUESTS_MAX: usize = 1_024;
 
 /// Controls how an MP4-backed RTSP profile is replayed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -138,6 +139,17 @@ impl FakeRtspCameraTranscript {
     pub fn requests(&self) -> &[msg::Request] {
         &self.requests
     }
+
+    fn record(&mut self, request: msg::Request) {
+        if self.requests.len() < TRANSCRIPT_REQUESTS_MAX {
+            self.requests.push(request);
+        }
+    }
+
+    fn extend_bounded(&mut self, requests: Vec<msg::Request>) {
+        let remaining = TRANSCRIPT_REQUESTS_MAX.saturating_sub(self.requests.len());
+        self.requests.extend(requests.into_iter().take(remaining));
+    }
 }
 
 /// A deterministic RTSP camera that serves H.264 or H.265 profiles over TCP or UDP.
@@ -204,12 +216,13 @@ impl FakeRtspCamera {
         path: impl AsRef<Path>,
         playback: Mp4Playback,
     ) -> Result<Self, FakeRtspCameraError> {
-        Self::start_with_sources(
+        Self::start_with_sources_mode(
             address,
             vec![NamedMediaSource {
                 path: "stream".into(),
                 source: MediaSource::from_mp4_with_playback(path.as_ref(), playback)?,
             }],
+            playback.looping,
         )
     }
 
@@ -889,14 +902,14 @@ impl Connection<'_> {
                 header_value("OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN")?,
             );
             send_response_nonblocking(&mut self.stream, headers, Bytes::new(), self.stop)?;
-            transcript.requests.push(request);
+            transcript.record(request);
             return Ok(true);
         }
         if request.method == msg::Method::TEARDOWN {
             let mut headers = response_headers(&cseq(&request)?)?;
             headers.insert(msg::HeaderName::SESSION, header_value(FAKE_SESSION_ID)?);
             send_response_nonblocking(&mut self.stream, headers, Bytes::new(), self.stop)?;
-            transcript.requests.push(request);
+            transcript.record(request);
             return Ok(false);
         }
         Ok(true)
@@ -958,14 +971,19 @@ fn serve_concurrent(
     sources: Vec<NamedMediaSource>,
 ) -> Result<FakeRtspCameraTranscript, FakeRtspCameraError> {
     let sources = std::sync::Arc::new(sources);
-    let mut workers: Vec<(Sender<()>, JoinHandle<()>)> =
+    let mut transcript = FakeRtspCameraTranscript {
+        requests: Vec::new(),
+    };
+    let mut workers: Vec<(Sender<()>, JoinHandle<Vec<msg::Request>>)> =
         Vec::with_capacity(CONCURRENT_SESSIONS_MAX);
 
     loop {
         for index in (0..workers.len()).rev() {
             if workers[index].1.is_finished() {
                 let (_, handle) = workers.remove(index);
-                let _ = handle.join();
+                if let Ok(requests) = handle.join() {
+                    transcript.extend_bounded(requests);
+                }
             }
         }
         let stream = match accept_one(&listener, &stop) {
@@ -989,9 +1007,7 @@ fn serve_concurrent(
         let worker_sources = std::sync::Arc::clone(&sources);
         if let Ok(handle) = thread::Builder::new()
             .name("fake-rtsp-session".to_string())
-            .spawn(move || {
-                let _ = serve_single_stream(stream, &worker_stop_rx, &worker_sources);
-            })
+            .spawn(move || serve_single_stream(stream, &worker_stop_rx, &worker_sources))
         {
             workers.push((worker_stop_tx, handle));
         }
@@ -1001,31 +1017,41 @@ fn serve_concurrent(
         let _ = tx.send(());
     }
     for (_, handle) in workers {
-        let _ = handle.join();
+        if let Ok(requests) = handle.join() {
+            transcript.extend_bounded(requests);
+        }
     }
-    Ok(FakeRtspCameraTranscript {
-        requests: Vec::new(),
-    })
+    Ok(transcript)
 }
 
 fn serve_single_stream(
     stream: TcpStream,
     stop: &Receiver<()>,
     sources: &[NamedMediaSource],
+) -> Vec<msg::Request> {
+    let mut transcript = FakeRtspCameraTranscript {
+        requests: Vec::new(),
+    };
+    let _ = serve_single_stream_inner(stream, stop, sources, &mut transcript);
+    transcript.requests
+}
+
+fn serve_single_stream_inner(
+    stream: TcpStream,
+    stop: &Receiver<()>,
+    sources: &[NamedMediaSource],
+    transcript: &mut FakeRtspCameraTranscript,
 ) -> Result<(), FakeRtspCameraError> {
     stream.set_nodelay(true).ok();
     stream.set_read_timeout(Some(READ_POLL_INTERVAL))?;
     stream.set_write_timeout(Some(WRITE_STALL_TIMEOUT))?;
-    let mut transcript = FakeRtspCameraTranscript {
-        requests: Vec::new(),
-    };
     let mut connection = Connection {
         stream,
         framer: RtspFramer::default(),
         messages: VecDeque::new(),
         stop,
     };
-    let describe = expect_request(&mut connection, msg::Method::DESCRIBE, &mut transcript)?;
+    let describe = expect_request(&mut connection, msg::Method::DESCRIBE, transcript)?;
     expect_header(&describe, "Accept", "application/sdp")?;
     let presentation_url = request_url(&describe)?;
     let source = source_for(sources, &presentation_url)?;
@@ -1034,7 +1060,7 @@ fn serve_single_stream(
         describe,
         presentation_url,
         source,
-        &mut transcript,
+        transcript,
     )
 }
 
@@ -1197,7 +1223,7 @@ fn expect_request(
         let request = connection.next_request()?;
         if request.method == msg::Method::OPTIONS {
             send_options(&mut connection.stream, &cseq(&request)?)?;
-            transcript.requests.push(request);
+            transcript.record(request);
             continue;
         }
         if request.method != method {
@@ -1206,7 +1232,7 @@ fn expect_request(
                 request.method
             )));
         }
-        transcript.requests.push(request.clone());
+        transcript.record(request.clone());
         return Ok(request);
     }
 }
@@ -2313,6 +2339,76 @@ mod tests {
                 .requests()
                 .iter()
                 .any(|req| req.method == msg::Method::OPTIONS)
+        );
+    }
+
+    fn start_interleaved_play(addr: SocketAddr, url: &Url) -> TcpStream {
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut framer = RtspFramer::default();
+        write!(
+            client,
+            "DESCRIBE {url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=1"
+        );
+        write!(
+            client,
+            "SETUP {url}/trackID=0 RTSP/1.0\r\nCSeq: 2\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=2"
+        );
+        write!(
+            client,
+            "PLAY {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {FAKE_SESSION_ID}\r\n\r\n"
+        )
+        .unwrap();
+        assert_eq!(
+            read_next_rtsp_response(&mut client, &mut framer),
+            "200 CSeq=3"
+        );
+        client
+    }
+
+    #[test]
+    fn looping_mp4_camera_serves_two_concurrent_clients_without_deadlock() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/exact_frame_step/duplicate-pts.mp4");
+        let server = FakeRtspCamera::from_mp4_on_with_playback(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            &path,
+            Mp4Playback::realtime_looping(Duration::ZERO),
+        )
+        .unwrap();
+        let url = server.stream_url("stream").unwrap();
+        let addr = server.address();
+
+        let mut client1 = start_interleaved_play(addr, &url);
+        assert!(!read_interleaved_rtp(&mut client1).is_empty());
+
+        let mut client2 = start_interleaved_play(addr, &url);
+        assert!(!read_interleaved_rtp(&mut client2).is_empty());
+
+        drop(client2);
+        drop(client1);
+
+        let transcript = server.finish().unwrap();
+        let play_count = transcript
+            .requests()
+            .iter()
+            .filter(|req| req.method == msg::Method::PLAY)
+            .count();
+        assert!(
+            play_count >= 2,
+            "expected at least 2 PLAY requests, got {play_count}"
         );
     }
 }
