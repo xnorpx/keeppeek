@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+/// Hardcoded HTTPS origin of the remote relay signaling service.
+pub const KEEPPEEK_REMOTE_RELAY_ORIGIN: &str = "https://keeppeek.app";
 /// Default keepalive interval in seconds for outbound WebSocket signaling.
 pub const DEFAULT_KEEPALIVE_SECS: u32 = 35;
 /// Minimum allowed keepalive interval in seconds.
@@ -51,8 +53,6 @@ pub struct Settings {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvr_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_token: Option<String>,
@@ -73,7 +73,6 @@ impl Default for Settings {
         Self {
             revision: 0,
             enabled: false,
-            service_origin: None,
             nvr_id: None,
             relay_token: None,
             nvr_ed25519_key: None,
@@ -88,7 +87,6 @@ impl std::fmt::Debug for Settings {
         f.debug_struct("RemoteRelaySettings")
             .field("revision", &self.revision)
             .field("enabled", &self.enabled)
-            .field("service_origin", &self.service_origin)
             .field("nvr_id", &self.nvr_id)
             .field("relay_token_configured", &self.relay_token.is_some())
             .field(
@@ -116,9 +114,6 @@ impl Settings {
 
     /// Validates `[remote_relay]` settings and secret-reference requirements.
     pub fn validate(&self) -> anyhow::Result<()> {
-        if let Some(origin) = &self.service_origin {
-            validate_service_origin(origin)?;
-        }
         if let Some(token) = &self.relay_token {
             anyhow::ensure!(
                 super::contains_secret_reference(token),
@@ -150,13 +145,10 @@ impl Settings {
         Ok(())
     }
 
-    /// Returns true when the recorder has an ID, service origin, and secret references.
+    /// Returns true when the recorder has an ID and secret references.
     #[must_use]
     pub const fn is_paired(&self) -> bool {
-        self.service_origin.is_some()
-            && self.nvr_id.is_some()
-            && self.relay_token.is_some()
-            && self.nvr_ed25519_key.is_some()
+        self.nvr_id.is_some() && self.relay_token.is_some() && self.nvr_ed25519_key.is_some()
     }
 }
 
@@ -223,7 +215,6 @@ mod tests {
         let raw: toml::Value = toml::from_str(
             r#"
 enabled = true
-service_origin = "https://signal.example.com/"
 nvr_id = "nvr-123"
 relay_token = "{secret:REMOTE_RELAY_TOKEN}"
 nvr_ed25519_key = "{secret:REMOTE_RELAY_NVR_ED25519_KEY}"
@@ -235,21 +226,21 @@ keepalive_secs = 10
         assert_eq!(parsed.keepalive_secs, 30);
         assert!(parsed.is_paired());
         assert_eq!(
-            validate_service_origin(parsed.service_origin.as_deref().unwrap()).unwrap(),
-            "https://signal.example.com"
+            validate_service_origin("https://keeppeek.app/").unwrap(),
+            KEEPPEEK_REMOTE_RELAY_ORIGIN
         );
     }
 
     #[test]
-    fn rejects_plaintext_secret_and_insecure_origin() {
-        let insecure: toml::Value = toml::from_str(
+    fn rejects_service_origin_and_plaintext_secret() {
+        let custom_origin: toml::Value = toml::from_str(
             r#"
 enabled = true
-service_origin = "http://signal.example.com"
+service_origin = "https://evil.example"
 "#,
         )
         .unwrap();
-        assert!(parse_settings(insecure).is_err());
+        assert!(parse_settings(custom_origin).is_err());
 
         let plaintext_token: toml::Value = toml::from_str(
             r#"

@@ -562,12 +562,6 @@ pub(in crate::server) fn authorize_upload(
             )
             .into());
         }
-        if before.remote_relay.service_origin != after.remote_relay.service_origin {
-            return Err(crate::backup::ServiceError::forbidden(
-                "Bearer credentials cannot modify [remote_relay].service_origin via configuration restore",
-            )
-            .into());
-        }
     }
     crate::server::storage_archive::validate_saved_binding_change(
         state,

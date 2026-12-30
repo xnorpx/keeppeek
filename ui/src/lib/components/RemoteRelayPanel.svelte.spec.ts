@@ -50,13 +50,11 @@ function makeController(paired: boolean) {
 }
 
 describe('RemoteRelayPanel', () => {
-	it('prefills the default relay URL, formats pairing codes, and submits when valid', async () => {
+	it('formats pairing codes and submits without a relay URL input', async () => {
 		const { controller, redeemPairingCode } = makeController(false);
 		render(RemoteRelayPanel, { controller });
 
-		const originInput = page.getByLabelText('Relay service URL');
-		await expect.element(originInput).toHaveValue('https://keeppeek.app');
-		await originInput.fill('https://signal.example.com');
+		await expect.element(page.getByLabelText('Relay service URL')).not.toBeInTheDocument();
 
 		const submit = page.getByRole('button', { name: 'Pair recorder' });
 		await expect.element(submit).toBeDisabled();
@@ -69,7 +67,7 @@ describe('RemoteRelayPanel', () => {
 		await submit.click();
 
 		await expect.element(page.getByRole('status')).toHaveTextContent('Paired recorder nvr-abc.');
-		expect(redeemPairingCode).toHaveBeenCalledWith('ABCD1234', 'https://signal.example.com');
+		expect(redeemPairingCode).toHaveBeenCalledWith('ABCD1234');
 	});
 
 	it('shows status errors, toggles pause, saves advanced settings, and confirms unpair', async () => {
@@ -90,7 +88,7 @@ describe('RemoteRelayPanel', () => {
 			create(RemoteRelaySettingsSchema, {
 				revision: 2n,
 				enabled: false,
-				serviceOrigin: 'https://signal.example.com',
+				serviceOrigin: 'https://keeppeek.app',
 				keepaliveSecs: 40,
 				nvrId: 'nvr-abc',
 				paired: true,
@@ -108,12 +106,12 @@ describe('RemoteRelayPanel', () => {
 		});
 
 		await page.getByText('Advanced settings').click();
+		await expect.element(page.getByLabelText('Relay service URL')).not.toBeInTheDocument();
 		await page.getByLabelText('Keepalive interval (seconds)').fill('40');
 		await page.getByRole('button', { name: 'Save advanced settings' }).click();
 		expect(controller.updateSettings).toHaveBeenLastCalledWith({
 			expectedRevision: 1n,
 			enabled: true,
-			serviceOrigin: 'https://signal.example.com',
 			keepaliveSecs: 40
 		});
 

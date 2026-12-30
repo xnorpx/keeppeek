@@ -7,7 +7,9 @@ use super::protocol::{
 };
 use super::security::{normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim};
 use super::ws::{WsClient, WsEvent};
-use crate::config::remote_relay::{DEFAULT_KEEPALIVE_SECS, Settings, validate_service_origin};
+use crate::config::remote_relay::{
+    DEFAULT_KEEPALIVE_SECS, KEEPPEEK_REMOTE_RELAY_ORIGIN, Settings, validate_service_origin,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::SigningKey as Ed25519KeyPair;
 use keeppeek_ice_client::{
@@ -469,11 +471,7 @@ fn run_relay_loop(
             wait_until_woken(&notify, &shutdown, &reload, None);
             continue;
         }
-        let Some(origin) = runtime.settings.service_origin.as_deref() else {
-            clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
-            wait_until_woken(&notify, &shutdown, &reload, None);
-            continue;
-        };
+        let origin = KEEPPEEK_REMOTE_RELAY_ORIGIN;
         let Some(nvr_id) = runtime.settings.nvr_id.as_deref() else {
             clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
             wait_until_woken(&notify, &shutdown, &reload, None);
@@ -1672,7 +1670,6 @@ mod tests {
             Ok(RemoteRelayRuntimeConfig {
                 settings: Settings {
                     enabled: true,
-                    service_origin: Some("https://relay.example".to_owned()),
                     nvr_id: Some("nvr-live-1".to_owned()),
                     relay_token: Some("{secret:REMOTE_RELAY_TOKEN}".to_owned()),
                     nvr_ed25519_key: Some("{secret:REMOTE_RELAY_NVR_ED25519_KEY}".to_owned()),
@@ -1696,7 +1693,6 @@ mod tests {
 
         let updated_settings = Settings {
             enabled: true,
-            service_origin: Some("https://relay.example".to_owned()),
             nvr_id: Some("nvr-live-1".to_owned()),
             relay_token: Some("{secret:REMOTE_RELAY_TOKEN}".to_owned()),
             nvr_ed25519_key: Some("{secret:REMOTE_RELAY_NVR_ED25519_KEY}".to_owned()),

@@ -10,7 +10,6 @@ import {
 } from './proto/webrtc_pb';
 
 export const remoteRelayCapability = 'keeppeek.remote-relay.v1' as const;
-export const DEFAULT_REMOTE_RELAY_ORIGIN = 'https://keeppeek.app' as const;
 export const MIN_KEEPALIVE_SECS = 30;
 export const MAX_KEEPALIVE_SECS = 45;
 
@@ -65,32 +64,6 @@ export function validatePairingCode(raw: string): ValidationResult {
 	return { valid: true, normalized, error: null };
 }
 
-export function validateRelayOrigin(raw: string): ValidationResult {
-	const trimmed = raw.trim().replace(/\/+$/, '');
-	if (!trimmed) {
-		return { valid: false, normalized: '', error: 'Enter a relay service URL.' };
-	}
-	let parsed: URL;
-	try {
-		parsed = new URL(trimmed);
-	} catch {
-		return { valid: false, normalized: '', error: 'Enter a valid https:// relay URL.' };
-	}
-	if (parsed.protocol !== 'https:') {
-		return { valid: false, normalized: '', error: 'Relay URL must start with https://.' };
-	}
-	if (!parsed.hostname) {
-		return { valid: false, normalized: '', error: 'Enter a valid https:// relay URL.' };
-	}
-	if (parsed.username || parsed.password) {
-		return { valid: false, normalized: '', error: 'Relay URL must not include credentials.' };
-	}
-	if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
-		return { valid: false, normalized: '', error: 'Relay URL must not include a path or query.' };
-	}
-	return { valid: true, normalized: trimmed, error: null };
-}
-
 export function formatRemoteRelayState(state: RemoteRelayState): string {
 	switch (state) {
 		case RemoteRelayState.DISABLED:
@@ -126,7 +99,6 @@ export class RemoteRelayControlClient {
 	async updateSettings(input: {
 		expectedRevision: bigint;
 		enabled: boolean;
-		serviceOrigin?: string;
 		keepaliveSecs?: number;
 	}): Promise<RemoteRelaySettings> {
 		const result = await this.request({
@@ -134,7 +106,6 @@ export class RemoteRelayControlClient {
 			value: {
 				expectedRevision: input.expectedRevision,
 				enabled: input.enabled,
-				serviceOrigin: input.serviceOrigin,
 				keepaliveSecs: input.keepaliveSecs
 			}
 		});
@@ -148,24 +119,15 @@ export class RemoteRelayControlClient {
 		return result.value;
 	}
 
-	async redeemPairingCode(code: string, serviceOrigin?: string): Promise<RemoteRelayPairingResult> {
+	async redeemPairingCode(code: string): Promise<RemoteRelayPairingResult> {
 		const codeCheck = validatePairingCode(code);
 		if (!codeCheck.valid) {
 			throw new Error(codeCheck.error ?? 'Enter a valid pairing code.');
 		}
-		let normalizedOrigin: string | undefined;
-		if (serviceOrigin !== undefined && serviceOrigin.trim() !== '') {
-			const originCheck = validateRelayOrigin(serviceOrigin);
-			if (!originCheck.valid) {
-				throw new Error(originCheck.error ?? 'Enter a valid https:// relay URL.');
-			}
-			normalizedOrigin = originCheck.normalized;
-		}
 		const result = await this.request({
 			case: 'redeemPairingCode',
 			value: {
-				code: formatPairingCode(codeCheck.normalized),
-				serviceOrigin: normalizedOrigin
+				code: formatPairingCode(codeCheck.normalized)
 			}
 		});
 		if (result.case !== 'pairing') throw new Error(invalidResponseMessage);

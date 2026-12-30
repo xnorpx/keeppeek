@@ -1,13 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {
-		DEFAULT_REMOTE_RELAY_ORIGIN,
 		MAX_KEEPALIVE_SECS,
 		MIN_KEEPALIVE_SECS,
 		formatPairingCode,
 		formatRemoteRelayState,
 		validatePairingCode,
-		validateRelayOrigin,
 		type RemoteRelayControlClient
 	} from '$lib/control-client-remote-relay';
 	import {
@@ -28,8 +26,6 @@
 	let loadFailed = $state(false);
 	let pairingCode = $state('');
 	let pairingCodeTouched = $state(false);
-	let serviceOrigin = $state('');
-	let advancedOrigin = $state('');
 	let advancedKeepalive = $state('35');
 	let confirmUnpair = $state(false);
 	let busy = $state(false);
@@ -53,13 +49,11 @@
 				? 'bg-danger'
 				: 'bg-text-muted'
 	);
-	let originCheck = $derived(validateRelayOrigin(serviceOrigin));
 	let codeCheck = $derived(validatePairingCode(pairingCode));
 	let showCodeError = $derived(
 		pairingCode.length > 0 &&
 			(pairingCodeTouched || (codeCheck.normalized === '' && !codeCheck.valid))
 	);
-	let advancedOriginCheck = $derived(validateRelayOrigin(advancedOrigin));
 	let keepaliveNumber = $derived(Number.parseInt(advancedKeepalive, 10));
 	let keepaliveValid = $derived(
 		Number.isFinite(keepaliveNumber) &&
@@ -73,18 +67,12 @@
 			? `${publicKeyValue.slice(0, 12)}...${publicKeyValue.slice(-8)}`
 			: publicKeyValue
 	);
-	let canPair = $derived(!busy && originCheck.valid && codeCheck.valid);
-	let canSaveAdvanced = $derived(
-		!busy && settings !== null && advancedOriginCheck.valid && keepaliveValid
-	);
+	let canPair = $derived(!busy && codeCheck.valid);
+	let canSaveAdvanced = $derived(!busy && settings !== null && keepaliveValid);
 
 	function applySettings(nextSettings: RemoteRelaySettings, nextStatus: RemoteRelayStatus): void {
 		settings = nextSettings;
 		status = nextStatus;
-		if (!serviceOrigin) {
-			serviceOrigin = nextSettings.serviceOrigin || DEFAULT_REMOTE_RELAY_ORIGIN;
-		}
-		advancedOrigin = nextSettings.serviceOrigin || DEFAULT_REMOTE_RELAY_ORIGIN;
 		advancedKeepalive = String(nextSettings.keepaliveSecs || 35);
 	}
 
@@ -153,10 +141,6 @@
 	async function handlePair(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
 		pairingCodeTouched = true;
-		if (!originCheck.valid) {
-			error = originCheck.error;
-			return;
-		}
 		if (!codeCheck.valid) {
 			error = codeCheck.error;
 			return;
@@ -166,10 +150,7 @@
 		error = null;
 		message = null;
 		try {
-			const paired = await controller.redeemPairingCode(
-				codeCheck.normalized,
-				originCheck.normalized
-			);
+			const paired = await controller.redeemPairingCode(codeCheck.normalized);
 			pairingCode = '';
 			pairingCodeTouched = false;
 			message = `Paired recorder ${paired.nvrId}.`;
@@ -206,7 +187,7 @@
 
 	async function handleSaveAdvanced(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
-		if (!settings || !advancedOriginCheck.valid || !keepaliveValid) return;
+		if (!settings || !keepaliveValid) return;
 		busy = true;
 		busyAction = 'save';
 		error = null;
@@ -215,7 +196,6 @@
 			await controller.updateSettings({
 				expectedRevision: settings.revision,
 				enabled: settings.enabled,
-				serviceOrigin: advancedOriginCheck.normalized,
 				keepaliveSecs: keepaliveNumber
 			});
 			message = 'Saved remote relay settings.';
@@ -282,8 +262,8 @@
 			</div>
 		</div>
 		<p class="mt-3 text-xs leading-5 text-text-muted">
-			Optional outbound encrypted signaling for remote access without open firewall ports. Direct
-			HTTP access stays active.
+			Encrypted rendezvous signaling through keeppeek.app for remote access without open firewall
+			ports. Direct local access stays active.
 		</p>
 	</div>
 
@@ -326,9 +306,6 @@
 								</button>
 							{/if}
 						</div>
-						<p class="break-all text-text-muted">
-							Relay URL: <code class="font-mono text-foreground">{settings?.serviceOrigin}</code>
-						</p>
 						<p class="text-text-muted">
 							Active sessions: {status?.activeSessions ?? 0} / {status?.maxSessions ?? 32}
 							{#if (status?.reconnectAttempts ?? 0) > 0}
@@ -417,16 +394,6 @@
 				<summary class="cursor-pointer font-medium text-foreground">Advanced settings</summary>
 				<form class="mt-3 space-y-3" onsubmit={(event) => void handleSaveAdvanced(event)}>
 					<div class="flex flex-wrap items-end gap-3">
-						<label class="flex min-w-48 flex-1 flex-col gap-1 text-xs text-text-muted">
-							Relay service URL
-							<input
-								type="url"
-								class="h-9 rounded-sm border border-hairline bg-surface px-3 text-sm text-foreground"
-								placeholder={DEFAULT_REMOTE_RELAY_ORIGIN}
-								bind:value={advancedOrigin}
-								required
-							/>
-						</label>
 						<label class="flex w-44 flex-col gap-1 text-xs text-text-muted">
 							Keepalive interval (seconds)
 							<input
@@ -446,9 +413,6 @@
 							{busyAction === 'save' ? 'Saving...' : 'Save advanced settings'}
 						</button>
 					</div>
-					{#if !advancedOriginCheck.valid}
-						<p class="text-danger text-2xs">{advancedOriginCheck.error}</p>
-					{/if}
 					{#if !keepaliveValid}
 						<p class="text-danger text-2xs">
 							Keepalive interval must be between {MIN_KEEPALIVE_SECS} and {MAX_KEEPALIVE_SECS} seconds.
@@ -481,16 +445,6 @@
 		{:else}
 			<form class="space-y-2" onsubmit={(event) => void handlePair(event)}>
 				<div class="flex flex-wrap items-end gap-3">
-					<label class="flex min-w-44 flex-1 flex-col gap-1 text-xs text-text-muted">
-						Relay service URL
-						<input
-							type="url"
-							class="h-9 rounded-sm border border-hairline bg-raised px-3 text-sm text-foreground"
-							placeholder={DEFAULT_REMOTE_RELAY_ORIGIN}
-							bind:value={serviceOrigin}
-							required
-						/>
-					</label>
 					<label class="flex w-44 flex-col gap-1 text-xs text-text-muted">
 						Pairing code
 						<input
@@ -518,11 +472,9 @@
 					</button>
 				</div>
 				<p class="text-2xs leading-4 text-text-faint">
-					Enter the 8-character code from the KeepPeek app. Dashes are optional.
+					Enter the 8-character code from the KeepPeek app to connect this recorder. Dashes are
+					optional.
 				</p>
-				{#if serviceOrigin.trim() && !originCheck.valid}
-					<p class="text-danger text-2xs">{originCheck.error}</p>
-				{/if}
 				{#if showCodeError}
 					<p class="text-danger text-2xs">{codeCheck.error}</p>
 				{/if}
