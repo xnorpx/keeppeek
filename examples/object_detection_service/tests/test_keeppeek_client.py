@@ -44,6 +44,8 @@ from rtp_video import (
     DependencyDescriptor,
     MotionExtension,
     RtpVideoAssembler,
+    extract_sps_from_annexb,
+    extract_sps_from_decoder_config,
     motion_code_from_label,
     motion_label,
     parse_motion_extension,
@@ -972,6 +974,246 @@ def test_ptz_capability_reads_initial_capabilities_and_camera_updates() -> None:
                 presets=True,
                 zoom=False,
             )
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def _avcc(sps: bytes) -> bytes:
+    return bytes([1, 0x64, 0x00, 0x33, 0xFF, 0xE1]) + struct.pack("!H", len(sps)) + sps
+
+
+def _hvcc(sps: bytes, vps: bytes | None = None) -> bytes:
+    arrays = []
+    if vps is not None:
+        arrays.append(bytes([0xA0]) + struct.pack("!HH", 1, len(vps)) + vps)
+    arrays.append(bytes([0xA1]) + struct.pack("!HH", 1, len(sps)) + sps)
+    return bytes(22) + bytes([len(arrays)]) + b"".join(arrays)
+
+
+def test_extract_sps_helpers_parse_avcc_hvcc_and_annexb() -> None:
+    h264_sps = bytes([0x67, 0x64, 0x00, 0x33, 0xAC])
+    assert extract_sps_from_decoder_config("h264", _avcc(h264_sps + b"\x00\x00")) == h264_sps
+    assert extract_sps_from_decoder_config("h264", b"\x01\x00") is None
+    assert extract_sps_from_decoder_config("h264", bytes([0, 0, 0, 0, 0, 0xE1, 0, 1, 0x67])) is None
+    assert extract_sps_from_decoder_config("h264", _avcc(b"\x68\xee")) is None
+    assert (
+        extract_sps_from_annexb(
+            "h264", b"\x00\x00\x00\x01" + h264_sps + b"\x00\x00\x00\x01\x65\xaa"
+        )
+        == h264_sps
+    )
+    assert extract_sps_from_annexb("h264", b"\x00\x00\x00\x01\x65\xaa") is None
+
+    h265_vps = bytes([0x40, 0x01, 0x0C, 0x01])
+    h265_sps = bytes([0x42, 0x01, 0x01, 0x60])
+    assert extract_sps_from_decoder_config("h265", _hvcc(h265_sps + b"\x00")) == h265_sps
+    assert extract_sps_from_decoder_config("h265", _hvcc(h265_sps, vps=h265_vps)) == h265_sps
+    assert extract_sps_from_decoder_config("h265", b"\x00" * 10) is None
+    assert extract_sps_from_decoder_config("h265", _hvcc(b"\x44\x01\xc0")) is None
+    assert (
+        extract_sps_from_annexb(
+            "h265", b"\x00\x00\x00\x01" + h265_sps + b"\x00\x00\x00\x01\x26\x01"
+        )
+        == h265_sps
+    )
+
+
+def test_exact_stream_drops_stale_sub_keyframe_arriving_after_control_promotion() -> None:
+    async def scenario() -> None:
+        delivered: list[EncodedFrame] = []
+        client = KeepPeekClient(
+            base_url="http://127.0.0.1:8080",
+            source_id="127.0.0.1",
+            stream="main",
+            access_key="test-access-key",
+            frame_handler=delivered.append,
+            generation=1,
+        )
+        try:
+            sub_sps = bytes([0x67, 0x42, 0xE0, 0x1E, 0x11])
+            main_sps = bytes([0x67, 0x64, 0x00, 0x33, 0x99])
+            source = pb.SourceSession(
+                source_id="127.0.0.1",
+                source_session_id="sess-1",
+                video=pb.MediaStreamCapability(
+                    variants=[
+                        pb.MediaVariantCapability(
+                            variant_id="main",
+                            codec=pb.CodecDescriptor(name="h264"),
+                            format=pb.MediaDataFormat(
+                                video=pb.VideoDataFormat(
+                                    width=3840, height=2160, decoder_config=_avcc(main_sps)
+                                )
+                            ),
+                        ),
+                        pb.MediaVariantCapability(
+                            variant_id="sub",
+                            codec=pb.CodecDescriptor(name="h264"),
+                            format=pb.MediaDataFormat(
+                                video=pb.VideoDataFormat(
+                                    width=640, height=360, decoder_config=_avcc(sub_sps)
+                                )
+                            ),
+                        ),
+                    ]
+                ),
+            )
+            client._configure_exact_variant_filter(source, "main")
+
+            receiver = cast(Any, client._video_transceiver.receiver)
+
+            async def noop_handle(_packet: RtpPacket, _arrival_time_ms: int) -> None:
+                return
+
+            receiver._handle_rtp_packet = noop_handle
+            h264_codec = RTCRtpCodecParameters(
+                mimeType="video/H264", clockRate=90000, payloadType=101
+            )
+            receiver._RTCRtpReceiver__codecs = {101: h264_codec}
+            receiver._RTCRtpReceiver__rtx_ssrc = {}
+            client._install_rtp_receiver(client._video_transceiver.mid, "h264")
+
+            def make_pkt(seq: int, ts: int, nalu: bytes, is_key: bool, fn: int) -> RtpPacket:
+                pkt = RtpPacket(
+                    payload_type=101,
+                    sequence_number=seq,
+                    timestamp=ts,
+                    ssrc=1111,
+                    marker=1,
+                    payload=nalu,
+                )
+                pkt.extensions = HeaderExtensions()
+                cast(Any, pkt.extensions).dependency_descriptor = DependencyDescriptor(
+                    start_of_frame=True,
+                    end_of_frame=True,
+                    is_keyframe=is_key,
+                    frame_number=fn,
+                )
+                return pkt
+
+            def stap_a(*nals: bytes) -> bytes:
+                out = bytearray([24])
+                for nal in nals:
+                    out.extend(struct.pack("!H", len(nal)))
+                    out.extend(nal)
+                return bytes(out)
+
+            # Control channel promotes to "main" before an in-flight sub keyframe arrives on RTP.
+            envelope = pb.ControlEnvelope(
+                notification=pb.Notification(
+                    subscription_stream_state=pb.SubscriptionStreamState(
+                        subscription_id="object-detector-input",
+                        active_variant_id="main",
+                    )
+                )
+            )
+            client._on_control_message(envelope.SerializeToString())
+            assert client._active_variant_id == "main"
+            assert client._awaiting_variant_keyframe is True
+
+            # Stale sub keyframe (matching sub SPS) is dropped and resets assembler state.
+            await receiver._handle_rtp_packet(
+                make_pkt(1, 90000, stap_a(sub_sps, b"\x65" + b"\x01" * 16), True, 0), 100
+            )
+            assert delivered == []
+            assert client._awaiting_variant_keyframe is True
+
+            # Main keyframe (matching main SPS) is delivered, followed by its P-frame.
+            await receiver._handle_rtp_packet(
+                make_pkt(2, 93000, stap_a(main_sps, b"\x65" + b"\x02" * 16), True, 1), 133
+            )
+            await receiver._handle_rtp_packet(
+                make_pkt(3, 96000, b"\x41" + b"\x03" * 16, False, 2), 166
+            )
+            assert len(delivered) == 2
+            assert delivered[0].key_frame is True
+            assert delivered[0].frame_number == 1
+            assert delivered[1].key_frame is False
+            assert delivered[1].frame_number == 2
+        finally:
+            await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_subscribe_preserves_early_exact_variant_keyframe_delivery() -> None:
+    async def scenario() -> None:
+        delivered: list[EncodedFrame] = []
+        client = KeepPeekClient(
+            base_url="http://127.0.0.1:8080",
+            source_id="127.0.0.1",
+            stream="main",
+            access_key="test-access-key",
+            frame_handler=delivered.append,
+            generation=1,
+        )
+        try:
+            main_sps = bytes([0x67, 0x64, 0x00, 0x33, 0x99])
+            source = pb.SourceSession(
+                source_id="127.0.0.1",
+                source_session_id="sess-1",
+                video=pb.MediaStreamCapability(
+                    variants=[
+                        pb.MediaVariantCapability(
+                            variant_id="main",
+                            codec=pb.CodecDescriptor(name="h264"),
+                            format=pb.MediaDataFormat(
+                                video=pb.VideoDataFormat(
+                                    width=3840, height=2160, decoder_config=_avcc(main_sps)
+                                )
+                            ),
+                        ),
+                    ]
+                ),
+            )
+            keyframe = EncodedFrame(
+                codec="h264",
+                timestamp=datetime.now(UTC),
+                payload=b"\x00\x00\x00\x01" + main_sps + b"\x00\x00\x00\x01\x65\xaa",
+                key_frame=True,
+                generation=1,
+                frame_number=1,
+            )
+            pframe = EncodedFrame(
+                codec="h264",
+                timestamp=datetime.now(UTC),
+                payload=b"\x00\x00\x00\x01\x41\xbb",
+                key_frame=False,
+                generation=1,
+                frame_number=2,
+            )
+
+            async def fake_request(_request: pb.Request) -> pb.Response:
+                # Server promotes to "main" and sends the keyframe before _subscribe resumes.
+                envelope = pb.ControlEnvelope(
+                    notification=pb.Notification(
+                        subscription_stream_state=pb.SubscriptionStreamState(
+                            subscription_id="object-detector-input",
+                            active_variant_id="main",
+                        )
+                    )
+                )
+                client._on_control_message(envelope.SerializeToString())
+                client._handle_assembled_frame(keyframe)
+                return pb.Response(
+                    ok=pb.Ok(
+                        subscription_result=pb.SubscriptionResult(
+                            subscription_id="object-detector-input",
+                            selected_variant_id="main",
+                            rtp=pb.RtpDelivery(mid="0"),
+                        )
+                    )
+                )
+
+            cast(Any, client)._request = fake_request
+            await client._subscribe(source)
+            assert client._active_variant_id == "main"
+            assert client._awaiting_variant_keyframe is False
+
+            client._handle_assembled_frame(pframe)
+            assert [frame.frame_number for frame in delivered] == [1, 2]
         finally:
             await client.close()
 

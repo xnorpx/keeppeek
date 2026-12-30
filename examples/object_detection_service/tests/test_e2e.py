@@ -145,9 +145,17 @@ long_term_max_gb = 0
         )
         processes.append(server)
         metrics_url = f"http://127.0.0.1:{port}/metrics"
-        for source_id in CONFORMANCE_SOURCE_IDS:
+        for source_id, required_streams in (
+            (CONFORMANCE_SOURCE_IDS[0], ("video_main", "video_sub")),
+            (CONFORMANCE_SOURCE_IDS[1], ("video_sub",)),
+        ):
             wait_for(
-                partial(camera_ingress_metrics, metrics_url, source_id),
+                partial(
+                    camera_ingress_metrics,
+                    metrics_url,
+                    source_id,
+                    required_streams=required_streams,
+                ),
                 timeout=60,
                 description=f"fixture camera ingress for {source_id}",
                 failed_process=server,
@@ -705,19 +713,27 @@ def unused_loopback_port() -> int:
         return int(listener.getsockname()[1])
 
 
-def camera_ingress_metrics(url: str, source_id: str = SOURCE_ID) -> bool:
+def camera_ingress_metrics(
+    url: str,
+    source_id: str = SOURCE_ID,
+    required_streams: tuple[str, ...] = ("video_sub",),
+) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=2) as response:
             metrics = response.read().decode("utf-8")
     except (OSError, urllib.error.URLError):
         return False
-    return camera_ingress_metrics_text(metrics, source_id)
+    return camera_ingress_metrics_text(metrics, source_id, required_streams=required_streams)
 
 
-def camera_ingress_metrics_text(metrics: str, source_id: str = SOURCE_ID) -> bool:
+def camera_ingress_metrics_text(
+    metrics: str,
+    source_id: str = SOURCE_ID,
+    required_streams: tuple[str, ...] = ("video_sub",),
+) -> bool:
     transport_connected = False
     transport_known = False
-    ingress = False
+    active_streams: set[str] = set()
     for line in metrics.splitlines():
         if f'camera_id="{source_id}"' not in line:
             continue
@@ -726,13 +742,13 @@ def camera_ingress_metrics_text(metrics: str, source_id: str = SOURCE_ID) -> boo
                 transport_connected = metric_value(line) == 1
             if line.startswith("keeppeek_camera_health_dimension_known{"):
                 transport_known = metric_value(line) == 1
-        if (
-            line.startswith("keeppeek_camera_ingress_frames_per_second{")
-            and 'stream="video_sub"' in line
-            and metric_value(line) > 0
-        ):
-            ingress = True
-    return transport_connected and transport_known and ingress
+        if line.startswith("keeppeek_camera_ingress_frames_per_second{") and metric_value(line) > 0:
+            for stream in required_streams:
+                if f'stream="{stream}"' in line:
+                    active_streams.add(stream)
+    return (
+        transport_connected and transport_known and set(required_streams).issubset(active_streams)
+    )
 
 
 @pytest.mark.parametrize(
@@ -768,6 +784,38 @@ def test_camera_ingress_metrics_require_canonical_transport_evidence(
     metrics: str, expected: bool
 ) -> None:
     assert camera_ingress_metrics_text(metrics) is expected
+
+
+@pytest.mark.parametrize(
+    ("metrics", "expected"),
+    [
+        (
+            'keeppeek_camera_health_dimension{camera_id="127.0.0.1",'
+            'dimension="transport_connected"} 1\n'
+            'keeppeek_camera_health_dimension_known{camera_id="127.0.0.1",'
+            'dimension="transport_connected"} 1\n'
+            'keeppeek_camera_ingress_frames_per_second{camera_id="127.0.0.1",'
+            'stream="video_sub"} 12.0\n',
+            False,
+        ),
+        (
+            'keeppeek_camera_health_dimension{camera_id="127.0.0.1",'
+            'dimension="transport_connected"} 1\n'
+            'keeppeek_camera_health_dimension_known{camera_id="127.0.0.1",'
+            'dimension="transport_connected"} 1\n'
+            'keeppeek_camera_ingress_frames_per_second{camera_id="127.0.0.1",'
+            'stream="video_main"} 15.0\n'
+            'keeppeek_camera_ingress_frames_per_second{camera_id="127.0.0.1",'
+            'stream="video_sub"} 12.0\n',
+            True,
+        ),
+    ],
+)
+def test_camera_ingress_metrics_require_all_requested_streams(metrics: str, expected: bool) -> None:
+    assert (
+        camera_ingress_metrics_text(metrics, required_streams=("video_main", "video_sub"))
+        is expected
+    )
 
 
 def test_stage_conformance_diagnostics_excludes_private_and_binary_state(tmp_path: Path) -> None:
