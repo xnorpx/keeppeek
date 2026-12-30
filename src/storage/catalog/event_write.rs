@@ -134,6 +134,11 @@ const UPDATE_EVENT_BOOKMARKS_START_SQL: &str =
              WHERE source_id = ?2 AND event_id = ?3
                AND (event_start_ms <> ?1 OR event_deleted_at_ms IS NOT NULL)";
 
+const UPDATE_EVENT_IMAGES_START_SQL: &str =
+    "UPDATE storage_event_images SET event_start_time_ms = ?1
+             WHERE event_id = ?2 AND active = 1
+               AND (event_start_time_ms IS NULL OR event_start_time_ms <> ?1)";
+
 const UPSERT_RECORDING_EVENT_SQL: &str = "INSERT INTO recording_events (
         id,camera_id,stream,source,kind,start_time_ms,end_time_ms,confidence,bbox_json,zone,
         thumbnail_filename,revision,bbox_attachment_id,attachments_json,canonical_attachment_id,
@@ -196,6 +201,12 @@ async fn write_with_existing(
                 event.camera_id.clone(),
                 event.id.clone()
             ],
+        )
+        .await?;
+        execute_cached(
+            connection,
+            UPDATE_EVENT_IMAGES_START_SQL,
+            turso::params![event.start_time_ms, event.id.clone()],
         )
         .await?;
     }

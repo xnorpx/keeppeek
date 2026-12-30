@@ -801,6 +801,63 @@ fn check_deadline(deadline: Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
+const SLOW_LOCATION_QUERY_THRESHOLD: Duration = Duration::from_millis(250);
+
+const fn request_label(request: &Request) -> &'static str {
+    match request {
+        Request::Bind(_) => "bind",
+        Request::CheckBinding(_) => "check_binding",
+        Request::EnsureRemovable(_) => "ensure_removable",
+        Request::SetDraining { .. } => "set_draining",
+        Request::Reserve(_) => "reserve",
+        Request::ReserveArchive(_, _) => "reserve_archive",
+        Request::Grow(_) => "grow",
+        Request::BeginMove(_) => "begin_move",
+        Request::Move(_) => "move",
+        Request::Objects(_) => "objects",
+        Request::ObjectSource(_) => "object_source",
+        Request::FindMove(_) => "find_move",
+        Request::Moves(_) => "moves",
+        Request::PendingMoves(_) => "pending_moves",
+        Request::Archive(_) => "archive",
+        Request::CompleteArchive { .. } => "complete_archive",
+        Request::AdvanceMove(_) => "advance_move",
+        Request::Materialize(_) => "materialize",
+        Request::Usage => "usage",
+        Request::Publish(_) => "publish",
+        Request::Finalize(_) => "finalize",
+        Request::Lookup(_) => "lookup",
+        Request::LegacyRecordingBytes => "legacy_recording_bytes",
+        Request::LegacyRecordingBytesUncached => "legacy_recording_bytes_uncached",
+        Request::Revision => "revision",
+        Request::CommitImages(_) => "commit_images",
+        Request::ImageRetirement(_) => "image_retirement",
+        Request::ImageRetired(_) => "image_retired",
+        Request::ImageAbandoned(_) => "image_abandoned",
+        Request::PendingImage(_) => "pending_image",
+        Request::EmptyImageAbandoned(_) => "empty_image_abandoned",
+        Request::ImagePressure(_) => "image_pressure",
+        Request::RetireExport(_) => "retire_export",
+        Request::ExportCleanup(_) => "export_cleanup",
+        Request::RecordingRetention(_) => "recording_retention",
+        Request::RecordingRecovery(_) => "recording_recovery",
+        Request::ImageRetirementAcknowledged(_) => "image_retirement_acknowledged",
+        Request::Image { .. } => "image",
+        Request::Images(_) => "images",
+    }
+}
+
+fn log_slow_query(label: &'static str, started: Instant) {
+    let elapsed = started.elapsed();
+    if elapsed >= SLOW_LOCATION_QUERY_THRESHOLD {
+        tracing::warn!(
+            op = label,
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "slow volume catalog query"
+        );
+    }
+}
+
 pub(super) async fn execute_read_only(
     connection: &turso::Connection,
     request: Request,
@@ -812,6 +869,8 @@ pub(super) async fn execute_read_only(
     );
     check_deadline(deadline)?;
     validate(&request)?;
+    let label = request_label(&request);
+    let started = Instant::now();
     let reply = match request {
         Request::LegacyRecordingBytes => recordings::legacy_bytes_read_only(connection)
             .await?
@@ -821,6 +880,7 @@ pub(super) async fn execute_read_only(
         )),
         other => Some(dispatch(connection, other).await?),
     };
+    log_slow_query(label, started);
     check_deadline(deadline)?;
     Ok(reply)
 }
@@ -832,8 +892,11 @@ pub(super) async fn execute(
 ) -> anyhow::Result<Reply> {
     check_deadline(deadline)?;
     validate(&request)?;
+    let label = request_label(&request);
+    let started = Instant::now();
     if request.is_read_only() {
         let reply = dispatch(connection, request).await?;
+        log_slow_query(label, started);
         check_deadline(deadline)?;
         return Ok(reply);
     }
@@ -844,6 +907,7 @@ pub(super) async fn execute(
         Ok(reply)
     }
     .await;
+    log_slow_query(label, started);
     match result {
         Ok(reply) => {
             if let Err(error) = connection.execute_batch("COMMIT").await {

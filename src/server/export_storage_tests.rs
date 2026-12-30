@@ -1767,3 +1767,102 @@ fn export_publication_stops_on_cancellation_hard_errors_or_a_second_lost_ack() {
         }
     }
 }
+
+#[test]
+fn save_runtime_settings_syncs_default_named_volume_limits_without_clobbering_multi_volume() {
+    use crate::storage::volumes::{Volume, VolumeConfiguration, VolumeId, VolumeRole, VolumeState};
+
+    let make_volume = |id: &str, roles: Vec<VolumeRole>, cap: Option<u64>| Volume {
+        id: VolumeId::parse(id).unwrap(),
+        root: std::path::PathBuf::from(format!("/tmp/{id}")),
+        roles,
+        state: VolumeState::Enabled,
+        priority: 0,
+        capacity_bytes: cap,
+        minimum_free_bytes: 10 * super::GIBIBYTE_BYTES,
+        warning_free_bytes: 20 * super::GIBIBYTE_BYTES,
+        critical_free_bytes: 5 * super::GIBIBYTE_BYTES,
+        sources: vec![],
+        groups: vec![],
+    };
+
+    let current = crate::storage::StorageConfig::from_toml(&crate::config::StorageToml {
+        long_term_max_gb: 1_024,
+        event_thumbnail_max_mb: 1_024,
+        minimum_free_gb: 10,
+        warning_free_gb: 20,
+        critical_free_gb: 5,
+        cleanup_hysteresis_gb: 5,
+        ..crate::config::StorageToml::default()
+    });
+    let mut single_volumes = VolumeConfiguration {
+        volumes: vec![
+            make_volume(
+                "media",
+                vec![VolumeRole::Active, VolumeRole::Archive],
+                Some(1_024 * super::GIBIBYTE_BYTES),
+            ),
+            make_volume(
+                "images",
+                vec![VolumeRole::Thumbnail],
+                Some(1_024 * super::MEBIBYTE_BYTES),
+            ),
+        ],
+        placement: vec![],
+    };
+    let next = crate::config::StorageToml {
+        long_term_max_gb: 130,
+        event_thumbnail_max_mb: 2_048,
+        minimum_free_gb: 12,
+        warning_free_gb: 24,
+        critical_free_gb: 6,
+        cleanup_hysteresis_gb: 5,
+        ..crate::config::StorageToml::default()
+    };
+    super::sync_named_volumes_with_storage_limits(&current, &next, &mut single_volumes);
+    assert_eq!(
+        single_volumes.volumes[0].capacity_bytes,
+        Some(130 * super::GIBIBYTE_BYTES)
+    );
+    assert_eq!(
+        single_volumes.volumes[1].capacity_bytes,
+        Some(2_048 * super::MEBIBYTE_BYTES)
+    );
+    assert_eq!(
+        single_volumes.volumes[0].minimum_free_bytes,
+        12 * super::GIBIBYTE_BYTES
+    );
+    assert_eq!(
+        single_volumes.volumes[0].warning_free_bytes,
+        24 * super::GIBIBYTE_BYTES
+    );
+    assert_eq!(
+        single_volumes.volumes[0].critical_free_bytes,
+        6 * super::GIBIBYTE_BYTES
+    );
+
+    let mut multi_volumes = VolumeConfiguration {
+        volumes: vec![
+            make_volume(
+                "media-a",
+                vec![VolumeRole::Active],
+                Some(500 * super::GIBIBYTE_BYTES),
+            ),
+            make_volume(
+                "media-b",
+                vec![VolumeRole::Archive],
+                Some(500 * super::GIBIBYTE_BYTES),
+            ),
+        ],
+        placement: vec![],
+    };
+    super::sync_named_volumes_with_storage_limits(&current, &next, &mut multi_volumes);
+    assert_eq!(
+        multi_volumes.volumes[0].capacity_bytes,
+        Some(500 * super::GIBIBYTE_BYTES)
+    );
+    assert_eq!(
+        multi_volumes.volumes[1].capacity_bytes,
+        Some(500 * super::GIBIBYTE_BYTES)
+    );
+}

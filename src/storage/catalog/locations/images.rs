@@ -71,10 +71,45 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
         operation TEXT NOT NULL UNIQUE REFERENCES storage_volume_allocations(operation),
         intent BLOB NOT NULL CHECK(length(intent) = 32),
         active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+        event_start_time_ms INTEGER,
         PRIMARY KEY(event_id, attachment_id, event_revision)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS storage_event_image_current ON storage_event_images(event_id, attachment_id) WHERE active = 1;
     CREATE INDEX IF NOT EXISTS storage_event_image_retired ON storage_event_images(object_id) WHERE active = 0;").await?;
+    super::super::ensure_column(
+        connection,
+        "storage_event_images",
+        "event_start_time_ms",
+        "INTEGER",
+    )
+    .await?;
+    connection
+        .execute(
+            "UPDATE storage_event_images
+             SET event_start_time_ms = COALESCE(
+                 (SELECT start_time_ms FROM recording_events WHERE id = storage_event_images.event_id),
+                 0
+             )
+             WHERE event_start_time_ms IS NULL",
+            (),
+        )
+        .await?;
+    connection
+        .execute(
+            "CREATE INDEX IF NOT EXISTS storage_event_image_pressure_order
+                ON storage_event_images(event_start_time_ms, event_id, attachment_id, object_id)
+                WHERE active = 1",
+            (),
+        )
+        .await?;
+    connection
+        .execute(
+            "CREATE INDEX IF NOT EXISTS storage_event_image_active_object
+                ON storage_event_images(object_id, event_start_time_ms, event_id, attachment_id)
+                WHERE active = 1",
+            (),
+        )
+        .await?;
     retirement::initialize(connection).await?;
     pressure::initialize(connection).await?;
     Ok(())
@@ -108,10 +143,10 @@ pub(super) async fn commit(
                 (commit.event.id.as_str(), image.attachment_id.as_str()),
             )
             .await?;
-        connection.execute("INSERT INTO storage_event_images(event_id,attachment_id,event_revision,object_id,operation,intent) VALUES (?1,?2,?3,?4,?5,?6)",
+        connection.execute("INSERT INTO storage_event_images(event_id,attachment_id,event_revision,object_id,operation,intent,event_start_time_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             turso::params![commit.event.id.clone(),image.attachment_id.clone(),
                 super::to_i64(commit.event.revision,"event revision")?, image.object_id.clone(),
-                image.evidence.operation.clone(), intent.to_vec()]).await?;
+                image.evidence.operation.clone(), intent.to_vec(), commit.event.start_time_ms]).await?;
     }
     Ok(Reply::Bound)
 }

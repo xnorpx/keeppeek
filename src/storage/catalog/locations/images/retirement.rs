@@ -56,7 +56,8 @@ pub(in crate::storage::catalog::locations) async fn begin(
         WHERE a.kind='thumbnail' AND a.object_id=?1 AND a.state='published' AND b.writable=1
         AND EXISTS(SELECT 1 FROM storage_event_images i WHERE i.object_id=a.object_id AND i.active=0)
         AND NOT EXISTS(SELECT 1 FROM storage_event_images i WHERE i.object_id=a.object_id AND i.active=1)
-        AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind=a.kind AND m.object_id=a.object_id AND (m.phase NOT IN ('complete','cancelled') OR m.receipt_acknowledged=0))
+        AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind=a.kind AND m.object_id=a.object_id AND m.phase NOT IN ('complete','cancelled'))
+        AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.kind=a.kind AND m.object_id=a.object_id AND m.receipt_acknowledged=0)
         AND NOT EXISTS(SELECT 1 FROM storage_volume_moves m WHERE m.source_operation=a.operation AND m.phase IN ('published','retiring','complete'))
         AND NOT EXISTS(SELECT 1 FROM storage_image_retirements r WHERE r.operation=a.operation)", [id]).await?;
     let Some(row) = rows.next().await? else {

@@ -1194,3 +1194,77 @@ fn named_volume_disk_pressure_marks_blocked_by_retention_when_policies_hold_all_
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn thumbnail_capacity_pressure_reclaims_with_hysteresis_and_clears() -> anyhow::Result<()> {
+    use super::recording_retention::{THUMBNAIL_HYSTERESIS_MAX_BYTES, thumbnail_hysteresis_bytes};
+
+    let (path, catalog, manager) = shared_proactive_fixture()?;
+    let images = VolumeId::parse("images")?;
+    let cap: u64 = 1_000;
+    let hysteresis = thumbnail_hysteresis_bytes(cap);
+    assert_eq!(hysteresis, 100);
+    assert_eq!(
+        thumbnail_hysteresis_bytes(2 * 1024 * 1024 * 1024),
+        THUMBNAIL_HYSTERESIS_MAX_BYTES
+    );
+
+    let _thumb = seed_proactive_thumbnail(&manager, &catalog)?;
+    assert!(!manager.thumbnail_hysteresis_active(&images));
+    // Over cap activates hysteresis.
+    manager.inspect_volume_retention_with_simulated_capacity_for_test(&images, cap, true);
+    assert!(manager.thumbnail_hysteresis_active(&images));
+    // Below the hysteresis floor clears the flag cleanly.
+    let _ = manager.queue_recording_retention(&images, 0)?;
+    assert!(!manager.thumbnail_hysteresis_active(&images));
+
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(&path)?;
+    Ok(())
+}
+
+#[test]
+fn pressure_inspection_backs_off_after_unconfirmed_timeout_and_resets_on_success()
+-> anyhow::Result<()> {
+    use super::recording_retention::PRESSURE_BACKOFF_BASE;
+    use crate::storage::catalog::locations::UnconfirmedOutcome;
+    use std::time::{Duration, Instant};
+
+    let (path, catalog, manager) = shared_proactive_fixture()?;
+    let media = VolumeId::parse("media")?;
+    let t0 = Instant::now();
+    {
+        let _guard = manager
+            .try_acquire_pressure_inspection(&media, t0)
+            .expect("first inspection must acquire");
+        assert!(
+            manager
+                .try_acquire_pressure_inspection(&media, t0)
+                .is_none(),
+            "concurrent inspection on same volume must be coalesced"
+        );
+    }
+    manager.record_pressure_outcome(&media, &Err(UnconfirmedOutcome.into()), t0);
+    assert!(
+        manager
+            .try_acquire_pressure_inspection(&media, t0 + Duration::from_secs(1))
+            .is_none()
+    );
+    {
+        let _guard = manager
+            .try_acquire_pressure_inspection(&media, t0 + PRESSURE_BACKOFF_BASE)
+            .expect("inspection must resume after backoff");
+    }
+    manager.record_pressure_outcome(&media, &Ok(None), t0 + PRESSURE_BACKOFF_BASE);
+    assert!(
+        manager
+            .try_acquire_pressure_inspection(&media, t0 + PRESSURE_BACKOFF_BASE)
+            .is_some()
+    );
+
+    drop(manager);
+    catalog.shutdown();
+    std::fs::remove_dir_all(&path)?;
+    Ok(())
+}

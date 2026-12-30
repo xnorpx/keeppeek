@@ -67,6 +67,13 @@ struct PressureDemandState {
     volumes: std::collections::HashMap<super::VolumeId, (u64, u64)>,
 }
 
+#[derive(Default)]
+struct PressureControlState {
+    in_flight: std::collections::HashSet<super::VolumeId>,
+    backoff: std::collections::HashMap<super::VolumeId, (u32, std::time::Instant)>,
+    thumbnail_hysteresis_active: std::collections::HashSet<super::VolumeId>,
+}
+
 struct Inner {
     configuration: VolumeConfiguration,
     catalog: RecordingCatalogHandle,
@@ -74,6 +81,7 @@ struct Inner {
     admission: Mutex<()>,
     rescan_requested: std::sync::atomic::AtomicBool,
     pressure_demand_bytes: Mutex<PressureDemandState>,
+    pressure_control: Mutex<PressureControlState>,
     safety_retention_target: Mutex<Option<SafetyRetentionTarget>>,
     safety_health: OnceLock<crate::storage::safety::StorageSafetyHealthRegistry>,
     priority_operations: Mutex<std::collections::VecDeque<String>>,
@@ -470,6 +478,7 @@ impl Manager {
                 admission: Mutex::new(()),
                 rescan_requested: std::sync::atomic::AtomicBool::new(false),
                 pressure_demand_bytes: Mutex::new(PressureDemandState::default()),
+                pressure_control: Mutex::new(PressureControlState::default()),
                 safety_retention_target: Mutex::new(None),
                 safety_health: OnceLock::new(),
                 priority_operations: Mutex::new(std::collections::VecDeque::new()),

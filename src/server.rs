@@ -15217,7 +15217,7 @@ fn save_runtime_settings(
         Some(None) => None,
         None => preserved.retention,
     };
-    let settings = Config {
+    let mut settings = Config {
         host,
         port: update.port,
         storage: StorageToml {
@@ -15257,6 +15257,16 @@ fn save_runtime_settings(
             400,
             format!("invalid storage safety thresholds: {error}"),
         ));
+    }
+    if update.storage.named_volumes.is_none()
+        && let Some(mut named_volumes) = settings.storage.named_volumes.take()
+    {
+        sync_named_volumes_with_storage_limits(
+            &state.storage_config,
+            &settings.storage,
+            &mut named_volumes,
+        );
+        settings.storage.named_volumes = Some(named_volumes);
     }
     let next_storage_config = StorageConfig::from_toml(&settings.storage);
     let _config_update = state
@@ -15347,6 +15357,65 @@ fn save_runtime_settings(
         config: sanitized_config(&saved, &storage, camera_count, &state.camera_entries()),
         restart_required: true,
     })
+}
+
+fn sync_named_volumes_with_storage_limits(
+    current_storage: &StorageConfig,
+    next_storage: &StorageToml,
+    named_volumes: &mut crate::storage::volumes::VolumeConfiguration,
+) {
+    use crate::storage::volumes::VolumeRole;
+
+    let old_policy = current_storage.safety_policy();
+    let new_policy = StorageConfig::from_toml(next_storage).safety_policy();
+    let old_long_term_gb = current_storage.long_term_max_bytes / GIBIBYTE_BYTES;
+    if next_storage.long_term_max_gb != old_long_term_gb {
+        let recording_indices: Vec<_> = named_volumes
+            .volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, volume)| {
+                volume
+                    .roles
+                    .iter()
+                    .any(|role| matches!(role, VolumeRole::Active | VolumeRole::Archive))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if let [index] = recording_indices.as_slice() {
+            named_volumes.volumes[*index].capacity_bytes = (next_storage.long_term_max_gb != 0)
+                .then(|| next_storage.long_term_max_gb.saturating_mul(GIBIBYTE_BYTES));
+        }
+    }
+    let old_thumbnail_mb = current_storage.event_thumbnail_max_bytes / MEBIBYTE_BYTES;
+    if next_storage.event_thumbnail_max_mb != old_thumbnail_mb {
+        let thumbnail_indices: Vec<_> = named_volumes
+            .volumes
+            .iter()
+            .enumerate()
+            .filter(|(_, volume)| volume.roles.contains(&VolumeRole::Thumbnail))
+            .map(|(index, _)| index)
+            .collect();
+        if let [index] = thumbnail_indices.as_slice() {
+            named_volumes.volumes[*index].capacity_bytes =
+                (next_storage.event_thumbnail_max_mb != 0).then(|| {
+                    next_storage
+                        .event_thumbnail_max_mb
+                        .saturating_mul(MEBIBYTE_BYTES)
+                });
+        }
+    }
+    for volume in &mut named_volumes.volumes {
+        if volume.minimum_free_bytes == old_policy.minimum_free_bytes {
+            volume.minimum_free_bytes = new_policy.minimum_free_bytes;
+        }
+        if volume.warning_free_bytes == old_policy.warning_free_bytes {
+            volume.warning_free_bytes = new_policy.warning_free_bytes;
+        }
+        if volume.critical_free_bytes == old_policy.critical_free_bytes {
+            volume.critical_free_bytes = new_policy.critical_free_bytes;
+        }
+    }
 }
 
 fn settings_recording_catalog_path(

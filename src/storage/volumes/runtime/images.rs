@@ -64,6 +64,12 @@ impl Manager {
         self.inner
             .catalog
             .volume_location(Request::ImageRetirementAcknowledged(job.operation))?;
+        let volume_id = self.inner.configuration.volumes[index].id.clone();
+        if self.thumbnail_hysteresis_active(&volume_id)
+            && let Err(error) = self.inspect_volume_retention(&volume_id, 0, true)
+        {
+            tracing::warn!(volume = %volume_id, %error, "thumbnail hysteresis follow-up deferred");
+        }
         Ok(true)
     }
 }

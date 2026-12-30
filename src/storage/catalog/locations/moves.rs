@@ -171,6 +171,14 @@ pub(super) async fn initialize(connection: &turso::Connection) -> anyhow::Result
             (),
         )
         .await?;
+    connection
+        .execute(
+            "CREATE INDEX IF NOT EXISTS storage_volume_move_unacked_object
+                ON storage_volume_moves(kind,object_id)
+                WHERE receipt_acknowledged = 0",
+            (),
+        )
+        .await?;
     Ok(())
 }
 
