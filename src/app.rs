@@ -989,13 +989,16 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         let _ = self.webrtc.end_remote_candidates(rtc_id);
     }
 
-    fn on_session_close(&self, session_id: &str) {
+    fn on_session_close(&self, session_id: &str, reason: Option<&str>) {
         let removed = self
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(session_id);
-        if let Some(rtc_id) = removed {
+        // "connected" detaches signaling only. Keep the WebRTC session alive.
+        if reason != Some("connected")
+            && let Some(rtc_id) = removed
+        {
             let _ = self.webrtc.close_api_session(rtc_id);
         }
     }

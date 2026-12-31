@@ -12,8 +12,9 @@ KeepPeek recorder, a viewer client, and a compatible relay service. Direct HTTP 
 - Clients send the bearer token in the `Authorization: Bearer <jwt>` HTTP header. Tokens are never
   passed in query parameters.
 - WebSocket upgrades negotiate `Sec-WebSocket-Protocol: keeppeek.signal.v1`.
-- Maximum frame size is 64 KiB. Maximum SDP payload is 32 KiB. Maximum ICE candidate string is
-  1 KiB. Each direction may send at most 64 candidates per session.
+- Maximum frame size is 64 KiB. Maximum wire SDP payload is 32 KiB. Maximum uncompressed SDP payload
+  is 256 KiB. Maximum ICE candidate string is 1 KiB. Each direction may send at most 64 candidates
+  per session.
 - Connections send keepalive pings every 35 seconds (recorder default, clamped `30..=45`). Dead
   links time out after 90 seconds.
 
@@ -54,25 +55,32 @@ are rejected.
 | `hello`            | Both         | Greeting with `role`, optional `nvr_id`, `server_time`, and optional `heartbeat_secs`.                 |
 | `ping`             | Both         | Application-level keepalive probe with monotonic `seq`.                                                |
 | `pong`             | Both         | Reply to `ping` echoing `seq`.                                                                         |
-| `session_open`     | App -> Relay | Opens a session with `session_id`, `nvr_id`, `sdp_offer`, and `e2e_auth`.                              |
+| `session_open`     | App -> Relay | Opens a session with `session_id`, `nvr_id`, `sdp_offer`, optional `sdp_encoding`, and `e2e_auth`.     |
 | `ice_config`       | Relay -> App | Delivers ephemeral STUN/TURN `ice_servers` and `expires_at` for the session.                           |
-| `session_incoming` | Relay -> NVR | Forwards `session_id`, `sdp_offer`, `ice_servers`, `expires_at`, and `e2e_auth` to the recorder.       |
-| `sdp_answer`       | NVR -> App   | Returns `session_id`, `sdp_answer`, and Ed25519 `nvr_sig` over the answer.                             |
+| `session_incoming` | Relay -> NVR | Forwards `session_id`, `sdp_offer`, optional `sdp_encoding`, `ice_servers`, `expires_at`, `e2e_auth`.  |
+| `sdp_answer`       | NVR -> App   | Returns `session_id`, `sdp_answer`, optional `sdp_encoding`, and Ed25519 `nvr_sig` over the answer.    |
 | `ice_candidate`    | Both         | Delivers one trickle ICE candidate (`session_id`, `candidate`, optional `sdp_mid`, `sdp_mline_index`). |
 | `ice_end`          | Both         | Signals end-of-candidates for `session_id`.                                                            |
-| `session_close`    | Both         | Ends negotiation (for example `reason: "connected"` or caller cancellation).                           |
+| `session_close`    | Both         | Ends negotiation. `reason: "connected"` detaches signaling while keeping WebRTC active.                |
 | `session_error`    | Both         | Reports a terminal `code`, optional `session_id`, and optional non-secret `message`.                   |
+
+`sdp_encoding` is optional on `session_open`, `session_incoming`, and `sdp_answer`. When omitted,
+the SDP string is plain UTF-8. When set to `"gzip+base64"`, the SDP string is standard Base64 of
+gzip-compressed UTF-8 SDP bytes. Receivers reject any other encoding value and cap decompressed SDP
+output at 256 KiB.
 
 ## End-to-end authentication
 
 Relayed sessions never rely on the relay to authenticate viewer commands or decrypt media.
 
 - The viewer attaches `e2e_auth: { key_id, ts, sig }` to `session_open`. `sig` is the Base64
-  Ed25519 signature over `"keeppeek.relay-offer.v1\0" || nvr_id || session_id || ts || sha256(sdp_offer)`.
-- The recorder verifies `e2e_auth` against a registered paired mobile Ed25519 public key and
-  enforces a ±60 second clock skew window **before** creating any WebRTC session or TURN allocation.
-- The recorder signs `sdp_answer` as `nvr_sig`, the Base64 Ed25519 signature over
-  `"keeppeek.relay-answer.v1\0" || nvr_id || session_id || sha256(sdp_answer)`.
+  Ed25519 signature over `"keeppeek.relay-offer.v1\0" || nvr_id || session_id || ts || sha256(sdp_offer)`
+  using the uncompressed plain UTF-8 SDP offer.
+- The recorder decodes the offer (bounded to 256 KiB uncompressed) and verifies `e2e_auth` against
+  a registered paired mobile Ed25519 public key with a ±60 second clock skew window **before**
+  creating any WebRTC session or TURN allocation.
+- The recorder signs the uncompressed plain UTF-8 `sdp_answer` as `nvr_sig`, the Base64 Ed25519
+  signature over `"keeppeek.relay-answer.v1\0" || nvr_id || session_id || sha256(sdp_answer)`.
 - All media and `control-channel` messages are end-to-end encrypted by WebRTC DTLS-SRTP.
 - Relayed sessions are classified as remote (`RelayRemote`) and are never treated as trusted local
   network clients.
