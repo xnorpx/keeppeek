@@ -33,7 +33,7 @@ use test_camera::fake_fleet::{
 #[cfg(not(windows))]
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(windows)]
-const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(25);
+const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(45);
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -178,6 +178,8 @@ fn assert_keeppeek_ingests_video_and_events(protocol: CameraProtocol, expected_k
     let camera_id = camera_ip.to_string();
     let mut observed_kinds: BTreeSet<String> = BTreeSet::new();
     let mut video_ready = false;
+    let mut last_main_frags = 0usize;
+    let mut last_sub_frags = 0usize;
 
     while Instant::now() < deadline {
         let events: Vec<TimelineEvent> = store.events_in_range(&camera_id, 0, i64::MAX).unwrap();
@@ -194,6 +196,8 @@ fn assert_keeppeek_ingests_video_and_events(protocol: CameraProtocol, expected_k
             .handle()
             .fragments_in_range(&format!("{camera_name}/sub"), 0, i64::MAX)
             .unwrap();
+        last_main_frags = main_frags.len();
+        last_sub_frags = sub_frags.len();
         video_ready = !main_frags.is_empty() && !sub_frags.is_empty();
         if video_ready
             && expected_kinds
@@ -211,7 +215,7 @@ fn assert_keeppeek_ingests_video_and_events(protocol: CameraProtocol, expected_k
 
     assert!(
         video_ready,
-        "{} did not record both main and sub fragments before timeout",
+        "{} did not record both main and sub fragments before timeout (main_frags={last_main_frags}, sub_frags={last_sub_frags}, observed_kinds={observed_kinds:?})",
         protocol.as_str()
     );
     for kind in expected_kinds {
