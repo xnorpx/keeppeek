@@ -451,6 +451,14 @@ mod tests {
     };
     use std::sync::Arc;
 
+    fn allocate_free_homekit_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(port >= 1024, "ephemeral port {port} below MIN_HOMEKIT_PORT");
+        port
+    }
+
     fn test_target(profile_identity: &str) -> HomeKitCameraTarget {
         HomeKitCameraTarget {
             profile_identity: profile_identity.to_owned(),
@@ -528,6 +536,7 @@ mod tests {
         assert!(!initial_json.contains("setup_uri"));
         assert!(!initial_json.contains("qr_svg"));
 
+        let homekit_port = allocate_free_homekit_port();
         let enable_req = proto::PutState {
             namespace: NAMESPACE.to_owned(),
             key: CONFIGURATION_KEY.to_owned(),
@@ -536,8 +545,8 @@ mod tests {
                 json_to_struct(serde_json::json!({
                     "enabled": true,
                     "bind": "127.0.0.1",
-                    "port_start": 41_100,
-                    "port_end": 41_120,
+                    "port_start": homekit_port,
+                    "port_end": homekit_port,
                     "profile": "legacy",
                     "cameras": {
                         profile_id: {
