@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-272dce66.js";
+            window.path_to_searchindex_js = "searchindex-8f9e50a2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -204,7 +204,7 @@
 <h2 id="how-automatic-updates-work"><a class="header" href="#how-automatic-updates-work">How automatic updates work</a></h2>
 <p>When supervised and enabled (<code>mode = "auto"</code>):</p>
 <ol>
-<li><strong>Scheduled polling:</strong> The supervisor waits <code>30 s</code> after startup, then checks GitHub Releases every <code>1 hour</code> using conditional <code>ETag</code> requests.</li>
+<li><strong>Scheduled polling:</strong> The supervisor waits <code>30 s</code> after startup. It then checks GitHub Releases every <code>5 minutes</code> on the <code>main</code> channel and every <code>1 hour</code> on the <code>release</code> channel using conditional <code>ETag</code> requests.</li>
 <li><strong>Immutable A/B staging:</strong> Compatible binaries download into a new content-addressed slot under <code>&lt;config_dir&gt;/supervisor/versions/&lt;slot_id&gt;/keeppeek[.exe]</code> without overwriting the running executable.</li>
 <li><strong>Readiness, probation, and rollback:</strong> On swap, the supervisor enforces a <code>30 s</code> readiness probe and a <code>5 s</code> probation window. If a new slot fails to start or crashes 3 times, the supervisor quarantines it and rolls back to the previous slot.</li>
 <li><strong>Fresh-installer gate:</strong> KeepPeek refuses unattended in-place swaps when <code>runner_protocol_version</code> increases or <code>min_supervisor_version</code> exceeds the installed supervisor. It also blocks swaps for an irreversible storage schema change or a major version boundary (<code>&gt;= 1.0.0</code>). <strong>About</strong> shows <strong>Installer required</strong> with the official download link.</li>
@@ -231,7 +231,7 @@
 <li><strong>Upstream or CI compromise (highest risk on <code>Master builds</code>):</strong>
 <ul>
 <li>Automatic updates trust whoever controls the signing key for your selected channel.</li>
-<li>CI builds and signs <code>Master builds</code> (<code>channel = "main"</code>) continuously, so the <code>main</code> signing key must exist online in GitHub Actions. If an attacker compromises the GitHub repository, <code>master</code> branch, or CI signing secret, a signed <code>main</code> binary installs within an hour without human review.</li>
+<li>CI builds and signs <code>Master builds</code> (<code>channel = "main"</code>) continuously, so the <code>main</code> signing key must exist online in GitHub Actions. If an attacker compromises the GitHub repository, <code>master</code> branch, or CI signing secret, a signed <code>main</code> binary installs within minutes without human review.</li>
 <li><code>Releases</code> (<code>channel = "release"</code>) reduces this exposure with an isolated release signing key and deliberate release cuts. It still runs new releases unattended once signed.</li>
 </ul>
 </li>
