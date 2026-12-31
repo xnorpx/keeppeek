@@ -126,6 +126,20 @@ struct NvrRefreshRequest<'a> {
     signature: String,
 }
 
+fn relay_https_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
 /// Claims a short-lived single-use pairing code over HTTPS using an Ed25519 signature.
 pub fn claim_pairing_code(
     service_origin: &str,
@@ -147,7 +161,8 @@ pub fn claim_pairing_code(
     };
     let endpoint = format!("{origin}/api/v1/relay/pairing/claim");
     let payload = serde_json::to_vec(&body)?;
-    let mut resp = ureq::post(&endpoint)
+    let mut resp = relay_https_agent()
+        .post(&endpoint)
         .header("content-type", "application/json")
         .send(&payload)?;
     let text = resp.body_mut().read_to_string()?;
@@ -175,7 +190,8 @@ pub fn refresh_nvr_tokens(
     };
     let endpoint = format!("{origin}/api/v1/relay/nvr/refresh");
     let payload = serde_json::to_vec(&body)?;
-    let mut resp = ureq::post(&endpoint)
+    let mut resp = relay_https_agent()
+        .post(&endpoint)
         .header("content-type", "application/json")
         .send(&payload)?;
     let text = resp.body_mut().read_to_string()?;
@@ -1565,7 +1581,8 @@ fn evaluate_turn_probe(
 pub fn run_turn_probe(service_origin: &str, bearer_jwt: &str) -> anyhow::Result<TurnProbeReport> {
     let origin = validate_service_origin(service_origin)?;
     let endpoint = format!("{origin}/api/v1/signal/ice-credentials");
-    let mut resp = ureq::post(&endpoint)
+    let mut resp = relay_https_agent()
+        .post(&endpoint)
         .header("accept", "application/json")
         .header("authorization", &format!("Bearer {}", bearer_jwt.trim()))
         .send_empty()?;
@@ -1619,6 +1636,22 @@ mod tests {
         assert!(report.quota_limited);
         assert_eq!(report.legs[0].status, TurnProbeLegStatus::Pass);
         assert_eq!(report.legs[2].status, TurnProbeLegStatus::Skipped);
+    }
+
+    #[test]
+    fn relay_https_agent_enables_native_tls_provider() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+        drop(listener);
+        let url = format!("https://127.0.0.1:{port}/api/v1/relay/pairing/claim");
+        let err = relay_https_agent()
+            .post(&url)
+            .send_empty()
+            .expect_err("closed localhost port must fail");
+        assert!(
+            matches!(err, ureq::Error::Io(_)),
+            "expected TCP connection error with NativeTls enabled, got {err:?}"
+        );
     }
 
     struct NoopHandler;
