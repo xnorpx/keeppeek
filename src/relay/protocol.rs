@@ -1,12 +1,17 @@
 //! Locked `v: 1` JSON signaling envelope for `keeppeek.signal.v1`.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
+use std::io::{Read as _, Write as _};
 
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const SIGNAL_SUBPROTOCOL: &str = "keeppeek.signal.v1";
 
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_SDP_BYTES: usize = 32 * 1024;
+pub const MAX_DECOMPRESSED_SDP_BYTES: usize = 256 * 1024;
+pub const SDP_ENCODING_GZIP_BASE64: &str = "gzip+base64";
 pub const MAX_CANDIDATE_BYTES: usize = 1024;
 pub const MAX_CANDIDATES_PER_DIRECTION: usize = 64;
 
@@ -65,6 +70,8 @@ pub enum SignalMessage {
         session_id: String,
         nvr_id: String,
         sdp_offer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sdp_encoding: Option<String>,
         e2e_auth: E2eAuth,
     },
     IceConfig {
@@ -77,6 +84,8 @@ pub enum SignalMessage {
         v: u8,
         session_id: String,
         sdp_offer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sdp_encoding: Option<String>,
         ice_servers: Vec<IceServerConfig>,
         expires_at: i64,
         e2e_auth: E2eAuth,
@@ -85,6 +94,8 @@ pub enum SignalMessage {
         v: u8,
         session_id: String,
         sdp_answer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sdp_encoding: Option<String>,
         nvr_sig: String,
     },
     IceCandidate {
@@ -156,17 +167,32 @@ impl SignalMessage {
         };
         anyhow::ensure!(v == PROTOCOL_VERSION, "unsupported signaling version {v}");
         match self {
-            Self::SessionOpen { sdp_offer, .. } | Self::SessionIncoming { sdp_offer, .. } => {
+            Self::SessionOpen {
+                sdp_offer,
+                sdp_encoding,
+                ..
+            }
+            | Self::SessionIncoming {
+                sdp_offer,
+                sdp_encoding,
+                ..
+            } => {
                 anyhow::ensure!(
                     !sdp_offer.is_empty() && sdp_offer.len() <= MAX_SDP_BYTES,
                     "SDP offer exceeds size limit"
                 );
+                validate_sdp_encoding(sdp_encoding.as_deref())?;
             }
-            Self::SdpAnswer { sdp_answer, .. } => {
+            Self::SdpAnswer {
+                sdp_answer,
+                sdp_encoding,
+                ..
+            } => {
                 anyhow::ensure!(
                     !sdp_answer.is_empty() && sdp_answer.len() <= MAX_SDP_BYTES,
                     "SDP answer exceeds size limit"
                 );
+                validate_sdp_encoding(sdp_encoding.as_deref())?;
             }
             Self::IceCandidate { candidate, .. } => {
                 anyhow::ensure!(
@@ -177,6 +203,64 @@ impl SignalMessage {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn validate_sdp_encoding(encoding: Option<&str>) -> anyhow::Result<()> {
+    match encoding {
+        None | Some(SDP_ENCODING_GZIP_BASE64) => Ok(()),
+        Some(other) => anyhow::bail!("unsupported sdp_encoding {other}"),
+    }
+}
+
+/// Compresses plain UTF-8 SDP with gzip and encodes the bytes with standard Base64.
+pub fn encode_sdp_gzip_base64(plain_sdp: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(!plain_sdp.is_empty(), "SDP payload is empty");
+    anyhow::ensure!(
+        plain_sdp.len() <= MAX_DECOMPRESSED_SDP_BYTES,
+        "SDP payload exceeds {MAX_DECOMPRESSED_SDP_BYTES} bytes"
+    );
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(plain_sdp.as_bytes())?;
+    let gz = encoder.finish()?;
+    let encoded = BASE64.encode(gz);
+    anyhow::ensure!(
+        encoded.len() <= MAX_SDP_BYTES,
+        "compressed SDP payload exceeds {MAX_SDP_BYTES} bytes"
+    );
+    Ok(encoded)
+}
+
+/// Decodes a wire SDP payload using `sdp_encoding` with a strict decompression cap.
+pub fn decode_sdp(wire_sdp: &str, sdp_encoding: Option<&str>) -> anyhow::Result<String> {
+    validate_sdp_encoding(sdp_encoding)?;
+    match sdp_encoding {
+        None => {
+            anyhow::ensure!(
+                !wire_sdp.is_empty() && wire_sdp.len() <= MAX_SDP_BYTES,
+                "SDP payload exceeds size limit"
+            );
+            Ok(wire_sdp.to_owned())
+        }
+        Some(SDP_ENCODING_GZIP_BASE64) => {
+            anyhow::ensure!(
+                !wire_sdp.is_empty() && wire_sdp.len() <= MAX_SDP_BYTES,
+                "compressed SDP payload exceeds size limit"
+            );
+            let gz_bytes = BASE64.decode(wire_sdp.trim())?;
+            let decoder = GzDecoder::new(&gz_bytes[..]);
+            let mut out = Vec::new();
+            decoder
+                .take((MAX_DECOMPRESSED_SDP_BYTES + 1) as u64)
+                .read_to_end(&mut out)?;
+            anyhow::ensure!(
+                out.len() <= MAX_DECOMPRESSED_SDP_BYTES,
+                "decompressed SDP exceeds {MAX_DECOMPRESSED_SDP_BYTES} bytes"
+            );
+            anyhow::ensure!(!out.is_empty(), "decompressed SDP is empty");
+            Ok(String::from_utf8(out)?)
+        }
+        Some(_) => anyhow::bail!("unsupported sdp_encoding"),
     }
 }
 
@@ -205,10 +289,38 @@ mod tests {
             v: 1,
             session_id: "sess-1".to_owned(),
             sdp_answer: "v=0\r\n".to_owned(),
+            sdp_encoding: None,
             nvr_sig: "c2ln".to_owned(),
         };
         let encoded = msg.encode_json().unwrap();
+        assert!(!encoded.contains("sdp_encoding"));
         assert_eq!(SignalMessage::decode_json(&encoded).unwrap(), msg);
+    }
+
+    #[test]
+    fn sdp_gzip_base64_roundtrips_and_rejects_bomb_and_unknown_encoding() {
+        let mut sdp = String::from("v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n");
+        for idx in 0..20 {
+            sdp.push_str(&format!(
+                "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n\
+                 a=mid:{idx}\r\na=recvonly\r\n\
+                 a=rtpmap:96 H264/90000\r\na=rtpmap:97 H265/90000\r\n"
+            ));
+        }
+        let encoded = encode_sdp_gzip_base64(&sdp).unwrap();
+        assert!(encoded.len() < MAX_SDP_BYTES);
+        assert_eq!(
+            decode_sdp(&encoded, Some(SDP_ENCODING_GZIP_BASE64)).unwrap(),
+            sdp
+        );
+        assert_eq!(decode_sdp("v=0\r\n", None).unwrap(), "v=0\r\n");
+        assert!(decode_sdp("v=0\r\n", Some("br+base64")).is_err());
+
+        let bomb_plain = "a".repeat(MAX_DECOMPRESSED_SDP_BYTES + 1);
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(bomb_plain.as_bytes()).unwrap();
+        let bomb_b64 = BASE64.encode(encoder.finish().unwrap());
+        assert!(decode_sdp(&bomb_b64, Some(SDP_ENCODING_GZIP_BASE64)).is_err());
     }
 
     #[test]

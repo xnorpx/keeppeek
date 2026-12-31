@@ -15,6 +15,7 @@ use url::Url;
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
 const OP_CONT: u8 = 0x0;
 const OP_TEXT: u8 = 0x1;
@@ -65,6 +66,16 @@ impl Write for WsStream {
     }
 }
 
+impl WsStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
+            #[cfg(test)]
+            Self::Plain(s) => s.set_read_timeout(timeout),
+        }
+    }
+}
+
 /// Bounded RFC 6455 client connection with `TCP_NODELAY` enabled.
 pub struct WsClient {
     stream: WsStream,
@@ -78,14 +89,11 @@ impl WsClient {
             .host_str()
             .ok_or_else(|| anyhow::anyhow!("signaling URL missing host"))?;
         let port = url.port_or_known_default().unwrap_or(443);
-        let addr = (host, port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("signaling host did not resolve"))?;
-        let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
+        let tcp = connect_tcp_prioritized_ipv4(host, port, CONNECT_TIMEOUT)?;
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(Duration::from_millis(500)))?;
-        tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // Keep full handshake timeout during TLS negotiation and HTTP 101 upgrade.
+        tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+        tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
         let connector = TlsConnector::new()?;
         let tls = connector.connect(host, tcp)?;
         let mut client = Self {
@@ -95,6 +103,7 @@ impl WsClient {
             .query()
             .map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
         client.handshake(host, &path, bearer_token)?;
+        client.stream.set_read_timeout(Some(POLL_READ_TIMEOUT))?;
         Ok(client)
     }
 
@@ -291,6 +300,37 @@ impl WsClient {
         self.stream.flush()?;
         Ok(())
     }
+}
+
+fn connect_tcp_prioritized_ipv4(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> anyhow::Result<TcpStream> {
+    let mut addrs: Vec<_> = (host, port).to_socket_addrs()?.collect();
+    anyhow::ensure!(!addrs.is_empty(), "signaling host did not resolve");
+    addrs.sort_by_key(|addr| addr.is_ipv6());
+    let deadline = std::time::Instant::now() + timeout;
+    let mut last_err = None;
+    for (idx, addr) in addrs.iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let per_addr = if idx + 1 < addrs.len() {
+            remaining.min(Duration::from_secs(5))
+        } else {
+            remaining
+        };
+        match TcpStream::connect_timeout(addr, per_addr) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.map_or_else(
+        || anyhow::anyhow!("signaling TCP connect timed out"),
+        Into::into,
+    ))
 }
 
 fn parse_close(payload: &[u8]) -> WsEvent {

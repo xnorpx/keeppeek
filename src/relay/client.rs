@@ -3,7 +3,7 @@
 use super::MAX_RELAY_SESSIONS;
 use super::protocol::{
     CLOSE_REVOKED, CLOSE_SUBSCRIPTION_INACTIVE, CLOSE_TOKEN_EXPIRED, E2eAuth, IceServerConfig,
-    PROTOCOL_VERSION, SignalMessage,
+    PROTOCOL_VERSION, SDP_ENCODING_GZIP_BASE64, SignalMessage, decode_sdp, encode_sdp_gzip_base64,
 };
 use super::security::{normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim};
 use super::ws::{WsClient, WsEvent};
@@ -217,7 +217,7 @@ pub trait RelaySessionHandler: Send + Sync + 'static {
         sdp_m_line_index: Option<u16>,
     );
     fn on_remote_ice_end(&self, session_id: &str);
-    fn on_session_close(&self, session_id: &str);
+    fn on_session_close(&self, session_id: &str, reason: Option<&str>);
     fn active_session_count(&self) -> u32;
 }
 
@@ -522,7 +522,8 @@ fn run_relay_loop(
             Ok(mut ws) => {
                 backoff_ms = BACKOFF_INITIAL_MS;
                 mark_connected(&status);
-                drive_connected_tunnel(
+                tracing::info!(nvr_id, "remote relay signaling tunnel connected");
+                let code = drive_connected_tunnel(
                     &mut ws,
                     nvr_id,
                     keepalive_secs,
@@ -532,9 +533,12 @@ fn run_relay_loop(
                     &status,
                     &reload,
                     &shutdown,
-                )
+                );
+                tracing::warn!(nvr_id, close_code = ?code, "remote relay signaling tunnel closed");
+                code
             }
             Err(err) => {
+                tracing::warn!(nvr_id, error = %err, "remote relay signaling connect failed");
                 record_error(&status, &err.to_string());
                 None
             }
@@ -687,6 +691,7 @@ fn handle_signal_message(
         SignalMessage::SessionIncoming {
             session_id,
             sdp_offer,
+            sdp_encoding,
             ice_servers,
             e2e_auth,
             ..
@@ -695,19 +700,35 @@ fn handle_signal_message(
                 send_session_error(ws, &session_id, "unavailable", "recorder key missing");
                 return;
             };
+            let plain_offer = match decode_sdp(&sdp_offer, sdp_encoding.as_deref()) {
+                Ok(sdp) => sdp,
+                Err(err) => {
+                    send_session_error(ws, &session_id, "invalid_sdp", &err.to_string());
+                    return;
+                }
+            };
             match handler.on_incoming_offer(
                 session_id.clone(),
-                sdp_offer,
+                plain_offer,
                 ice_servers,
                 e2e_auth,
                 out_tx.clone(),
             ) {
-                Ok(sdp_answer) => {
-                    let nvr_sig = sign_answer(kp, nvr_id, &session_id, &sdp_answer);
+                Ok(plain_answer) => {
+                    // Sign the plain UTF-8 SDP before gzip+base64 wire encoding.
+                    let nvr_sig = sign_answer(kp, nvr_id, &session_id, &plain_answer);
+                    let encoded_answer = match encode_sdp_gzip_base64(&plain_answer) {
+                        Ok(encoded) => encoded,
+                        Err(err) => {
+                            send_session_error(ws, &session_id, "answer_encode", &err.to_string());
+                            return;
+                        }
+                    };
                     let resp = SignalMessage::SdpAnswer {
                         v: PROTOCOL_VERSION,
                         session_id,
-                        sdp_answer,
+                        sdp_answer: encoded_answer,
+                        sdp_encoding: Some(SDP_ENCODING_GZIP_BASE64.to_owned()),
                         nvr_sig,
                     };
                     if let Ok(json) = resp.encode_json() {
@@ -730,7 +751,9 @@ fn handle_signal_message(
             sdp_mline_index,
         ),
         SignalMessage::IceEnd { session_id, .. } => handler.on_remote_ice_end(&session_id),
-        SignalMessage::SessionClose { session_id, .. } => handler.on_session_close(&session_id),
+        SignalMessage::SessionClose {
+            session_id, reason, ..
+        } => handler.on_session_close(&session_id, reason.as_deref()),
         _ => {}
     }
 }
@@ -1679,11 +1702,170 @@ mod tests {
 
         fn on_remote_ice_end(&self, _session_id: &str) {}
 
-        fn on_session_close(&self, _session_id: &str) {}
+        fn on_session_close(&self, _session_id: &str, _reason: Option<&str>) {}
 
         fn active_session_count(&self) -> u32 {
             0
         }
+    }
+
+    #[test]
+    fn handle_signal_message_decodes_gzip_offer_signs_plain_answer_and_forwards_close_reason() {
+        use ed25519_dalek::{Signature, Verifier as _};
+        use sha2::{Digest as _, Sha256};
+        use std::net::TcpListener;
+
+        struct RecordingHandler {
+            seen_offer: Mutex<Option<String>>,
+            seen_close_reason: Mutex<Option<Option<String>>>,
+        }
+
+        impl RelaySessionHandler for RecordingHandler {
+            fn on_incoming_offer(
+                &self,
+                _session_id: String,
+                sdp_offer: String,
+                _ice_servers: Vec<IceServerConfig>,
+                _e2e_auth: E2eAuth,
+                _candidate_tx: std::sync::mpsc::Sender<SignalMessage>,
+            ) -> anyhow::Result<String> {
+                *self.seen_offer.lock().unwrap() = Some(sdp_offer);
+                Ok("v=0\r\na=answer\r\n".to_owned())
+            }
+            fn on_remote_candidate(
+                &self,
+                _session_id: &str,
+                _candidate: &str,
+                _sdp_mid: Option<&str>,
+                _sdp_m_line_index: Option<u16>,
+            ) {
+            }
+            fn on_remote_ice_end(&self, _session_id: &str) {}
+            fn on_session_close(&self, _session_id: &str, reason: Option<&str>) {
+                *self.seen_close_reason.lock().unwrap() = Some(reason.map(str::to_owned));
+            }
+            fn active_session_count(&self) -> u32 {
+                0
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut b = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                sock.read_exact(&mut b).unwrap();
+                req.push(b[0]);
+            }
+            let text = String::from_utf8(req).unwrap();
+            let key = text
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| v.trim())
+                })
+                .unwrap();
+            let accept = super::super::ws::compute_accept_key(key);
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+            sock.flush().unwrap();
+            // Read one masked client text frame.
+            let mut hdr = [0u8; 2];
+            sock.read_exact(&mut hdr).unwrap();
+            let len = match hdr[1] & 0x7F {
+                126 => {
+                    let mut ext = [0u8; 2];
+                    sock.read_exact(&mut ext).unwrap();
+                    usize::from(u16::from_be_bytes(ext))
+                }
+                n => usize::from(n),
+            };
+            let mut mask = [0u8; 4];
+            sock.read_exact(&mut mask).unwrap();
+            let mut payload = vec![0u8; len];
+            sock.read_exact(&mut payload).unwrap();
+            for (i, byte) in payload.iter_mut().enumerate() {
+                *byte ^= mask[i & 3];
+            }
+            tx.send(String::from_utf8(payload).unwrap()).unwrap();
+        });
+
+        let url = Url::parse(&format!("ws://{addr}/api/v1/signal/nvr")).unwrap();
+        let mut ws = WsClient::connect_plain_for_test(&url, "tok").unwrap();
+        let (kp, _, _) = super::super::security::load_or_generate_ed25519_keypair(None).unwrap();
+        let handler = RecordingHandler {
+            seen_offer: Mutex::new(None),
+            seen_close_reason: Mutex::new(None),
+        };
+        let (out_tx, _) = std::sync::mpsc::channel();
+        let plain_offer = "v=0\r\na=offer\r\n".repeat(40);
+        let offer_msg = SignalMessage::SessionIncoming {
+            v: PROTOCOL_VERSION,
+            session_id: "sess-gz".to_owned(),
+            sdp_offer: encode_sdp_gzip_base64(&plain_offer).unwrap(),
+            sdp_encoding: Some(SDP_ENCODING_GZIP_BASE64.to_owned()),
+            ice_servers: Vec::new(),
+            expires_at: 1_765_678_900,
+            e2e_auth: E2eAuth {
+                key_id: "k1".to_owned(),
+                ts: 1_765_678_900,
+                sig: "c2ln".to_owned(),
+            },
+        };
+        handle_signal_message(&mut ws, "nvr-1", Some(&kp), &handler, &out_tx, offer_msg);
+        assert_eq!(
+            handler.seen_offer.lock().unwrap().as_deref(),
+            Some(plain_offer.as_str())
+        );
+
+        let wire_answer = rx.recv().unwrap();
+        let SignalMessage::SdpAnswer {
+            sdp_answer,
+            sdp_encoding,
+            nvr_sig,
+            ..
+        } = SignalMessage::decode_json(&wire_answer).unwrap()
+        else {
+            panic!("expected SdpAnswer");
+        };
+        assert_eq!(sdp_encoding.as_deref(), Some(SDP_ENCODING_GZIP_BASE64));
+        let plain_answer = decode_sdp(&sdp_answer, sdp_encoding.as_deref()).unwrap();
+        assert_eq!(plain_answer, "v=0\r\na=answer\r\n");
+
+        let sig_bytes: [u8; 64] = BASE64.decode(nvr_sig).unwrap().try_into().unwrap();
+        let mut signed = Vec::new();
+        signed.extend_from_slice(super::super::security::RELAY_ANSWER_DOMAIN);
+        signed.extend_from_slice(b"nvr-1");
+        signed.extend_from_slice(b"sess-gz");
+        signed.extend_from_slice(&Sha256::digest(plain_answer.as_bytes()));
+        kp.verifying_key()
+            .verify(&signed, &Signature::from_bytes(&sig_bytes))
+            .unwrap();
+
+        handle_signal_message(
+            &mut ws,
+            "nvr-1",
+            Some(&kp),
+            &handler,
+            &out_tx,
+            SignalMessage::SessionClose {
+                v: PROTOCOL_VERSION,
+                session_id: "sess-gz".to_owned(),
+                reason: Some("connected".to_owned()),
+            },
+        );
+        assert_eq!(
+            *handler.seen_close_reason.lock().unwrap(),
+            Some(Some("connected".to_owned()))
+        );
+        server.join().unwrap();
     }
 
     #[test]
