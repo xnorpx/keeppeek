@@ -7,6 +7,7 @@ type WorkflowJob = {
 	if?: string;
 	needs?: string | string[];
 	'runs-on'?: string | string[];
+	'continue-on-error'?: boolean | string;
 	strategy?: {
 		matrix?: Record<string, unknown>;
 	};
@@ -311,25 +312,55 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 	});
 
 	it('keeps PR required Linux and Windows gates independent of post-merge macOS runners', () => {
+		const toNeeds = (job?: WorkflowJob) =>
+			Array.isArray(job?.needs) ? job.needs : job?.needs ? [job.needs] : [];
+
 		const ci = Bun.YAML.parse(
 			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
 		) as WorkflowDocument;
-		expect(ci.jobs?.macos?.if).toBe("github.event_name == 'push'");
+		expect(ci.jobs?.macos).toBeUndefined();
 		expect(ci.jobs?.['rust-test-windows-main']?.if).toBe("github.event_name == 'push'");
 		const gate = ci.jobs?.['rust-compatibility-gate'];
-		const gateNeeds = Array.isArray(gate?.needs) ? gate.needs : gate?.needs ? [gate.needs] : [];
-		expect(gateNeeds).not.toContain('macos');
+		expect(toNeeds(gate)).not.toContain('macos');
 		expect(gate?.strategy?.matrix?.os).toEqual(['ubuntu-latest', 'windows-latest']);
 		expect(ci.jobs?.['ui-unit-bun']).toBeUndefined();
-		const mainGateNeeds = ci.jobs?.['main-release-gate']?.needs;
-		expect(Array.isArray(mainGateNeeds) ? mainGateNeeds : []).toContain('macos');
-		expect(Array.isArray(mainGateNeeds) ? mainGateNeeds : []).toContain('rust-test-windows-main');
+		const mainReleaseGateNeeds = toNeeds(ci.jobs?.['main-release-gate']);
+		expect(mainReleaseGateNeeds).not.toContain('macos');
+		expect(mainReleaseGateNeeds).toContain('rust-test-windows-main');
 
 		const mainWorkflow = Bun.YAML.parse(
 			readFileSync(resolve(workflowsDir, 'main.yml'), 'utf8')
 		) as WorkflowDocument;
-		expect(String(mainWorkflow.jobs?.['macos-ui-e2e']?.if ?? '')).toContain(
+		expect(mainWorkflow.jobs?.['macos-ui-e2e']).toBeUndefined();
+		expect(toNeeds(mainWorkflow.jobs?.['main-gate'])).not.toContain('macos-ui-e2e');
+
+		const macosCiWorkflow = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'macos-ci.yml'), 'utf8')
+		) as WorkflowDocument;
+		expect(macosCiWorkflow.jobs?.macos?.['runs-on']).toBe('macos-latest');
+		expect(String(macosCiWorkflow.jobs?.macos?.if ?? '')).toContain(
 			"github.event.schedule == '17 6 * * *'"
+		);
+
+		const releaseWorkflow = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'release.yml'), 'utf8')
+		) as WorkflowDocument;
+		const releaseBuildInclude = (releaseWorkflow.jobs?.build?.strategy?.matrix?.include ??
+			[]) as Array<Record<string, unknown>>;
+		expect(
+			releaseBuildInclude.some(
+				(entry) => entry.platform === 'macos-aarch64' || entry.os === 'macos-latest'
+			)
+		).toBe(false);
+		expect(toNeeds(releaseWorkflow.jobs?.['windows-signing'])).not.toContain('build-macos');
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-manifests'])).not.toContain('build-macos');
+		expect(releaseWorkflow.jobs?.['build-macos']?.['runs-on']).toBe('macos-latest');
+		expect(releaseWorkflow.jobs?.['build-macos']?.['continue-on-error']).toBe(true);
+		const macosManifestJob = releaseWorkflow.jobs?.['publish-macos-manifest'];
+		expect(macosManifestJob?.['continue-on-error']).toBe(true);
+		expect(toNeeds(macosManifestJob)).toContain('build-macos');
+		expect(String(macosManifestJob?.if ?? '')).toContain(
+			"needs.build-macos.outputs.uploaded == 'true'"
 		);
 	});
 
