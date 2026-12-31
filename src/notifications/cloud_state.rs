@@ -1204,9 +1204,12 @@ fn try_claim_pending(
     Ok(Some(attempt))
 }
 
-fn clear_credential_rejected(runtime: &mut PersistedCloudRuntime) {
+const fn clear_credential_rejected(runtime: &mut PersistedCloudRuntime) {
     runtime.pacing.credential_rejected = false;
-    if runtime.pacing.last_failure == CloudFailureCode::CredentialRejected {
+    if matches!(
+        runtime.pacing.last_failure,
+        CloudFailureCode::CredentialRejected | CloudFailureCode::Expired
+    ) {
         runtime.pacing.last_failure = CloudFailureCode::None;
     }
 }
@@ -1734,5 +1737,51 @@ mod bounded_json_body_serde {
             ));
         }
         Ok(decoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_pairing_clears_expired_and_credential_rejected() {
+        let mut runtime = PersistedCloudRuntime::default();
+        runtime.pacing.credential_rejected = true;
+        runtime.pacing.last_failure = CloudFailureCode::Expired;
+        clear_credential_rejected(&mut runtime);
+        assert!(!runtime.pacing.credential_rejected);
+        assert_eq!(runtime.pacing.last_failure, CloudFailureCode::None);
+
+        let dir = std::env::temp_dir().join(format!(
+            "keeppeek-cloud-state-expired-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = CloudStateStore::open(&dir.join("cloud.db"), 10_000).unwrap();
+        let old_identity = PairingIdentity {
+            service_origin: "https://keeppeek.app".to_owned(),
+            nvr_id: [1; 16],
+            signing_key_version: 0,
+            signing_key_ref: None,
+            relay_token_ref: Some("{secret:KEEPPEEK_PUSH_RELAY_TOKEN}".to_owned()),
+            credential_fingerprint: Some([2; 32]),
+        };
+        let new_identity = PairingIdentity {
+            credential_fingerprint: Some([3; 32]),
+            ..old_identity.clone()
+        };
+        store.reconcile_pairing(Some(old_identity), 10_000).unwrap();
+        {
+            let mut guard = store.lock_inner();
+            guard.runtime.pacing.last_failure = CloudFailureCode::Expired;
+            guard.runtime.pacing.credential_rejected = true;
+        }
+        assert!(store.reconcile_pairing(Some(new_identity), 11_000).unwrap());
+        let status = store.status_snapshot(true, true, 11_000);
+        assert_eq!(status.state, CloudState::Ready);
+        assert_eq!(status.last_failure, CloudFailureCode::None);
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

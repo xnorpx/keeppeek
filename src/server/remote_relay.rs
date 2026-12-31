@@ -21,7 +21,6 @@ use crate::{
     },
 };
 use std::path::Path;
-use uuid::Uuid;
 
 use super::{ApiPrincipal, ControlCommandError, ServerState};
 
@@ -207,16 +206,23 @@ fn redeem_pairing_code(
             .config_update
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let settings = load_current_settings(config_path)?;
+        let cfg = config::load_config(config_path).map_err(|error| {
+            ControlCommandError::new(
+                proto::ErrorCode::Internal,
+                500,
+                format!("failed to load configuration: {error}"),
+            )
+        })?;
         let secrets = config::load_secrets(config_path).unwrap_or_default();
         let existing_key = secrets.get(DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
         let (kp, priv_b64, pub_b64) =
             load_or_generate_ed25519_keypair(existing_key).map_err(|e| {
                 ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string())
             })?;
-        let nvr_id = settings
-            .nvr_id
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let nvr_id = crate::relay::resolve_pairing_nvr_id(
+            cfg.remote_relay.nvr_id.as_deref(),
+            cfg.cloud_notifications.nvr_id.as_deref(),
+        );
         (nvr_id, kp, priv_b64, pub_b64)
     };
     let claim = claim_pairing_code(
@@ -250,30 +256,34 @@ fn commit_pairing_claim(
     claim: &PairingClaimResponse,
     priv_b64: &str,
 ) -> Result<Settings, ControlCommandError> {
-    let _guard = state
-        .config_update
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut settings = load_current_settings(config_path)?;
-    let secrets_path = config::secrets_path(config_path);
-    secrets_store::set_secret_entry_locked(
-        &secrets_path,
-        DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
-        priv_b64,
-    )
-    .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
-    secrets_store::set_secret_entry_locked(
-        &secrets_path,
-        DEFAULT_RELAY_TOKEN_SECRET_KEY,
-        claim.signal_token.as_str(),
-    )
-    .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
-    settings.enabled = true;
-    settings.nvr_id = Some(claim.nvr_id.clone());
-    settings.relay_token = Some(default_relay_token_ref());
-    settings.nvr_ed25519_key = Some(default_nvr_ed25519_key_ref());
-    settings.revision = settings.revision.saturating_add(1);
-    persist_settings(config_path, &settings)?;
+    let settings = {
+        let _guard = state
+            .config_update
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut settings = load_current_settings(config_path)?;
+        let secrets_path = config::secrets_path(config_path);
+        secrets_store::set_secret_entry_locked(
+            &secrets_path,
+            DEFAULT_NVR_ED25519_KEY_SECRET_KEY,
+            priv_b64,
+        )
+        .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
+        secrets_store::set_secret_entry_locked(
+            &secrets_path,
+            DEFAULT_RELAY_TOKEN_SECRET_KEY,
+            claim.signal_token.as_str(),
+        )
+        .map_err(|e| ControlCommandError::new(proto::ErrorCode::Internal, 500, e.to_string()))?;
+        settings.enabled = true;
+        settings.nvr_id = Some(claim.nvr_id.clone());
+        settings.relay_token = Some(default_relay_token_ref());
+        settings.nvr_ed25519_key = Some(default_nvr_ed25519_key_ref());
+        settings.revision = settings.revision.saturating_add(1);
+        persist_settings(config_path, &settings)?;
+        settings
+    };
+    // Release config_update before register_paired_mobile_ed25519_key locks it again.
     if let Some(app_pubkey) = claim
         .app_pubkey_ed25519
         .as_deref()
@@ -375,6 +385,7 @@ mod tests {
     use crate::webrtc::WebRtc;
     use std::collections::HashMap;
     use std::time::Duration;
+    use uuid::Uuid;
 
     struct TempConfigDir(std::path::PathBuf);
 
@@ -401,7 +412,7 @@ mod tests {
 
     fn test_state(config_path: &Path) -> ServerState {
         let cfg = config::load_config(config_path).unwrap();
-        ServerState::new(
+        let mut state = ServerState::new(
             &cfg,
             &HashMap::new(),
             &HashMap::new(),
@@ -409,7 +420,14 @@ mod tests {
             RecordingDemand::new(Duration::from_secs(5)),
             WebRtc::new(),
         )
-        .with_camera_config_path(config_path.to_path_buf())
+        .with_camera_config_path(config_path.to_path_buf());
+        state.access_manager = crate::access::AccessManager::open_with_config_update(
+            config_path,
+            crate::access::AccessKey::unset(),
+            state.config_update.clone(),
+        )
+        .unwrap();
+        state
     }
 
     #[test]
@@ -601,5 +619,22 @@ mod tests {
             .access_manager()
             .paired_mobile_pubkey(&expected_key_id, nvr_id, now_ms);
         assert_eq!(stored.as_deref(), Some(app_pub_bytes.as_slice()));
+        let loaded = config::load_config(&config_path).unwrap();
+        assert!(loaded.remote_relay.enabled);
+        assert_eq!(loaded.remote_relay.nvr_id.as_deref(), Some(nvr_id));
+    }
+
+    #[test]
+    fn resolve_pairing_nvr_id_reuses_cloud_notifications_id() {
+        assert_eq!(
+            crate::relay::resolve_pairing_nvr_id(Some("relay-id"), Some("cloud-id")),
+            "relay-id"
+        );
+        assert_eq!(
+            crate::relay::resolve_pairing_nvr_id(None, Some("  cloud-id  ")),
+            "cloud-id"
+        );
+        let generated = crate::relay::resolve_pairing_nvr_id(None, None);
+        assert!(Uuid::parse_str(&generated).is_ok());
     }
 }

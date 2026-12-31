@@ -1195,7 +1195,9 @@ fn tamper_proof_jwt_expiry_blocks_outbound_calls_and_rotation_recovers() {
             now_ms + 1_000,
         )
         .unwrap();
-    assert_eq!(cloud.status(now_ms + 1_000).state, CloudState::Ready);
+    let rotated_status = cloud.status(now_ms + 1_000);
+    assert_eq!(rotated_status.state, CloudState::Ready);
+    assert_eq!(rotated_status.last_failure, CloudFailureCode::None);
     assert!(cloud.send_test_signal(now_ms + 1_000).unwrap().accepted);
     assert_eq!(transport.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
