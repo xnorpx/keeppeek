@@ -397,6 +397,43 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		}
 	});
 
+	it('builds only shipped release binaries without tests in release.yml and passes --repo without checkout', () => {
+		const releaseWorkflow = Bun.YAML.parse(
+			readFileSync(resolve(workflowsDir, 'release.yml'), 'utf8')
+		) as WorkflowDocument;
+		const forbiddenTestCommands =
+			/\b(?:cargo\s+test|cargo\s+nextest|bun\s+test|vitest|playwright|pytest)\b/;
+
+		for (const [jobId, job] of Object.entries(releaseWorkflow.jobs ?? {})) {
+			const steps = job.steps ?? [];
+			const hasCheckout = steps.some((step) => step.uses?.startsWith('actions/checkout@'));
+			for (const step of steps) {
+				const script = step.run ?? '';
+				expect(script, `release.yml:${jobId} must not run tests during release builds`).not.toMatch(
+					forbiddenTestCommands
+				);
+				for (const line of script.split('\n')) {
+					if (/\bcargo\s+build\b/.test(line)) {
+						expect(line, `release.yml:${jobId} must build with --release`).toContain('--release');
+					}
+				}
+				if (!hasCheckout && script.includes('gh release ')) {
+					const releaseCommands = script
+						.replace(/\\\n\s*/g, ' ')
+						.split('\n')
+						.filter((line) => /\bgh\s+release\s+(?:download|upload)\b/.test(line));
+					expect(releaseCommands.length).toBeGreaterThan(0);
+					for (const command of releaseCommands) {
+						expect(
+							command,
+							`release.yml:${jobId} calls gh release without checkout and must pass --repo "$GITHUB_REPOSITORY"`
+						).toContain('--repo "$GITHUB_REPOSITORY"');
+					}
+				}
+			}
+		}
+	});
+
 	it('restricts realtime and duplicate cross-platform jobs to post-merge push runs gated by main-release-gate', () => {
 		const ci = Bun.YAML.parse(
 			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
