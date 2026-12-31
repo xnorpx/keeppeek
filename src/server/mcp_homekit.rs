@@ -403,6 +403,14 @@ mod tests {
         serde_json::from_slice(&buf).unwrap()
     }
 
+    fn allocate_free_homekit_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(port >= 1024, "ephemeral port {port} below MIN_HOMEKIT_PORT");
+        port
+    }
+
     #[test]
     fn mcp_get_and_manage_homekit_enforce_roles_writes_revision_and_zero_secrets() {
         let dir =
@@ -527,6 +535,7 @@ mod tests {
         assert_eq!(ro_write["error"]["code"], ERROR_FORBIDDEN);
 
         // Configure by camera_name with optimistic concurrency and verify live startup + zero secrets.
+        let homekit_port = allocate_free_homekit_port();
         let updated = read_json(handle_request(
             &post_mcp(
                 &json!({
@@ -540,8 +549,8 @@ mod tests {
                             "expected_revision":0,
                             "enabled":true,
                             "bind":"127.0.0.1",
-                            "port_start":41_200,
-                            "port_end":41_220,
+                            "port_start":homekit_port,
+                            "port_end":homekit_port,
                             "cameras":[{
                                 "camera":"front door",
                                 "enabled":true,
@@ -566,7 +575,11 @@ mod tests {
             updated_val["configuration"]["cameras"][profile_id]["name"],
             "Porch Cam"
         );
-        assert_eq!(updated_val["status"]["cameras"][0]["state"], "running");
+        assert_eq!(
+            updated_val["status"]["cameras"][0]["state"], "running",
+            "unexpected HomeKit camera status: {}",
+            updated_val["status"]["cameras"][0]
+        );
 
         let secret_reveal = service.handle().reveal_setup_payload(profile_id).unwrap();
         let serialized = updated.to_string();
