@@ -358,11 +358,14 @@ fn handle_command(
         UpdateCommand::ReloadPolicy { request_id } => {
             let prev_mode = ctx.update_shared.snapshot().policy.mode;
             let policy = ctx.reload_policy_from_disk();
+            let core_snap = ctx.core_shared.snapshot();
+            let channel = policy.effective_remote_channel(core_snap.running_slot.as_ref());
             ctx.core_shared.complete_control_without_restart(request_id);
             *next_periodic = schedule_after_policy_reload(
                 &ctx.config,
                 prev_mode,
                 policy.mode,
+                channel,
                 *next_periodic,
                 *backoff_until,
             );
@@ -374,12 +377,15 @@ fn handle_command(
             let prev_mode = ctx.update_shared.snapshot().policy.mode;
             let policy = ctx.reload_policy_from_disk();
             let core_snap = ctx.core_shared.snapshot();
+            let effective_channel =
+                policy.effective_remote_channel(core_snap.running_slot.as_ref());
             if is_phase_busy_for_update(core_snap.phase) || has_probation_pending(&ctx.store) {
                 record_update_error(ctx, UPDATE_IN_PROGRESS_RETRY_MSG.to_owned(), request_id);
                 *next_periodic = schedule_after_policy_reload(
                     &ctx.config,
                     prev_mode,
                     policy.mode,
+                    effective_channel,
                     *next_periodic,
                     *backoff_until,
                 );
@@ -410,15 +416,21 @@ fn run_periodic_tick(
         return;
     }
     let core_snap = ctx.core_shared.snapshot();
+    let effective_channel = policy.effective_remote_channel(core_snap.running_slot.as_ref());
     if (is_phase_busy_for_update(core_snap.phase) || has_probation_pending(&ctx.store))
         && policy.mode == UpdatePolicyMode::Auto
     {
-        *next_periodic =
-            Some(Instant::now() + ctx.config.check_interval.min(Duration::from_secs(30)));
+        *next_periodic = Some(
+            Instant::now()
+                + ctx
+                    .config
+                    .check_interval_for_channel(effective_channel)
+                    .min(Duration::from_secs(30)),
+        );
         return;
     }
-    let Some(channel) = policy.effective_remote_channel(core_snap.running_slot.as_ref()) else {
-        *next_periodic = Some(Instant::now() + ctx.config.check_interval);
+    let Some(channel) = effective_channel else {
+        *next_periodic = Some(Instant::now() + ctx.config.check_interval_for_channel(None));
         return;
     };
     let behavior = match policy.mode {
@@ -443,7 +455,8 @@ fn update_backoff_after_cycle(
     consecutive_errors: &mut u32,
     backoff_until: &mut Option<Instant>,
 ) {
-    let mode = ctx.update_shared.snapshot().policy.mode;
+    let policy = ctx.update_shared.snapshot().policy;
+    let mode = policy.mode;
     match result {
         Ok(()) => {
             *consecutive_errors = 0;
@@ -451,7 +464,9 @@ fn update_backoff_after_cycle(
             *next_periodic = if mode == UpdatePolicyMode::Manual {
                 schedule_manual_policy_poll(&ctx.config)
             } else {
-                Some(Instant::now() + ctx.config.check_interval)
+                let core_snap = ctx.core_shared.snapshot();
+                let channel = policy.effective_remote_channel(core_snap.running_slot.as_ref());
+                Some(Instant::now() + ctx.config.check_interval_for_channel(channel))
             };
         }
         Err(()) => {
@@ -769,6 +784,7 @@ fn schedule_after_policy_reload(
     config: &AutoUpdateConfig,
     prev_mode: UpdatePolicyMode,
     next_mode: UpdatePolicyMode,
+    channel: Option<UpdateChannel>,
     current_deadline: Option<Instant>,
     backoff_until: Option<Instant>,
 ) -> Option<Instant> {
@@ -780,7 +796,8 @@ fn schedule_after_policy_reload(
             if prev_mode == UpdatePolicyMode::Manual {
                 Some(backoff_until.filter(|&until| until > now).unwrap_or(now))
             } else {
-                Some(current_deadline.unwrap_or(now + config.check_interval))
+                let max_deadline = now + config.check_interval_for_channel(channel);
+                Some(current_deadline.map_or(max_deadline, |deadline| deadline.min(max_deadline)))
             }
         }
     }
@@ -822,4 +839,51 @@ pub fn load_initial_policy(config: &AutoUpdateConfig) -> UpdatePolicy {
                 }
             },
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_interval_for_channel_uses_five_minutes_for_main_and_one_hour_for_release() {
+        let mut config = AutoUpdateConfig::default();
+        assert_eq!(
+            config.check_interval_for_channel(Some(UpdateChannel::Main)),
+            Duration::from_secs(5 * 60)
+        );
+        assert_eq!(
+            config.check_interval_for_channel(Some(UpdateChannel::Release)),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            config.check_interval_for_channel(None),
+            Duration::from_secs(3_600)
+        );
+
+        config.check_interval = Duration::from_millis(40);
+        assert_eq!(
+            config.check_interval_for_channel(Some(UpdateChannel::Main)),
+            Duration::from_millis(40)
+        );
+    }
+
+    #[test]
+    fn schedule_after_policy_reload_caps_notify_deadline_for_main_channel() {
+        let config = AutoUpdateConfig::default();
+        let before = Instant::now();
+        let far_deadline = before + Duration::from_secs(50 * 60);
+        let next = schedule_after_policy_reload(
+            &config,
+            UpdatePolicyMode::Notify,
+            UpdatePolicyMode::Notify,
+            Some(UpdateChannel::Main),
+            Some(far_deadline),
+            None,
+        )
+        .expect("notify reload must schedule a deadline");
+        let after = Instant::now();
+        assert!(next <= after + Duration::from_secs(5 * 60));
+        assert!(next >= before + Duration::from_secs(5 * 60));
+    }
 }

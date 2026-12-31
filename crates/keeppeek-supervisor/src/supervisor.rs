@@ -42,7 +42,7 @@ use crate::slots::{
 use crate::updater::{
     AutoUpdateHandle, SharedUpdateState, UpdaterSpawnArgs, load_initial_policy, spawn_auto_updater,
 };
-use crate::version::{ReleaseVersion, SlotId, current_supervisor_version};
+use crate::version::{ReleaseVersion, SlotId, UpdateChannel, current_supervisor_version};
 
 /// Default maximum wait for a child executable to signal readiness (30 seconds).
 pub const DEFAULT_READINESS_TIMEOUT_MS: u64 = 30_000;
@@ -106,6 +106,9 @@ pub const DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS: u64 = 30;
 /// Default interval between periodic background update checks (1 hour).
 pub const DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS: u64 = 3_600;
 
+/// Default interval between periodic background update checks on the `main` channel (5 minutes).
+pub const DEFAULT_AUTO_UPDATE_MAIN_CHECK_INTERVAL_SECS: u64 = 5 * 60;
+
 /// Default local-only disk policy re-read interval while in `manual` mode (60 seconds).
 ///
 /// Heals any missed `ReloadPolicy` IPC without performing any network requests in `manual` mode.
@@ -167,8 +170,10 @@ pub struct AutoUpdateConfig {
     pub core_source: ComponentReleaseSource,
     /// Delay after supervisor startup before the first periodic check.
     pub startup_delay: Duration,
-    /// Interval between periodic background update checks.
+    /// Interval between periodic background update checks on the `release` channel.
     pub check_interval: Duration,
+    /// Interval between periodic background update checks on the `main` channel.
+    pub main_check_interval: Duration,
     /// Local-only disk policy re-read interval while in `manual` mode (zero network requests).
     pub manual_policy_poll_interval: Duration,
     /// Initial error backoff delay after a failed network check or download.
@@ -194,6 +199,7 @@ impl Default for AutoUpdateConfig {
             core_source: ComponentReleaseSource::keeppeek_core(),
             startup_delay: Duration::from_secs(DEFAULT_AUTO_UPDATE_STARTUP_DELAY_SECS),
             check_interval: Duration::from_secs(DEFAULT_AUTO_UPDATE_CHECK_INTERVAL_SECS),
+            main_check_interval: Duration::from_secs(DEFAULT_AUTO_UPDATE_MAIN_CHECK_INTERVAL_SECS),
             manual_policy_poll_interval: Duration::from_secs(
                 DEFAULT_MANUAL_POLICY_POLL_INTERVAL_SECS,
             ),
@@ -202,6 +208,17 @@ impl Default for AutoUpdateConfig {
             runner_protocol_version: CURRENT_RUNNER_PROTOCOL_VERSION,
             supervisor_version: current_supervisor_version(),
             backend: UpdateBackend::github_production(),
+        }
+    }
+}
+
+impl AutoUpdateConfig {
+    /// Returns the periodic background update check interval for `channel`.
+    #[must_use]
+    pub fn check_interval_for_channel(&self, channel: Option<UpdateChannel>) -> Duration {
+        match channel {
+            Some(UpdateChannel::Main) => self.check_interval.min(self.main_check_interval),
+            Some(UpdateChannel::Release | UpdateChannel::Local) | None => self.check_interval,
         }
     }
 }

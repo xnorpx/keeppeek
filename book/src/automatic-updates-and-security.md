@@ -19,7 +19,7 @@ Administrators configure updates in **Settings → System & updates** or under `
 
 When supervised and enabled (`mode = "auto"`):
 
-1. **Scheduled polling:** The supervisor waits `30 s` after startup, then checks GitHub Releases every `1 hour` using conditional `ETag` requests.
+1. **Scheduled polling:** The supervisor waits `30 s` after startup. It then checks GitHub Releases every `5 minutes` on the `main` channel and every `1 hour` on the `release` channel using conditional `ETag` requests.
 2. **Immutable A/B staging:** Compatible binaries download into a new content-addressed slot under `<config_dir>/supervisor/versions/<slot_id>/keeppeek[.exe]` without overwriting the running executable.
 3. **Readiness, probation, and rollback:** On swap, the supervisor enforces a `30 s` readiness probe and a `5 s` probation window. If a new slot fails to start or crashes 3 times, the supervisor quarantines it and rolls back to the previous slot.
 4. **Fresh-installer gate:** KeepPeek refuses unattended in-place swaps when `runner_protocol_version` increases or `min_supervisor_version` exceeds the installed supervisor. It also blocks swaps for an irreversible storage schema change or a major version boundary (`>= 1.0.0`). **About** shows **Installer required** with the official download link.
@@ -47,7 +47,7 @@ Even with cryptographic signatures and transport hardening, automatic updates ex
 
 - **Upstream or CI compromise (highest risk on `Master builds`):**
   - Automatic updates trust whoever controls the signing key for your selected channel.
-  - CI builds and signs `Master builds` (`channel = "main"`) continuously, so the `main` signing key must exist online in GitHub Actions. If an attacker compromises the GitHub repository, `master` branch, or CI signing secret, a signed `main` binary installs within an hour without human review.
+  - CI builds and signs `Master builds` (`channel = "main"`) continuously, so the `main` signing key must exist online in GitHub Actions. If an attacker compromises the GitHub repository, `master` branch, or CI signing secret, a signed `main` binary installs within minutes without human review.
   - `Releases` (`channel = "release"`) reduces this exposure with an isolated release signing key and deliberate release cuts. It still runs new releases unattended once signed.
 - **Unattended regressions:** On `Master builds`, a bug that survives the `30 s` readiness check and `5 s` probation window stays active until a later fix or manual rollback.
 - **Elevated host privilege:** On Windows, `KeepPeekService` runs under `LocalSystem`. Any binary accepted by the updater runs with full machine privileges.

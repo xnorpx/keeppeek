@@ -157,7 +157,7 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 				}
 			}
 		}
-		expect(azureLoginCount).toBe(4);
+		expect(azureLoginCount).toBe(3);
 	});
 
 	it('restricts every workflow entry job and override gate job to xnorpx or same-repo dependabot PRs', () => {
@@ -319,6 +319,8 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 			readFileSync(resolve(workflowsDir, 'ci.yml'), 'utf8')
 		) as WorkflowDocument;
 		expect(ci.jobs?.macos).toBeUndefined();
+		expect(ci.jobs?.['windows-release-build']).toBeUndefined();
+		expect(ci.jobs?.['windows-signing']).toBeUndefined();
 		expect(ci.jobs?.['rust-test-windows-main']?.if).toBe("github.event_name == 'push'");
 		const gate = ci.jobs?.['rust-compatibility-gate'];
 		expect(toNeeds(gate)).not.toContain('macos');
@@ -326,6 +328,7 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		expect(ci.jobs?.['ui-unit-bun']).toBeUndefined();
 		const mainReleaseGateNeeds = toNeeds(ci.jobs?.['main-release-gate']);
 		expect(mainReleaseGateNeeds).not.toContain('macos');
+		expect(mainReleaseGateNeeds).not.toContain('windows-signing');
 		expect(mainReleaseGateNeeds).toContain('rust-test-windows-main');
 
 		const mainWorkflow = Bun.YAML.parse(
@@ -345,15 +348,29 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		const releaseWorkflow = Bun.YAML.parse(
 			readFileSync(resolve(workflowsDir, 'release.yml'), 'utf8')
 		) as WorkflowDocument;
-		const releaseBuildInclude = (releaseWorkflow.jobs?.build?.strategy?.matrix?.include ??
-			[]) as Array<Record<string, unknown>>;
-		expect(
-			releaseBuildInclude.some(
-				(entry) => entry.platform === 'macos-aarch64' || entry.os === 'macos-latest'
-			)
-		).toBe(false);
+		expect(releaseWorkflow.jobs?.build).toBeUndefined();
+		for (const jobId of ['build-linux', 'build-windows'] as const) {
+			const include = (releaseWorkflow.jobs?.[jobId]?.strategy?.matrix?.include ?? []) as Array<
+				Record<string, unknown>
+			>;
+			expect(include.length).toBeGreaterThan(0);
+			expect(
+				include.some((entry) => entry.platform === 'macos-aarch64' || entry.os === 'macos-latest')
+			).toBe(false);
+		}
+		expect(toNeeds(releaseWorkflow.jobs?.['windows-signing'])).toContain('build-windows');
 		expect(toNeeds(releaseWorkflow.jobs?.['windows-signing'])).not.toContain('build-macos');
-		expect(toNeeds(releaseWorkflow.jobs?.['publish-manifests'])).not.toContain('build-macos');
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-linux-manifests'])).toContain('build-linux');
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-linux-manifests'])).not.toContain('build-macos');
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-linux-manifests'])).not.toContain(
+			'windows-signing'
+		);
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-windows-manifests'])).toContain(
+			'windows-signing'
+		);
+		expect(toNeeds(releaseWorkflow.jobs?.['publish-windows-manifests'])).not.toContain(
+			'build-macos'
+		);
 		expect(releaseWorkflow.jobs?.['build-macos']?.['runs-on']).toBe('macos-latest');
 		expect(releaseWorkflow.jobs?.['build-macos']?.['continue-on-error']).toBe(true);
 		const macosManifestJob = releaseWorkflow.jobs?.['publish-macos-manifest'];
@@ -362,6 +379,22 @@ describe('GitHub Actions security and secret masking boundaries', () => {
 		expect(String(macosManifestJob?.if ?? '')).toContain(
 			"needs.build-macos.outputs.uploaded == 'true'"
 		);
+		const verifyStep = releaseWorkflow.jobs?.['create-release']?.steps?.find(
+			(step) => step.name === 'Verify release commit passed CI and Main on main'
+		);
+		expect(verifyStep?.if).toBe("env.RELEASE_REF_TYPE == 'tag'");
+		expect(verifyStep?.run ?? '').toContain('workflows/ci.yml/runs');
+		expect(verifyStep?.run ?? '').toContain('workflows/main.yml/runs');
+		for (const [jobId, job] of Object.entries(releaseWorkflow.jobs ?? {})) {
+			for (const step of job.steps ?? []) {
+				if (step.uses?.startsWith('Swatinem/rust-cache@')) {
+					expect(
+						String((step as { if?: string }).if ?? ''),
+						`release.yml:${jobId} must gate rust-cache to branch builds`
+					).toContain("env.RELEASE_REF_TYPE == 'branch'");
+				}
+			}
+		}
 	});
 
 	it('restricts realtime and duplicate cross-platform jobs to post-merge push runs gated by main-release-gate', () => {
