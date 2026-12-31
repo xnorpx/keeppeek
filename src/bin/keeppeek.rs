@@ -223,11 +223,9 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
                 secrets.get(keeppeek::config::remote_relay::DEFAULT_NVR_ED25519_KEY_SECRET_KEY);
             let (kp, priv_b64, pub_b64) =
                 keeppeek::relay::load_or_generate_ed25519_keypair(existing)?;
-            let mut settings = keeppeek::config::load_config(&config_path)?.remote_relay;
-            let nvr_id = settings
-                .nvr_id
-                .clone()
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let cfg = keeppeek::config::load_config(&config_path)?;
+            let nvr_id = keeppeek::relay::resolve_pairing_nvr_id_for_config(&cfg);
+            let mut settings = cfg.remote_relay;
             let claim = keeppeek::relay::claim_pairing_code(origin, &code, &nvr_id, &pub_b64, &kp)?;
             keeppeek::config::secrets_store::set_secret_entry(
                 &secrets_path,
@@ -252,6 +250,18 @@ fn run_relay_cli(args: RelayArgs) -> anyhow::Result<()> {
             let tmp = config_path.with_extension("toml.tmp");
             std::fs::write(&tmp, serialized)?;
             std::fs::rename(&tmp, &config_path)?;
+            if let Some(app_pubkey) = claim
+                .app_pubkey_ed25519
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                keeppeek::relay::register_paired_mobile_key_in_config(
+                    &config_path,
+                    &claim.nvr_id,
+                    app_pubkey,
+                )?;
+            }
             println!(
                 "Paired recorder {} with remote relay ({}).",
                 claim.nvr_id, claim.signaling_url

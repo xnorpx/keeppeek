@@ -678,9 +678,6 @@ impl CloudSignalRuntime {
             effective_relay_token_expires_at(expires_at, jwt_exp),
             now_secs,
         ) {
-            let _ = self
-                .state
-                .record_test_outcome(SignalDeliveryOutcome::DependencyFailure, raw_now_ms);
             return Ok((None, None));
         }
         let preloaded_snapshot =

@@ -7222,6 +7222,10 @@ const fn is_background_control_request(request: &keeppeek_proto::Request) -> boo
             command.action.as_ref(),
             Some(keeppeek_proto::server_command::Action::CheckForUpdates(_))
         ),
+        Some(keeppeek_proto::request::Command::RemoteRelayCommand(command)) => matches!(
+            command.action.as_ref(),
+            Some(keeppeek_proto::remote_relay_command::Action::RedeemPairingCode(_))
+        ),
         _ => false,
     }
 }
@@ -10829,6 +10833,30 @@ mod tests {
                     )),
                 }
             )),
+        }));
+    }
+
+    #[test]
+    fn remote_relay_redeem_pairing_code_runs_as_background_control_request() {
+        use keeppeek_proto::{
+            GetRemoteRelaySettings, RedeemPairingCode, RemoteRelayCommand, Request,
+            remote_relay_command, request,
+        };
+        assert!(is_background_control_request(&Request {
+            request_id: 1,
+            command: Some(request::Command::RemoteRelayCommand(RemoteRelayCommand {
+                action: Some(remote_relay_command::Action::RedeemPairingCode(
+                    RedeemPairingCode::default(),
+                )),
+            })),
+        }));
+        assert!(!is_background_control_request(&Request {
+            request_id: 2,
+            command: Some(request::Command::RemoteRelayCommand(RemoteRelayCommand {
+                action: Some(remote_relay_command::Action::GetRemoteRelaySettings(
+                    GetRemoteRelaySettings::default(),
+                )),
+            })),
         }));
     }
 
