@@ -615,17 +615,27 @@ jobs:
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
           }
 
-          $compressorArgs = if ($env:RELEASE_REF_TYPE -eq 'branch') { @('/XSetCompressor /FINAL zlib') } else { @() }
           $uninstaller = Join-Path $uninstDirectory 'uninstall.exe'
-          & 'C:\Program Files (x86)\NSIS\makensis.exe' `
-            @compressorArgs `
-            "/DARCH=$env:ARCH" `
-            "/DOUT_DIR=$genDirectory" `
-            "/DVERSION=$env:VERSION" `
-            "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
-            '/DWRITE_UNINSTALLER_ONLY' `
-            "/DUNINST_OUT=$uninstaller" `
-            installer/keeppeek.nsi
+          if ($env:RELEASE_REF_TYPE -eq 'branch') {
+            & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              '/XSetCompressor /FINAL zlib' `
+              "/DARCH=$env:ARCH" `
+              "/DOUT_DIR=$genDirectory" `
+              "/DVERSION=$env:VERSION" `
+              "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
+              '/DWRITE_UNINSTALLER_ONLY' `
+              "/DUNINST_OUT=$uninstaller" `
+              installer/keeppeek.nsi
+          } else {
+            & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              "/DARCH=$env:ARCH" `
+              "/DOUT_DIR=$genDirectory" `
+              "/DVERSION=$env:VERSION" `
+              "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
+              '/DWRITE_UNINSTALLER_ONLY' `
+              "/DUNINST_OUT=$uninstaller" `
+              installer/keeppeek.nsi
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'Unable to build the KeepPeek uninstaller generator'
           }
@@ -678,16 +688,26 @@ jobs:
         run: |
           $buildDirectory = Join-Path $env:GITHUB_WORKSPACE 'target\release'
           $outputDirectory = $env:GITHUB_WORKSPACE
-          $compressorArgs = if ($env:RELEASE_REF_TYPE -eq 'branch') { @('/XSetCompressor /FINAL zlib') } else { @() }
-          & 'C:\Program Files (x86)\NSIS\makensis.exe' `
-            @compressorArgs `
-            "/DARCH=$env:ARCH" `
-            "/DBUILD_DIR=$buildDirectory" `
-            "/DOUT_DIR=$outputDirectory" `
-            "/DVERSION=$env:VERSION" `
-            "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
-            "/DSIGNED_UNINSTALLER=$env:SIGNED_UNINSTALLER" `
-            installer/keeppeek.nsi
+          if ($env:RELEASE_REF_TYPE -eq 'branch') {
+            & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              '/XSetCompressor /FINAL zlib' `
+              "/DARCH=$env:ARCH" `
+              "/DBUILD_DIR=$buildDirectory" `
+              "/DOUT_DIR=$outputDirectory" `
+              "/DVERSION=$env:VERSION" `
+              "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
+              "/DSIGNED_UNINSTALLER=$env:SIGNED_UNINSTALLER" `
+              installer/keeppeek.nsi
+          } else {
+            & 'C:\Program Files (x86)\NSIS\makensis.exe' `
+              "/DARCH=$env:ARCH" `
+              "/DBUILD_DIR=$buildDirectory" `
+              "/DOUT_DIR=$outputDirectory" `
+              "/DVERSION=$env:VERSION" `
+              "/DVERSION_RESOURCE=$env:VERSION_RESOURCE" `
+              "/DSIGNED_UNINSTALLER=$env:SIGNED_UNINSTALLER" `
+              installer/keeppeek.nsi
+          }
           if ($LASTEXITCODE -ne 0) {
             throw 'Unable to build the KeepPeek installer'
           }
@@ -854,6 +874,7 @@ jobs:
             binary="keeppeek-${VERSION}-${platform}${ext}"
             manifest="keeppeek-${VERSION}-${platform}.manifest.json"
             gh release download "$VERSION" \
+              --repo "$GITHUB_REPOSITORY" \
               --dir "$workdir" \
               --pattern "$binary" \
               --pattern "$binary.sha256" \
@@ -873,7 +894,7 @@ jobs:
             manifests+=("$workdir/$manifest")
           done
           for manifest in "${manifests[@]}"; do
-            gh release upload "$VERSION" "$manifest" --clobber
+            gh release upload "$VERSION" "$manifest" --repo "$GITHUB_REPOSITORY" --clobber
           done
 
   publish-windows-manifests:
@@ -945,6 +966,7 @@ jobs:
             binary="keeppeek-${VERSION}-${platform}${ext}"
             manifest="keeppeek-${VERSION}-${platform}.manifest.json"
             gh release download "$VERSION" \
+              --repo "$GITHUB_REPOSITORY" \
               --dir "$workdir" \
               --pattern "$binary" \
               --pattern "$binary.sha256" \
@@ -964,7 +986,7 @@ jobs:
             manifests+=("$workdir/$manifest")
           done
           for manifest in "${manifests[@]}"; do
-            gh release upload "$VERSION" "$manifest" --clobber
+            gh release upload "$VERSION" "$manifest" --repo "$GITHUB_REPOSITORY" --clobber
           done
 
   publish-macos-manifest:
