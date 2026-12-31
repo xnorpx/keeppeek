@@ -18,15 +18,17 @@ use crate::{
 use base64::Engine;
 use image::{ImageFormat, Rgb, RgbImage};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::RandomState},
+    hash::BuildHasher,
     io::{BufRead, BufReader, Cursor, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
+        OnceLock,
         atomic::{AtomicU16, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
@@ -118,14 +120,23 @@ fn test_camera(ip: IpAddr, name: &str) -> Camera {
 }
 
 fn find_free_port_range(count: u16) -> (u16, u16) {
-    const RANGE_START: u16 = 10_000;
-    const RANGE_END: u16 = 60_000;
+    // Stay below Windows dynamic ephemeral ports (49152..=65535) to avoid collisions.
+    const RANGE_START: u16 = 20_000;
+    const RANGE_END: u16 = 48_000;
     const RANGE_LEN: u16 = RANGE_END - RANGE_START + 1;
-    static NEXT_PORT: AtomicU16 = AtomicU16::new(45_000);
+    static NEXT_PORT: OnceLock<AtomicU16> = OnceLock::new();
 
     assert!(count > 0 && count <= RANGE_LEN, "port range count must fit");
     let max_offset = RANGE_LEN - count;
-    let start_offset = NEXT_PORT.fetch_add(count, Ordering::Relaxed) % (max_offset + 1);
+    let next_port = NEXT_PORT.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let seed = RandomState::new().hash_one((std::process::id(), nanos));
+        let start = RANGE_START + (seed % u64::from(max_offset + 1)) as u16;
+        AtomicU16::new(start)
+    });
+    let start_offset = next_port.fetch_add(count, Ordering::Relaxed) % (max_offset + 1);
     for step in 0..=max_offset {
         let candidate = RANGE_START + ((start_offset + step) % (max_offset + 1));
         let mut bound = Vec::with_capacity(usize::from(count));
@@ -137,7 +148,7 @@ fn find_free_port_range(count: u16) -> (u16, u16) {
         }
         if bound.len() == usize::from(count) {
             let next = RANGE_START + (((candidate - RANGE_START) + count) % (max_offset + 1));
-            NEXT_PORT.store(next, Ordering::Relaxed);
+            next_port.store(next, Ordering::Relaxed);
             drop(bound);
             return (candidate, candidate + count - 1);
         }
@@ -245,22 +256,38 @@ fn connect_smtp_ready(smtp_addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>
 }
 
 fn parse_pasv_addr(line: &str) -> SocketAddr {
-    let start = line.find('(').unwrap() + 1;
-    let end = line.find(')').unwrap();
+    let start = line
+        .find('(')
+        .unwrap_or_else(|| panic!("expected '(' in PASV reply: {line:?}"))
+        + 1;
+    let end = line
+        .find(')')
+        .unwrap_or_else(|| panic!("expected ')' in PASV reply: {line:?}"));
     let nums: Vec<u16> = line[start..end]
         .split(',')
-        .map(|s| s.parse().unwrap())
+        .map(|s| {
+            s.parse()
+                .unwrap_or_else(|err| panic!("invalid PASV octet/port {s:?} in {line:?}: {err}"))
+        })
         .collect();
-    assert_eq!(nums.len(), 6);
+    assert_eq!(nums.len(), 6, "unexpected PASV reply format: {line:?}");
     let ip = Ipv4Addr::new(nums[0] as u8, nums[1] as u8, nums[2] as u8, nums[3] as u8);
     let port = (nums[4] << 8) | nums[5];
     SocketAddr::new(IpAddr::V4(ip), port)
 }
 
 fn parse_epsv_port(line: &str) -> u16 {
-    let start = line.find("|||").unwrap() + 3;
-    let end = line[start..].find('|').unwrap() + start;
-    line[start..end].parse().unwrap()
+    let start = line
+        .find("|||")
+        .unwrap_or_else(|| panic!("expected '|||' in EPSV reply: {line:?}"))
+        + 3;
+    let end = line[start..]
+        .find('|')
+        .unwrap_or_else(|| panic!("expected closing '|' in EPSV reply: {line:?}"))
+        + start;
+    line[start..end]
+        .parse()
+        .unwrap_or_else(|err| panic!("invalid EPSV port in {line:?}: {err}"))
 }
 
 #[test]
