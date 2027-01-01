@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,41 @@ use crate::server::{SessionId, control_ok};
 
 const TAPO_PTZ_MAX_HOLD: Duration = Duration::from_secs(15);
 const TAPO_PTZ_STEPS_MAX: usize = 300;
+const PTZ_COALESCE_MAX: usize = 256;
+
+fn session_ptz_seqs() -> &'static Mutex<HashMap<(SessionId, String), u64>> {
+    static SEQS: OnceLock<Mutex<HashMap<(SessionId, String), u64>>> = OnceLock::new();
+    SEQS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bump_session_ptz_seq(session_id: SessionId, source_id: &str) -> u64 {
+    let mut seqs = session_ptz_seqs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (session_id, source_id.to_owned());
+    // ponytail: bounded clear-on-full map; evict oldest session if deployments exceed 256 active PTZ streams.
+    if !seqs.contains_key(&key) && seqs.len() >= PTZ_COALESCE_MAX {
+        seqs.clear();
+    }
+    let next = seqs.get(&key).copied().unwrap_or(0).wrapping_add(1);
+    seqs.insert(key, next);
+    next
+}
+
+fn is_latest_session_ptz_seq(session_id: SessionId, source_id: &str, seq: u64) -> bool {
+    let seqs = session_ptz_seqs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    seqs.get(&(session_id, source_id.to_owned()))
+        .is_some_and(|latest| *latest == seq)
+}
+
+fn remove_session_ptz_seqs(session_id: SessionId) {
+    let mut seqs = session_ptz_seqs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    seqs.retain(|(sid, _), _| *sid != session_id);
+}
 
 const _: () = {
     assert!(TAPO_PTZ_STEPS_MAX > 0);
@@ -242,7 +277,11 @@ pub(in crate::server) fn handle_ptz_authorized(
             "PTZ command has no action",
         )
     })?;
-    let mut owners = if matches!(action, proto::ptz_command::Action::Stop(_)) {
+    let is_continuous = matches!(action, proto::ptz_command::Action::Continuous(_));
+    let is_stop = matches!(action, proto::ptz_command::Action::Stop(_));
+    let move_seq =
+        (is_continuous || is_stop).then(|| bump_session_ptz_seq(session_id, &command.source_id));
+    let mut owners = if is_continuous || is_stop {
         state
             .ptz_owners
             .lock()
@@ -256,6 +295,15 @@ pub(in crate::server) fn handle_ptz_authorized(
             )
         })?
     };
+    if is_continuous
+        && let Some(seq) = move_seq
+        && !is_latest_session_ptz_seq(session_id, &command.source_id, seq)
+    {
+        return Ok(control_ok::Result::PtzResult(proto::PtzResult {
+            source_id: command.source_id,
+            presets: Vec::new(),
+        }));
+    }
     let camera = resolve_ptz_camera(state, &owners, &command.source_id, &action)?;
     if !matches!(action, proto::ptz_command::Action::Stop(_)) && !ptz_capability(&camera).supported
     {
@@ -512,6 +560,7 @@ fn safety_stop(owners: &mut HashMap<String, Owner>, camera: &CameraEntry) {
 }
 
 pub(in crate::server) fn close_session(state: &ServerState, session_id: SessionId) {
+    remove_session_ptz_seqs(session_id);
     let mut owners = state
         .ptz_owners
         .lock()
@@ -692,5 +741,27 @@ mod tests {
             .expect("privacy mode should fail start synchronously");
         assert_eq!(err.code, proto::ErrorCode::Rejected);
         assert!(err.message.contains("privacy mode"));
+    }
+
+    #[test]
+    fn session_ptz_seq_coalesces_per_session_and_camera() {
+        let session_a = SessionId::from_u64(9001);
+        let session_b = SessionId::from_u64(9002);
+        let cam = "192.0.2.210";
+
+        let a1 = bump_session_ptz_seq(session_a, cam);
+        let b1 = bump_session_ptz_seq(session_b, cam);
+        assert!(is_latest_session_ptz_seq(session_a, cam, a1));
+        assert!(is_latest_session_ptz_seq(session_b, cam, b1));
+
+        let a2 = bump_session_ptz_seq(session_a, cam);
+        assert!(!is_latest_session_ptz_seq(session_a, cam, a1));
+        assert!(is_latest_session_ptz_seq(session_a, cam, a2));
+        assert!(is_latest_session_ptz_seq(session_b, cam, b1));
+
+        remove_session_ptz_seqs(session_a);
+        assert!(!is_latest_session_ptz_seq(session_a, cam, a2));
+        assert!(is_latest_session_ptz_seq(session_b, cam, b1));
+        remove_session_ptz_seqs(session_b);
     }
 }

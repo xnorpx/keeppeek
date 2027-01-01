@@ -286,6 +286,22 @@ impl ServerState {
         if has_tapo_control_credentials(&camera.configuration) {
             let probe = probe_tapo_443_capabilities(&camera);
             self.apply_tapo_capabilities(&camera, probe);
+            if tapo_child_id(&camera).is_none()
+                && onvif_ptz_info(&camera).is_none()
+                && let Some(updated) = self.camera(&ip.to_string())
+                && updated.info.capabilities.ptz
+                && onvif_ptz_info(&updated).is_none()
+            {
+                let port = updated
+                    .configuration
+                    .onvif_port
+                    .or(updated.info.ports.onvif)
+                    .filter(|port| *port != 0)
+                    .unwrap_or(TAPO_DEFAULT_ONVIF_PORT);
+                if let Some(ptz_info) = probe_onvif_ptz_info(&updated, port) {
+                    self.apply_onvif_ptz_info(&updated, ptz_info);
+                }
+            }
             return;
         }
         if !is_tapo_camera_entry(&camera) || onvif_ptz_info(&camera).is_some() {
