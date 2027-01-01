@@ -13005,9 +13005,43 @@ const MAX_CREATE_PREVIEW_ITEM_BYTES: usize = 128 * 1_024;
 const MAX_CREATE_PREVIEWS_TOTAL_BYTES: usize = 1_536 * 1_024;
 const CREATE_PREVIEW_SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(3_600);
 
+const MAX_RELAY_PREVIEW_ITEM_BYTES: usize = 64 * 1_024;
+const MAX_RELAY_PREVIEWS_TOTAL_BYTES: usize = 512 * 1_024;
+
+pub(crate) fn collect_relay_previews_json(
+    state: &ServerState,
+    credential: crate::access::AuthenticatedCredential,
+) -> Option<Vec<u8>> {
+    let principal = ApiPrincipal::credential(credential);
+    let previews = collect_create_previews_with_limits(
+        state,
+        &principal,
+        MAX_RELAY_PREVIEW_ITEM_BYTES,
+        MAX_RELAY_PREVIEWS_TOTAL_BYTES,
+    );
+    if previews.is_empty() {
+        return None;
+    }
+    serde_json::to_vec(&previews).ok()
+}
+
 fn collect_create_previews(
     state: &ServerState,
     principal: &ApiPrincipal,
+) -> Vec<CreateCameraPreview> {
+    collect_create_previews_with_limits(
+        state,
+        principal,
+        MAX_CREATE_PREVIEW_ITEM_BYTES,
+        MAX_CREATE_PREVIEWS_TOTAL_BYTES,
+    )
+}
+
+fn collect_create_previews_with_limits(
+    state: &ServerState,
+    principal: &ApiPrincipal,
+    max_item_bytes: usize,
+    max_total_bytes: usize,
 ) -> Vec<CreateCameraPreview> {
     let Ok(policy) = camera_access::for_principal(state, principal) else {
         return Vec::new();
@@ -13035,7 +13069,7 @@ fn collect_create_previews(
         if !entry.sleep_when_idle
             && let Ok(camera_ip) = entry.info.ip.parse::<IpAddr>()
             && let Some(keyframe) = state.webrtc.cached_preview_keyframe(camera_ip)
-            && keyframe.annex_b.len() <= MAX_CREATE_PREVIEW_ITEM_BYTES
+            && keyframe.annex_b.len() <= max_item_bytes
         {
             let codec = match keyframe.codec {
                 crate::storage::VideoCodec::H264 => "h264",
@@ -13054,14 +13088,14 @@ fn collect_create_previews(
                 now_instant,
                 CREATE_PREVIEW_SNAPSHOT_MAX_AGE,
             )
-            && jpeg.len() <= MAX_CREATE_PREVIEW_ITEM_BYTES
+            && jpeg.len() <= max_item_bytes
         {
             chosen = Some(("jpeg", jpeg, Some(captured_at_ms)));
         }
         let Some((codec, raw_bytes, captured_at_ms)) = chosen else {
             continue;
         };
-        if total_raw_bytes.saturating_add(raw_bytes.len()) > MAX_CREATE_PREVIEWS_TOTAL_BYTES {
+        if total_raw_bytes.saturating_add(raw_bytes.len()) > max_total_bytes {
             break;
         }
         total_raw_bytes = total_raw_bytes.saturating_add(raw_bytes.len());

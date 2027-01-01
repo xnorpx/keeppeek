@@ -16,15 +16,16 @@ pub use client::{
 };
 pub use protocol::{
     CLOSE_DRAIN, CLOSE_HEARTBEAT_TIMEOUT, CLOSE_PROTOCOL_ERROR, CLOSE_RATE_LIMITED, CLOSE_REVOKED,
-    CLOSE_SUBSCRIPTION_INACTIVE, CLOSE_SUPERSEDED, CLOSE_TOKEN_EXPIRED, E2eAuth, IceServerConfig,
-    MAX_CANDIDATE_BYTES, MAX_CANDIDATES_PER_DIRECTION, MAX_FRAME_BYTES, MAX_SDP_BYTES,
-    PROTOCOL_VERSION, SIGNAL_SUBPROTOCOL, SignalMessage,
+    CLOSE_SUBSCRIPTION_INACTIVE, CLOSE_SUPERSEDED, CLOSE_TOKEN_EXPIRED, E2eAuth,
+    EncryptedPreviewBundle, IceServerConfig, MAX_CANDIDATE_BYTES, MAX_CANDIDATES_PER_DIRECTION,
+    MAX_FRAME_BYTES, MAX_SDP_BYTES, PROTOCOL_VERSION, SIGNAL_SUBPROTOCOL, SignalMessage,
 };
 pub use security::{
     CredentialRateLimiter, E2E_MAX_CLOCK_SKEW_SECS, NVR_REFRESH_DOMAIN, PAIR_CLAIM_DOMAIN,
-    RELAY_ANSWER_DOMAIN, RELAY_OFFER_DOMAIN, load_or_generate_ed25519_keypair,
-    normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim, validate_turn_uri_ssrf,
-    verify_offer_e2e_auth,
+    RELAY_ANSWER_DOMAIN, RELAY_OFFER_DOMAIN, RELAY_PREVIEW_AAD_DOMAIN, RELAY_PREVIEW_BUNDLE_DOMAIN,
+    RELAY_PREVIEW_HKDF_INFO, RELAY_PREVIEW_KEY_DOMAIN, encrypt_relay_previews,
+    load_or_generate_ed25519_keypair, normalize_pairing_code, sign_answer, sign_nvr_refresh,
+    sign_pair_claim, validate_turn_uri_ssrf, verify_offer_e2e_auth, verify_preview_x25519_key,
 };
 
 /// Maximum concurrent relayed WebRTC sessions permitted on one recorder.

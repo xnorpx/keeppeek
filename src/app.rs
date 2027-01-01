@@ -861,8 +861,10 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         sdp_offer: String,
         ice_servers: Vec<crate::relay::IceServerConfig>,
         e2e_auth: crate::relay::E2eAuth,
+        preview_x25519_pub: Option<String>,
+        preview_key_sig: Option<String>,
         candidate_tx: std::sync::mpsc::Sender<crate::relay::SignalMessage>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<(String, crate::relay::client::RelayPreviewPayload)> {
         let nvr_id = self
             .nvr_id
             .lock()
@@ -950,6 +952,20 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
         let rtc_session_id = prepared.id();
         // Publish WebRTC control before ownership so concurrent stale-session sweeps see it active.
         prepared.register_control();
+        let preview_payload = if let (Some(pub_b64), Some(sig_b64)) =
+            (preview_x25519_pub.as_deref(), preview_key_sig.as_deref())
+            && let Ok(app_x25519) = crate::relay::verify_preview_x25519_key(
+                &pubkey,
+                &nvr_id,
+                &session_id,
+                pub_b64,
+                sig_b64,
+            ) {
+            crate::server::collect_relay_previews_json(&self.server_state, credential.clone())
+                .map(|json| (app_x25519, json))
+        } else {
+            None
+        };
         self.server_state
             .register_relayed_session_owner(rtc_session_id, credential);
         let answer = prepared.start()?;
@@ -957,7 +973,7 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session_id, rtc_session_id);
-        Ok(answer.to_sdp_string())
+        Ok((answer.to_sdp_string(), preview_payload))
     }
 
     fn on_remote_candidate(

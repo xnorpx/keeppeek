@@ -8,10 +8,14 @@ use std::io::{Read as _, Write as _};
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const SIGNAL_SUBPROTOCOL: &str = "keeppeek.signal.v1";
 
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_FRAME_BYTES: usize = 1_024 * 1024;
 pub const MAX_SDP_BYTES: usize = 32 * 1024;
 pub const MAX_DECOMPRESSED_SDP_BYTES: usize = 256 * 1024;
 pub const SDP_ENCODING_GZIP_BASE64: &str = "gzip+base64";
+pub const MAX_PREVIEW_PUBKEY_BYTES: usize = 64;
+pub const MAX_PREVIEW_SIG_BYTES: usize = 128;
+pub const MAX_PREVIEW_NONCE_BYTES: usize = 32;
+pub const MAX_ENCRYPTED_PREVIEWS_BYTES: usize = 768 * 1024;
 pub const MAX_CANDIDATE_BYTES: usize = 1024;
 pub const MAX_CANDIDATES_PER_DIRECTION: usize = 64;
 
@@ -44,6 +48,16 @@ pub struct IceServerConfig {
     pub credential: Option<String>,
 }
 
+/// Forward-secret E2EE initial camera preview bundle attached to `SdpAnswer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptedPreviewBundle {
+    pub nvr_x25519_pub: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sig: String,
+}
+
 /// JSON WebSocket envelope (`v: 1`). Unknown fields are rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -73,6 +87,10 @@ pub enum SignalMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sdp_encoding: Option<String>,
         e2e_auth: E2eAuth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_x25519_pub: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_key_sig: Option<String>,
     },
     IceConfig {
         v: u8,
@@ -89,6 +107,10 @@ pub enum SignalMessage {
         ice_servers: Vec<IceServerConfig>,
         expires_at: i64,
         e2e_auth: E2eAuth,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_x25519_pub: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview_key_sig: Option<String>,
     },
     SdpAnswer {
         v: u8,
@@ -97,6 +119,8 @@ pub enum SignalMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sdp_encoding: Option<String>,
         nvr_sig: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encrypted_previews: Option<EncryptedPreviewBundle>,
     },
     IceCandidate {
         v: u8,
@@ -170,11 +194,15 @@ impl SignalMessage {
             Self::SessionOpen {
                 sdp_offer,
                 sdp_encoding,
+                preview_x25519_pub,
+                preview_key_sig,
                 ..
             }
             | Self::SessionIncoming {
                 sdp_offer,
                 sdp_encoding,
+                preview_x25519_pub,
+                preview_key_sig,
                 ..
             } => {
                 anyhow::ensure!(
@@ -182,10 +210,12 @@ impl SignalMessage {
                     "SDP offer exceeds size limit"
                 );
                 validate_sdp_encoding(sdp_encoding.as_deref())?;
+                validate_preview_key(preview_x25519_pub.as_deref(), preview_key_sig.as_deref())?;
             }
             Self::SdpAnswer {
                 sdp_answer,
                 sdp_encoding,
+                encrypted_previews,
                 ..
             } => {
                 anyhow::ensure!(
@@ -193,6 +223,9 @@ impl SignalMessage {
                     "SDP answer exceeds size limit"
                 );
                 validate_sdp_encoding(sdp_encoding.as_deref())?;
+                if let Some(bundle) = encrypted_previews {
+                    validate_encrypted_preview_bundle(bundle)?;
+                }
             }
             Self::IceCandidate { candidate, .. } => {
                 anyhow::ensure!(
@@ -211,6 +244,48 @@ fn validate_sdp_encoding(encoding: Option<&str>) -> anyhow::Result<()> {
         None | Some(SDP_ENCODING_GZIP_BASE64) => Ok(()),
         Some(other) => anyhow::bail!("unsupported sdp_encoding {other}"),
     }
+}
+
+fn validate_preview_key(
+    preview_x25519_pub: Option<&str>,
+    preview_key_sig: Option<&str>,
+) -> anyhow::Result<()> {
+    match (preview_x25519_pub, preview_key_sig) {
+        (None, None) => Ok(()),
+        (Some(pub_key), Some(sig)) => {
+            anyhow::ensure!(
+                !pub_key.is_empty() && pub_key.len() <= MAX_PREVIEW_PUBKEY_BYTES,
+                "preview X25519 key exceeds size limit"
+            );
+            anyhow::ensure!(
+                !sig.is_empty() && sig.len() <= MAX_PREVIEW_SIG_BYTES,
+                "preview key signature exceeds size limit"
+            );
+            Ok(())
+        }
+        _ => anyhow::bail!("preview_x25519_pub and preview_key_sig must both be present"),
+    }
+}
+
+fn validate_encrypted_preview_bundle(bundle: &EncryptedPreviewBundle) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !bundle.nvr_x25519_pub.is_empty()
+            && bundle.nvr_x25519_pub.len() <= MAX_PREVIEW_PUBKEY_BYTES,
+        "preview NVR X25519 key exceeds size limit"
+    );
+    anyhow::ensure!(
+        !bundle.nonce.is_empty() && bundle.nonce.len() <= MAX_PREVIEW_NONCE_BYTES,
+        "preview nonce exceeds size limit"
+    );
+    anyhow::ensure!(
+        !bundle.ciphertext.is_empty() && bundle.ciphertext.len() <= MAX_ENCRYPTED_PREVIEWS_BYTES,
+        "encrypted previews exceed size limit"
+    );
+    anyhow::ensure!(
+        !bundle.sig.is_empty() && bundle.sig.len() <= MAX_PREVIEW_SIG_BYTES,
+        "preview bundle signature exceeds size limit"
+    );
+    Ok(())
 }
 
 /// Compresses plain UTF-8 SDP with gzip and encodes the bytes with standard Base64.
@@ -291,9 +366,11 @@ mod tests {
             sdp_answer: "v=0\r\n".to_owned(),
             sdp_encoding: None,
             nvr_sig: "c2ln".to_owned(),
+            encrypted_previews: None,
         };
         let encoded = msg.encode_json().unwrap();
         assert!(!encoded.contains("sdp_encoding"));
+        assert!(!encoded.contains("encrypted_previews"));
         assert_eq!(SignalMessage::decode_json(&encoded).unwrap(), msg);
     }
 
