@@ -25,6 +25,7 @@ use crate::cameras::{
 
 const HTTPS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const ONVIF_CAP_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const TAPO_DEFAULT_ONVIF_PORT: u16 = 2020;
 
 /// Exposed Tapo PTZ capability flags shared across Tapo 443 and ONVIF PTZ fallback paths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -290,14 +291,12 @@ impl ServerState {
         if !is_tapo_camera_entry(&camera) || onvif_ptz_info(&camera).is_some() {
             return;
         }
-        let Some(port) = camera
+        let port = camera
             .configuration
             .onvif_port
             .or(camera.info.ports.onvif)
             .filter(|port| *port != 0)
-        else {
-            return;
-        };
+            .unwrap_or(TAPO_DEFAULT_ONVIF_PORT);
         if let Some(ptz_info) = probe_onvif_ptz_info(&camera, port) {
             self.apply_onvif_ptz_info(&camera, ptz_info);
         }
@@ -467,7 +466,7 @@ fn update_runtime_ptz_presets(camera: &mut CameraEntry, presets: Vec<PtzPreset>)
     }
 }
 
-fn minimal_runtime_camera(camera: &CameraEntry, ptz_info: PtzInfo) -> Camera {
+pub(in crate::server) fn minimal_runtime_camera(camera: &CameraEntry, ptz_info: PtzInfo) -> Camera {
     Camera {
         config: camera.configuration.clone(),
         reported_manufacturer: camera.reported_manufacturer.clone(),

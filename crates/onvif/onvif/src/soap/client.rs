@@ -7,7 +7,10 @@ use crate::soap::{
 use schema::transport::{Error, Transport};
 use std::{
     fmt::{Debug, Formatter},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tracing::{debug, instrument, trace};
@@ -19,6 +22,7 @@ pub struct Client {
     agent: ureq::Agent,
     config: Config,
     digest_auth_state: Arc<Mutex<Digest>>,
+    prefer_username_token: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -116,6 +120,7 @@ impl ClientBuilder {
             agent,
             config,
             digest_auth_state: Arc::new(Mutex::new(digest)),
+            prefer_username_token: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -199,24 +204,7 @@ impl Transport for Client {
     #[instrument(skip_all, fields(uri = %SafeUrl(&self.config.uri)))]
     fn request(&self, message: &str) -> Result<String, Error> {
         match self.config.auth_type {
-            AuthType::Any => match self.request_with_digest(message) {
-                Ok(success) => Ok(success),
-                Err(Error::Authorization(digest_error)) => {
-                    debug!(
-                        "Failed to authorize with Digest auth: {digest_error}. Trying UsernameToken auth ..."
-                    );
-                    self.request_with_username_token(message)
-                        .map_err(|error| match error {
-                            Error::Authorization(username_token_error) => {
-                                Error::Authorization(format!(
-                                    "Digest: {digest_error}, UsernameToken: {username_token_error}"
-                                ))
-                            }
-                            error => error,
-                        })
-                }
-                Err(e) => Err(e),
-            },
+            AuthType::Any => self.request_with_any_auth(message),
             AuthType::Digest => self.request_with_digest(message),
             AuthType::UsernameToken => self.request_with_username_token(message),
         }
@@ -224,6 +212,44 @@ impl Transport for Client {
 }
 
 impl Client {
+    fn request_with_any_auth(&self, message: &str) -> Result<String, Error> {
+        if self.prefer_username_token.load(Ordering::Acquire) {
+            return match self.request_with_username_token(message) {
+                Ok(success) => Ok(success),
+                Err(Error::Authorization(username_token_error)) => {
+                    self.prefer_username_token.store(false, Ordering::Release);
+                    self.request_with_digest(message)
+                        .map_err(|error| match error {
+                            Error::Authorization(digest_error) => Error::Authorization(format!(
+                                "UsernameToken: {username_token_error}, Digest: {digest_error}"
+                            )),
+                            error => error,
+                        })
+                }
+                Err(e) => Err(e),
+            };
+        }
+        match self.request_with_digest(message) {
+            Ok(success) => Ok(success),
+            Err(Error::Authorization(digest_error)) => {
+                debug!(
+                    "Failed to authorize with Digest auth: {digest_error}. Trying UsernameToken auth ..."
+                );
+                match self.request_with_username_token(message) {
+                    Ok(success) => {
+                        self.prefer_username_token.store(true, Ordering::Release);
+                        Ok(success)
+                    }
+                    Err(Error::Authorization(username_token_error)) => Err(Error::Authorization(
+                        format!("Digest: {digest_error}, UsernameToken: {username_token_error}"),
+                    )),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn request_with_digest(&self, message: &str) -> Result<String, Error> {
         let mut guard = self
             .digest_auth_state
@@ -1300,5 +1326,58 @@ mod tests {
         let https_text = https_only.to_string();
         assert!(!https_text.contains("canary-pw"), "{https_text}");
         assert!(!https_text.contains("canary-tok"), "{https_text}");
+    }
+
+    #[test]
+    fn auth_any_remembers_username_token_after_digest_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let uri = Url::parse(&format!(
+            "http://{}/onvif/ptz_service",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let response_xml = r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMoveResponse xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"/></s:Body></s:Envelope>"#;
+        let seen_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_clone = std::sync::Arc::clone(&seen_requests);
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_request(&mut stream);
+                let has_wsse = req.contains("UsernameToken");
+                seen_clone.lock().unwrap().push(req);
+                if has_wsse {
+                    write_response(&mut stream, "200 OK", &[], response_xml);
+                } else {
+                    write_response(
+                        &mut stream,
+                        "401 Unauthorized",
+                        &[("WWW-Authenticate", "Basic realm=\"cam\"")],
+                        "",
+                    );
+                }
+            }
+        });
+
+        let client = ClientBuilder::new(&uri)
+            .credentials(Some(Credentials {
+                username: "admin".to_string(),
+                password: "secret".to_string(),
+            }))
+            .auth_type(AuthType::Any)
+            .reuse_digest_auth_headers(true)
+            .timeout(Duration::from_secs(2))
+            .build();
+        assert!(!client.prefer_username_token.load(Ordering::Acquire));
+
+        client.request("<ContinuousMove/>").unwrap();
+        assert!(client.prefer_username_token.load(Ordering::Acquire));
+        client.request("<Stop/>").unwrap();
+        server.join().unwrap();
+
+        let recorded = seen_requests.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert!(!recorded[0].contains("UsernameToken"));
+        assert!(recorded[1].contains("UsernameToken"));
+        assert!(recorded[2].contains("UsernameToken"));
     }
 }

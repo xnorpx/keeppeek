@@ -14,14 +14,19 @@ const _: () = {
     assert!(TAPO_PTZ_STEPS_MAX > 0);
 };
 
+struct TapoHoldState {
+    angle_deg: u16,
+    deadline: Instant,
+    wakeup_seq: u64,
+}
+
 struct TapoHoldShared {
     cancelled: AtomicBool,
     cv: Condvar,
-    lock: Mutex<()>,
+    lock: Mutex<TapoHoldState>,
 }
 
 pub(super) struct TapoPtzHold {
-    angle_deg: u16,
     shared: Arc<TapoHoldShared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -38,27 +43,45 @@ impl TapoPtzHold {
         let shared = Arc::new(TapoHoldShared {
             cancelled: AtomicBool::new(false),
             cv: Condvar::new(),
-            lock: Mutex::new(()),
+            lock: Mutex::new(TapoHoldState {
+                angle_deg,
+                deadline: Instant::now() + max_hold,
+                wakeup_seq: 0,
+            }),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("tapo-ptz-hold".to_owned())
             .spawn(move || {
-                run_tapo_hold_loop(
-                    camera,
-                    angle_deg,
-                    step_ms,
-                    child_id,
-                    max_hold,
-                    worker_shared,
-                );
+                run_tapo_hold_loop(camera, step_ms, child_id, worker_shared);
             })
             .map_err(|_| unavailable("unable to start Tapo PTZ hold scheduler"))?;
         Ok(Self {
-            angle_deg,
             shared,
             worker: Some(worker),
         })
+    }
+
+    fn update(&self, angle_deg: u16, max_hold: Duration) {
+        let mut state = self
+            .shared
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.deadline = Instant::now() + max_hold;
+        if state.angle_deg != angle_deg {
+            state.angle_deg = angle_deg;
+            state.wakeup_seq = state.wakeup_seq.wrapping_add(1);
+            self.shared.cv.notify_all();
+        }
+    }
+
+    fn angle_deg(&self) -> u16 {
+        self.shared
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .angle_deg
     }
 
     fn cancel_and_join(&mut self) {
@@ -85,35 +108,44 @@ impl Drop for TapoPtzHold {
 
 fn run_tapo_hold_loop(
     camera: CameraEntry,
-    angle_deg: u16,
     step_ms: u64,
     child_id: Option<String>,
-    max_hold: Duration,
     shared: Arc<TapoHoldShared>,
 ) {
     let step_interval = Duration::from_millis(step_ms.clamp(50, 10_000));
-    let deadline = Instant::now() + max_hold;
+    let mut seen_seq = 0u64;
     for _ in 0..TAPO_PTZ_STEPS_MAX {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (angle_deg, remaining) = {
+            let mut guard = shared
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            if now >= guard.deadline {
+                drop(guard);
+                let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
+                return;
+            }
+            let wait_for = step_interval.min(guard.deadline.saturating_duration_since(now));
+            if guard.wakeup_seq == seen_seq {
+                let (next_guard, _) = shared
+                    .cv
+                    .wait_timeout_while(guard, wait_for, |state| {
+                        !shared.cancelled.load(Ordering::Acquire) && state.wakeup_seq == seen_seq
+                    })
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard = next_guard;
+            }
+            if shared.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            seen_seq = guard.wakeup_seq;
+            (
+                guard.angle_deg,
+                guard.deadline.saturating_duration_since(Instant::now()),
+            )
+        };
         if remaining.is_zero() {
-            let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
-            return;
-        }
-        let wait_for = step_interval.min(remaining);
-        let guard = shared
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_guard, _) = shared
-            .cv
-            .wait_timeout_while(guard, wait_for, |_| {
-                !shared.cancelled.load(Ordering::Acquire)
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if shared.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        if Instant::now() >= deadline {
             let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
             return;
         }
@@ -210,13 +242,20 @@ pub(in crate::server) fn handle_ptz_authorized(
             "PTZ command has no action",
         )
     })?;
-    let mut owners = state.ptz_owners.try_lock().map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::Rejected,
-            409,
-            "another PTZ command is in progress",
-        )
-    })?;
+    let mut owners = if matches!(action, proto::ptz_command::Action::Stop(_)) {
+        state
+            .ptz_owners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    } else {
+        state.ptz_owners.try_lock().map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::Rejected,
+                409,
+                "another PTZ command is in progress",
+            )
+        })?
+    };
     let camera = resolve_ptz_camera(state, &owners, &command.source_id, &action)?;
     if !matches!(action, proto::ptz_command::Action::Stop(_)) && !ptz_capability(&camera).supported
     {
@@ -361,14 +400,19 @@ fn move_camera(
         ));
     }
     let movement = super::movement(camera, continuous)?;
-    let (previous_dahua_code, previous_tapo_angle) = cancel_existing_tapo_hold(owners, camera);
     if let Some((angle_deg, step_ms)) = movement.tapo_step() {
-        if let Some(prev_angle) = previous_tapo_angle
-            && prev_angle != angle_deg
+        if let Some(hold) = owners
+            .get(&camera.info.id)
+            .and_then(|owner| owner.tapo_hold.as_ref())
         {
-            let _ = super::tapo_motor_stop(camera, super::tapo_child_id(camera));
+            hold.update(angle_deg, TAPO_PTZ_MAX_HOLD);
+            return Ok(());
         }
         return move_tapo_camera(owners, camera, session_id, angle_deg, step_ms);
+    }
+    let (previous_dahua_code, previous_tapo_angle) = cancel_existing_tapo_hold(owners, camera);
+    if previous_tapo_angle.is_some() {
+        let _ = super::tapo_motor_stop(camera, super::tapo_child_id(camera));
     }
     let next_dahua_code = movement.dahua_code();
     owners.insert(
@@ -401,7 +445,7 @@ fn cancel_existing_tapo_hold(
     };
     let dahua_code = owner.active_dahua_code;
     let prev_angle = owner.tapo_hold.as_mut().map(|hold| {
-        let angle = hold.angle_deg;
+        let angle = hold.angle_deg();
         hold.cancel_and_join();
         angle
     });
