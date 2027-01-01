@@ -22,7 +22,7 @@ use crate::cameras::{CameraConfig, OnvifPtzInfo, validate_pinned_onvif_endpoint}
 
 const ONVIF_PTZ_TIMEOUT: Duration = Duration::from_secs(5);
 const ONVIF_PTZ_CLIENT_CACHE_MAX: usize = 64;
-const TAPO_PTZ_STEP_MS_DEFAULT: u64 = 250;
+const TAPO_PTZ_STEP_MS_DEFAULT: u64 = 120;
 const TAPO_PTZ_STEP_MS_MIN: u64 = 50;
 const TAPO_PTZ_STEP_MS_MAX: u64 = 10_000;
 
@@ -231,6 +231,17 @@ fn send_dahua_move(
     Ok(())
 }
 
+fn prefer_onvif_continuous_for_tapo(camera: &CameraEntry) -> Option<OnvifPtzInfo> {
+    if tapo_child_id(camera).is_some() {
+        return None;
+    }
+    let ptz = camera.runtime_camera.as_ref()?.ptz.as_ref()?;
+    if !ptz.continuous_move {
+        return None;
+    }
+    ptz.onvif.clone()
+}
+
 pub(super) fn movement(
     camera: &CameraEntry,
     movement: &proto::PtzContinuous,
@@ -238,7 +249,15 @@ pub(super) fn movement(
     match vendor_control(camera) {
         Some(VendorControl::Hikvision(_)) => hikvision_movement(camera, movement),
         Some(VendorControl::Dahua(_)) => dahua_movement(camera, movement),
-        Some(VendorControl::Tapo) => tapo_movement(camera, movement),
+        Some(VendorControl::Tapo) => {
+            if let Some(info) = prefer_onvif_continuous_for_tapo(camera) {
+                if movement.zoom != 0.0 {
+                    return Err(unsupported("Tapo PTZ does not support zoom"));
+                }
+                return onvif_movement(movement, info);
+            }
+            tapo_movement(camera, movement)
+        }
         Some(VendorControl::OnvifPtz(info)) => onvif_movement(movement, info),
         Some(VendorControl::Reolink) | None => {
             let (operation, speed) = super::ptz_continuous_operation(movement)?;
@@ -446,8 +465,15 @@ pub(super) fn stop_with_dahua_code(
             dahua_client(camera, &route)?.ptz_stop(route.channel, code)?;
             Ok(())
         }
-        Some(VendorControl::Tapo) => tapo_motor_stop(camera, tapo_child_id(camera))
-            .map_err(|err| anyhow::anyhow!("{}", err.message)),
+        Some(VendorControl::Tapo) => {
+            if let Some(info) = prefer_onvif_continuous_for_tapo(camera)
+                && onvif_stop(camera, &info).is_ok()
+            {
+                return Ok(());
+            }
+            tapo_motor_stop(camera, tapo_child_id(camera))
+                .map_err(|err| anyhow::anyhow!("{}", err.message))
+        }
         Some(VendorControl::OnvifPtz(info)) => onvif_stop(camera, &info),
         Some(VendorControl::Reolink) | None => {
             Movement::Reolink(super::PtzOp::Stop, super::PTZ_STOP_SPEED).send(camera)
@@ -1359,5 +1385,66 @@ mod tests {
             accept_thread.join().unwrap(),
             "Retina UDP Reolink camera must open an HTTP CGI connection instead of skipping HTTP as BCUDP"
         );
+    }
+
+    #[test]
+    fn tapo_movement_prefers_onvif_continuous_except_for_hub_children() {
+        let onvif_info = crate::cameras::OnvifPtzInfo {
+            service_url: "http://192.0.2.90:2020/onvif/ptz_service".to_owned(),
+            profile_token: "profile_1".to_owned(),
+            node_token: Some("node_1".to_owned()),
+        };
+        let make_tapo = |extra_toml: &str| {
+            let cfg: CameraConfig = toml::from_str(&format!(
+                "ip='192.0.2.90'\nmanufacturer='TP-Link'\nmodel='Tapo C225'\nusername='admin'\npassword='pw'\n[tapo]\ncloud_email='user@example.invalid'\ncloud_password='secret'\n{extra_toml}"
+            ))
+            .unwrap();
+            let runtime = crate::cameras::Camera {
+                config: cfg.clone(),
+                device: Default::default(),
+                reported_manufacturer: None,
+                hostname: None,
+                mac_address: None,
+                ports: Default::default(),
+                capabilities: crate::cameras::CameraCapabilities {
+                    ptz: true,
+                    ..Default::default()
+                },
+                event_service: None,
+                profiles: Vec::new(),
+                is_reolink: false,
+                ptz: Some(crate::cameras::PtzInfo {
+                    continuous_move: true,
+                    onvif: Some(onvif_info.clone()),
+                    ..Default::default()
+                }),
+                imaging: None,
+            };
+            crate::server::camera_entry(&cfg, Some(&runtime))
+        };
+        let req = proto::PtzContinuous {
+            pan: 0.4,
+            tilt: -0.2,
+            zoom: 0.0,
+        };
+        let direct_cam = make_tapo("");
+        assert!(matches!(
+            movement(&direct_cam, &req).unwrap(),
+            Movement::OnvifPtz { .. }
+        ));
+        let zoom_req = proto::PtzContinuous {
+            pan: 0.0,
+            tilt: 0.0,
+            zoom: 0.5,
+        };
+        assert_eq!(
+            movement(&direct_cam, &zoom_req).err().unwrap()._http_status,
+            501
+        );
+        let child_cam = make_tapo("child_device_id='CHILD1'\n");
+        assert!(matches!(
+            movement(&child_cam, &req).unwrap(),
+            Movement::Tapo { .. }
+        ));
     }
 }
