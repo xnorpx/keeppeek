@@ -131,15 +131,15 @@ impl ApiMediaRuntime {
                 .requested_quality()
                 .unwrap_or(StreamQuality::High);
             let desired_bps = subscription.desired_bitrate(quality).as_u64();
-            let active_required_bps = subscription
-                .desired_source_bitrate(subscription.active_source)
-                .as_u64();
-            let retained_bps = desired_bps.max(active_required_bps);
             let active_source_bps = subscription
                 .source_bitrate(subscription.active_source)
                 .as_u64();
-            demand.active_bps = demand.active_bps.saturating_add(active_source_bps);
             if adaptive_auto(subscription) {
+                let active_required_bps = subscription
+                    .desired_source_bitrate(subscription.active_source)
+                    .as_u64();
+                let retained_bps = desired_bps.max(active_required_bps);
+                demand.active_bps = demand.active_bps.saturating_add(active_source_bps);
                 // ponytail: Add 50% probe headroom while an Auto track stays on Sub so str0m
                 // probes aggressively past automatic_source's Main upgrade threshold.
                 let target_bps = if subscription.active_source != subscription.high_source {
@@ -162,10 +162,21 @@ impl ApiMediaRuntime {
                 demand.minimum_bps = demand
                     .minimum_bps
                     .saturating_add(subscription.source_bitrate(low).as_u64());
+            } else if quality == StreamQuality::KeyframeOnly {
+                let kf_bps = keyframe_only_bitrate_bps(active_source_bps).min(desired_bps);
+                demand.active_bps = demand.active_bps.saturating_add(kf_bps);
+                demand.desired_bps = demand.desired_bps.saturating_add(desired_bps);
+                demand.reserved_bps = demand.reserved_bps.saturating_add(desired_bps);
+                demand.minimum_bps = demand.minimum_bps.saturating_add(desired_bps);
             } else {
+                let active_required_bps = subscription
+                    .desired_source_bitrate(subscription.active_source)
+                    .as_u64();
+                let retained_bps = desired_bps.max(active_required_bps);
+                demand.active_bps = demand.active_bps.saturating_add(active_source_bps);
                 demand.desired_bps = demand.desired_bps.saturating_add(retained_bps);
                 let target_source = match quality {
-                    StreamQuality::Low => {
+                    StreamQuality::Low | StreamQuality::KeyframeOnly => {
                         subscription.low_source.unwrap_or(subscription.high_source)
                     }
                     StreamQuality::Auto | StreamQuality::High => subscription.high_source,

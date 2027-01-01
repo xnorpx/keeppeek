@@ -138,6 +138,7 @@ impl SharedFixture {
                 StreamQuality::Auto => api::VideoQuality::Auto,
                 StreamQuality::High => api::VideoQuality::High,
                 StreamQuality::Low => api::VideoQuality::Low,
+                StreamQuality::KeyframeOnly => api::VideoQuality::KeyframeOnly,
             } as i32,
             variant_id: exact.map(|stream| stream.to_string()).unwrap_or_default(),
         };

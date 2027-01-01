@@ -338,7 +338,8 @@ multiple `story-frame` JPEGs.
 
 `VideoQuality` selects among a source session's video variants by `quality_rank`. `low` selects
 the smallest rank and `high` selects the largest, so a single variant resolves both
-to that variant. `auto` sorts by `(quality_rank, variant_id)` and, for three or more variants,
+to that variant. `keyframe_only` selects the smallest rank and forwards only IDR keyframes at most
+once per second. `auto` sorts by `(quality_rank, variant_id)` and, for three or more variants,
 selects index `(count - 1) / 2` before applying connection constraints.
 
 A source session advertises generic data payload types directly because payload type names are
@@ -671,7 +672,9 @@ A video subscription's `video_quality` defaults to `auto` when omitted because
 `VIDEO_QUALITY_AUTO` is the protobuf zero value. `auto` lets the server select and later change
 the rendition of an automatic subscription. When a source has three or more ordered simulcast
 renditions, auto initially uses a middle rendition. `high` requests the highest-ranked variant
-and `low` requests the lowest-ranked variant advertised for that stream. The server rejects a
+and `low` requests the lowest-ranked variant advertised for that stream. `keyframe_only` requests
+the lowest-ranked variant and sends only IDR keyframes at most once per second for low-bandwidth
+previews. The server rejects a
 manual selection it cannot satisfy with `Error` and a
 `SubscriptionError` using `SUBSCRIPTION_ERROR_CODE_VIDEO_QUALITY_UNAVAILABLE`.
 

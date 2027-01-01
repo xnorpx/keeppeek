@@ -157,3 +157,41 @@ fn probe_padding_minimum_is_capped_and_cleared_for_fixed_tracks() {
     assert_eq!(fixture.media.bandwidth.minimum_bitrate_bps, Some(0));
     fixture.close();
 }
+
+#[test]
+fn keyframe_only_reserves_reduced_bandwidth_in_shared_session() {
+    let mut fixture = SharedFixture::new(&[StreamQuality::Auto; 8]);
+    {
+        let mut sources = fixture.session.inner.sources.lock().unwrap();
+        let focused_main = fixture.media.tracks[0].runtime.subscription.high_source;
+        sources
+            .entry(focused_main)
+            .or_default()
+            .bitrate
+            .set_estimate_bps(Some(8_000_000));
+        for track in &fixture.media.tracks[1..8] {
+            let sub = track.runtime.subscription.low_source.unwrap();
+            sources
+                .entry(sub)
+                .or_default()
+                .bitrate
+                .set_estimate_bps(Some(1_000_000));
+        }
+    }
+    for index in 1..8 {
+        fixture.replace_quality(index, StreamQuality::KeyframeOnly);
+    }
+    fixture.advance(1, true);
+    fixture.advance(1_050, true);
+    fixture.feedback(14_000_000, 1_100);
+    // 7 KeyframeOnly substreams at 1 Mbps reserve 7 * 200 kbps = 1.4 Mbps instead of 7 Mbps.
+    assert!(
+        fixture.allocation(0) >= 12_000_000,
+        "keyframe_only previews over-reserved bandwidth: allocation={}",
+        fixture.allocation(0)
+    );
+    fixture.advance(1_100, false);
+    fixture.advance(4_100, true);
+    assert_eq!(fixture.active_stream(0), StreamKind::Main);
+    fixture.close();
+}

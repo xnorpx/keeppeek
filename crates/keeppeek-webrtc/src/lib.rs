@@ -106,6 +106,9 @@ const DEFAULT_MAIN_BITRATE: Bitrate = Bitrate::mbps(8);
 const DEFAULT_SUB_BITRATE: Bitrate = Bitrate::mbps(1);
 const MAX_DESIRED_BITRATE: Bitrate = Bitrate::mbps(100);
 const MAX_PROBE_PADDING_BITRATE: Bitrate = Bitrate::mbps(25);
+const KEYFRAME_ONLY_MIN_INTERVAL: Duration = Duration::from_secs(1);
+const KEYFRAME_ONLY_BITRATE_DIVISOR: u64 = 5;
+const KEYFRAME_ONLY_MIN_BITRATE_BPS: u64 = 128_000;
 const SOURCE_BITRATE_WINDOW: Duration = Duration::from_secs(1);
 const TARGET_FRAME_DELIVERY: Duration = Duration::from_millis(100);
 const DESIRED_BITRATE_REFRESH: Duration = Duration::from_secs(1);
@@ -428,6 +431,7 @@ pub enum StreamQuality {
     Auto,
     High,
     Low,
+    KeyframeOnly,
 }
 
 impl StreamQuality {
@@ -436,6 +440,7 @@ impl StreamQuality {
             Self::Auto => 0,
             Self::High => 1,
             Self::Low => 2,
+            Self::KeyframeOnly => 3,
         }
     }
 
@@ -443,8 +448,13 @@ impl StreamQuality {
         match value {
             1 => Self::High,
             2 => Self::Low,
+            3 => Self::KeyframeOnly,
             _ => Self::Auto,
         }
+    }
+
+    const fn is_keyframe_only(self) -> bool {
+        matches!(self, Self::KeyframeOnly)
     }
 }
 
@@ -454,8 +464,15 @@ impl std::fmt::Display for StreamQuality {
             Self::Auto => formatter.write_str("auto"),
             Self::High => formatter.write_str("high"),
             Self::Low => formatter.write_str("low"),
+            Self::KeyframeOnly => formatter.write_str("keyframe_only"),
         }
     }
+}
+
+fn keyframe_only_bitrate_bps(source_bps: u64) -> u64 {
+    (source_bps / KEYFRAME_ONLY_BITRATE_DIVISOR)
+        .max(KEYFRAME_ONLY_MIN_BITRATE_BPS)
+        .min(source_bps)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -2853,10 +2870,22 @@ impl SourceSubscription {
         }
     }
 
+    fn is_keyframe_only(&self) -> bool {
+        self.requested_quality()
+            .is_some_and(StreamQuality::is_keyframe_only)
+    }
+
     fn desired_bitrate(&self, quality: StreamQuality) -> Bitrate {
+        if quality == StreamQuality::KeyframeOnly {
+            let source = self.low_source.unwrap_or(self.high_source);
+            let source_bps = self.source_bitrate(source).as_u64();
+            return Bitrate::bps(keyframe_only_bitrate_bps(source_bps));
+        }
         let source = match quality {
             StreamQuality::Auto | StreamQuality::High => self.high_source,
-            StreamQuality::Low => self.low_source.unwrap_or(self.high_source),
+            StreamQuality::Low | StreamQuality::KeyframeOnly => {
+                self.low_source.unwrap_or(self.high_source)
+            }
         };
         self.desired_source_bitrate(source)
     }
@@ -2946,7 +2975,9 @@ impl SourceSubscription {
             self.downgrade_since = None;
         }
         let target = match requested {
-            StreamQuality::Low => self.low_source.unwrap_or(self.high_source),
+            StreamQuality::Low | StreamQuality::KeyframeOnly => {
+                self.low_source.unwrap_or(self.high_source)
+            }
             StreamQuality::High => self.high_source,
             StreamQuality::Auto => self.automatic_source(now),
         };
@@ -3288,6 +3319,8 @@ struct TrackRuntime {
     recovering_queue_gap: bool,
     received_source_frame: bool,
     keyframe_prepared: bool,
+    skipped_interframes_in_keyframe_only: bool,
+    last_keyframe_only_sent_at: Option<Instant>,
 }
 
 impl TrackRuntime {
@@ -3354,6 +3387,8 @@ impl TrackRuntime {
             recovering_queue_gap: false,
             received_source_frame: false,
             keyframe_prepared: false,
+            skipped_interframes_in_keyframe_only: false,
+            last_keyframe_only_sent_at: None,
         }
     }
 
@@ -3364,6 +3399,8 @@ impl TrackRuntime {
         self.recovering_queue_gap = false;
         self.received_source_frame = false;
         self.keyframe_gate.reset();
+        self.skipped_interframes_in_keyframe_only = false;
+        self.last_keyframe_only_sent_at = None;
     }
 
     fn update_subscription(&mut self, plan: &MediaSubscriptionPlan) {
@@ -5136,7 +5173,9 @@ impl WebRtc {
                             ) {
                                 StreamQuality::Auto => requested_auto += 1,
                                 StreamQuality::High => requested_high += 1,
-                                StreamQuality::Low => requested_low += 1,
+                                StreamQuality::Low | StreamQuality::KeyframeOnly => {
+                                    requested_low += 1;
+                                }
                             }
                             if !api_session_ids.contains(&subscriber.id)
                                 && control.has_estimated_bitrate.load(Ordering::Acquire)
@@ -6245,7 +6284,9 @@ fn drive_track_runtime(
         track.recovering_queue_gap = false;
         track.keyframe_prepared = true;
         if use_cached {
-            let gop = (track.keyframe_gate.allows(FrameOrigin::Cached, true)
+            let keyframe_only = track.subscription.is_keyframe_only();
+            let gop = (!keyframe_only
+                && track.keyframe_gate.allows(FrameOrigin::Cached, true)
                 && track.subscription.pending_source.is_none())
             .then(|| track.subscription.prepare_startup_gop(&track.rx, now))
             .flatten();
@@ -6348,6 +6389,9 @@ fn drive_track_runtime(
                     notifications.push(notification);
                 }
                 track.keyframe_gate.mark_written(FrameOrigin::Cached);
+                if track.subscription.is_keyframe_only() {
+                    track.last_keyframe_only_sent_at = Some(now);
+                }
                 wrote_media = true;
                 if !messages.is_empty() {
                     data_messages.push(GuardedMedia {
@@ -6407,6 +6451,22 @@ fn drive_track_runtime(
             );
             track.received_source_frame = true;
         }
+        let keyframe_only = track.subscription.is_keyframe_only();
+        if keyframe_only {
+            if !frame.is_keyframe
+                || track.last_keyframe_only_sent_at.is_some_and(|sent| {
+                    now.saturating_duration_since(sent) < KEYFRAME_ONLY_MIN_INTERVAL
+                })
+            {
+                track.skipped_interframes_in_keyframe_only = true;
+                track.subscription.record_discarded_frames(1);
+                continue;
+            }
+        } else if track.skipped_interframes_in_keyframe_only && !frame.is_keyframe {
+            // Wait for an IDR after leaving keyframe-only mode to keep decoder reference frames valid.
+            track.subscription.record_discarded_frames(1);
+            continue;
+        }
         let frame_allowed = track
             .keyframe_gate
             .allows(FrameOrigin::Live, frame.is_keyframe);
@@ -6435,6 +6495,10 @@ fn drive_track_runtime(
             }
             track.keyframe_gate.mark_written(FrameOrigin::Live);
             track.recovering_queue_gap = false;
+            if frame.is_keyframe {
+                track.skipped_interframes_in_keyframe_only = false;
+                track.last_keyframe_only_sent_at = keyframe_only.then_some(now);
+            }
             track.subscription.record_written_frame();
             wrote_media = true;
             if !messages.is_empty() {
@@ -15036,6 +15100,128 @@ mod tests {
                 assert!(!frame.is_keyframe);
             }
         }
+    }
+
+    #[test]
+    fn keyframe_only_skips_p_frames_paces_keyframes_and_waits_for_idr_on_resume() {
+        let start = Instant::now();
+        let (mut server, _browser, video_mid, current) = connected_rtp_video_peers(start, 50_115);
+        let webrtc = WebRtc::default();
+        let camera_ip: IpAddr = "192.0.2.88".parse().unwrap();
+        let sub_source = Source {
+            camera_ip,
+            stream: StreamKind::Sub,
+        };
+        let control = Arc::new(SessionControl::new(
+            StreamQuality::KeyframeOnly,
+            StreamKind::Sub,
+        ));
+        let mut track = TrackRuntime::new(
+            TrackPlan {
+                track_id: TrackId::parse("camera-kf".to_owned()).unwrap(),
+                camera_ip,
+                has_main_stream: true,
+                has_sub_stream: true,
+                selected_stream: StreamKind::Sub,
+                recording_label: "camera-kf".to_owned(),
+            },
+            TrackDelivery::Rtp(video_mid),
+            TrackDeps {
+                inner: webrtc.live.inner.clone(),
+                session_id: SessionId(2),
+                control: control.clone(),
+                poller: Arc::new(Poller::new().unwrap()),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                recording_demand: None,
+            },
+        );
+        let mut permits = TransportPermits::default();
+        let publish = |server: &mut Rtc,
+                       track: &mut TrackRuntime,
+                       permits: &mut TransportPermits,
+                       offset_ms: u64,
+                       is_keyframe: bool| {
+            let offset = Duration::from_millis(offset_ms);
+            webrtc.live.publish(
+                sub_source,
+                VideoCodec::H264,
+                is_keyframe,
+                current + offset,
+                Some(offset),
+                if is_keyframe {
+                    test_h264_idr_payload()
+                } else {
+                    test_h264_delta_payload(offset_ms as u8)
+                },
+            );
+            drive_track_runtime(server, track, true, current + offset, permits, None)
+                .unwrap()
+                .wrote_media
+        };
+
+        // Cached startup keyframe + P-frame while idle: startup emits 1 IDR only.
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            true,
+            current,
+            Some(Duration::ZERO),
+            test_h264_idr_payload(),
+        );
+        webrtc.live.publish(
+            sub_source,
+            VideoCodec::H264,
+            false,
+            current + Duration::from_millis(33),
+            Some(Duration::from_millis(33)),
+            test_h264_delta_payload(1),
+        );
+        let startup = drive_track_runtime(
+            &mut server,
+            &mut track,
+            true,
+            current + Duration::from_millis(33),
+            &mut permits,
+            None,
+        )
+        .unwrap();
+        assert!(startup.wrote_media);
+        assert!(
+            !track.keyframe_gate.has_live_gop(),
+            "keyframe_only startup must not replay the cached GOP"
+        );
+
+        // Live P-frame and early keyframe (< 1s) are skipped.
+        assert!(!publish(&mut server, &mut track, &mut permits, 100, false));
+        assert!(track.skipped_interframes_in_keyframe_only);
+        assert!(!publish(&mut server, &mut track, &mut permits, 500, true));
+
+        // Keyframe after 1s interval is sent.
+        assert!(publish(&mut server, &mut track, &mut permits, 1_100, true));
+        assert!(!track.skipped_interframes_in_keyframe_only);
+
+        // Skip another P-frame, then switch back to Low: must wait for next IDR.
+        assert!(!publish(
+            &mut server,
+            &mut track,
+            &mut permits,
+            1_200,
+            false
+        ));
+        assert!(track.skipped_interframes_in_keyframe_only);
+        control
+            .requested_quality
+            .store(StreamQuality::Low.as_u8(), Ordering::Release);
+        assert!(!publish(
+            &mut server,
+            &mut track,
+            &mut permits,
+            1_300,
+            false
+        ));
+        assert!(publish(&mut server, &mut track, &mut permits, 1_400, true));
+        assert!(!track.skipped_interframes_in_keyframe_only);
+        assert!(publish(&mut server, &mut track, &mut permits, 1_500, false));
     }
 
     #[test]
