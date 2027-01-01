@@ -34,7 +34,6 @@ pub enum WsEvent {
 
 enum WsStream {
     Tls(Box<TlsStream<TcpStream>>),
-    #[cfg(test)]
     Plain(TcpStream),
 }
 
@@ -42,7 +41,6 @@ impl Read for WsStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Tls(s) => s.read(buf),
-            #[cfg(test)]
             Self::Plain(s) => s.read(buf),
         }
     }
@@ -52,7 +50,6 @@ impl Write for WsStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Tls(s) => s.write(buf),
-            #[cfg(test)]
             Self::Plain(s) => s.write(buf),
         }
     }
@@ -60,7 +57,6 @@ impl Write for WsStream {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Tls(s) => s.flush(),
-            #[cfg(test)]
             Self::Plain(s) => s.flush(),
         }
     }
@@ -70,7 +66,6 @@ impl WsStream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Tls(s) => s.get_ref().set_read_timeout(timeout),
-            #[cfg(test)]
             Self::Plain(s) => s.set_read_timeout(timeout),
         }
     }
@@ -107,20 +102,42 @@ impl WsClient {
         Ok(client)
     }
 
-    #[cfg(test)]
-    pub(crate) fn connect_plain_for_test(url: &Url, bearer_token: &str) -> anyhow::Result<Self> {
-        let host = url.host_str().unwrap_or("127.0.0.1");
+    /// Connects to a plaintext `ws://` loopback endpoint for local integration tests only.
+    pub(crate) fn connect_plain_loopback(url: &Url, bearer_token: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            url.scheme() == "ws",
+            "loopback relay signaling URL must use ws://"
+        );
+        let host = url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("signaling URL missing host"))?;
+        anyhow::ensure!(
+            matches!(host, "127.0.0.1" | "localhost" | "[::1]"),
+            "plaintext ws:// relay signaling is allowed only for loopback hosts"
+        );
         let port = url.port().unwrap_or(80);
-        let addr = (host, port).to_socket_addrs()?.next().unwrap();
+        let addr = (host, port)
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("loopback signaling host did not resolve"))?;
         let tcp = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
         tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(Duration::from_millis(500)))?;
-        tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+        tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+        tcp.set_write_timeout(Some(CONNECT_TIMEOUT))?;
         let mut client = Self {
             stream: WsStream::Plain(tcp),
         };
-        client.handshake(host, url.path(), bearer_token)?;
+        let path = url
+            .query()
+            .map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
+        client.handshake(host, &path, bearer_token)?;
+        client.stream.set_read_timeout(Some(POLL_READ_TIMEOUT))?;
         Ok(client)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connect_plain_for_test(url: &Url, bearer_token: &str) -> anyhow::Result<Self> {
+        Self::connect_plain_loopback(url, bearer_token)
     }
 
     fn handshake(&mut self, host: &str, path: &str, bearer_token: &str) -> anyhow::Result<()> {

@@ -8,6 +8,8 @@ use url::Url;
 
 /// Hardcoded HTTPS origin of the remote relay signaling service.
 pub const KEEPPEEK_REMOTE_RELAY_ORIGIN: &str = "https://keeppeek.app";
+/// Environment variable overriding the relay origin for local loopback tests only.
+pub const TEST_RELAY_LOOPBACK_ORIGIN_ENV: &str = "KEEPPEEK_TEST_RELAY_LOOPBACK_ORIGIN";
 /// Default keepalive interval in seconds for outbound WebSocket signaling.
 pub const DEFAULT_KEEPALIVE_SECS: u32 = 35;
 /// Minimum allowed keepalive interval in seconds.
@@ -184,6 +186,51 @@ pub fn validate_service_origin(origin: &str) -> anyhow::Result<String> {
     Ok(trimmed.to_owned())
 }
 
+/// Parses an `http://` loopback origin with an explicit port for local integration tests.
+#[must_use]
+pub fn parse_test_loopback_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > MAX_SERVICE_ORIGIN_BYTES {
+        return None;
+    }
+    let url = Url::parse(trimmed).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return None;
+    }
+    let port = url.port()?;
+    Some(format!("http://{host}:{port}"))
+}
+
+/// Returns the active relay origin, allowing a loopback `http://` test override via env var.
+#[must_use]
+pub fn effective_service_origin() -> String {
+    std::env::var(TEST_RELAY_LOOPBACK_ORIGIN_ENV)
+        .ok()
+        .as_deref()
+        .and_then(parse_test_loopback_origin)
+        .unwrap_or_else(|| KEEPPEEK_REMOTE_RELAY_ORIGIN.to_owned())
+}
+
+/// Returns true when a valid loopback test relay origin override is configured.
+#[must_use]
+pub fn is_test_loopback_origin_active() -> bool {
+    std::env::var(TEST_RELAY_LOOPBACK_ORIGIN_ENV)
+        .ok()
+        .as_deref()
+        .and_then(parse_test_loopback_origin)
+        .is_some()
+}
+
 /// Checks that an ICE server URI uses only `stun:`, `turn:`, or `turns:`.
 pub fn validate_ice_uri_scheme(raw: &str) -> anyhow::Result<()> {
     let lower = raw.trim().to_ascii_lowercase();
@@ -250,5 +297,33 @@ relay_token = "raw-token"
         )
         .unwrap();
         assert!(parse_settings(plaintext_token).is_err());
+    }
+
+    #[test]
+    fn parses_only_strict_loopback_http_test_origins() {
+        assert_eq!(
+            parse_test_loopback_origin("http://127.0.0.1:8080/").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            parse_test_loopback_origin("http://localhost:9000").as_deref(),
+            Some("http://localhost:9000")
+        );
+        assert_eq!(
+            parse_test_loopback_origin("http://[::1]:9001").as_deref(),
+            Some("http://[::1]:9001")
+        );
+        for rejected in [
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "http://192.168.1.10:8080",
+            "http://example.com:8080",
+            "http://user:pass@127.0.0.1:8080",
+            "http://127.0.0.1:8080/path",
+            "http://127.0.0.1:8080?a=1",
+            "http://127.0.0.1:8080#frag",
+        ] {
+            assert_eq!(parse_test_loopback_origin(rejected), None, "{rejected}");
+        }
     }
 }

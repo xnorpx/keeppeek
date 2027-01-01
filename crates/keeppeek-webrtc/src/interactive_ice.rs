@@ -182,7 +182,9 @@ impl BoundedTcpTxRing {
                         self.queue.pop_front();
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotConnected) => {
+                    return Ok(false);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -273,9 +275,8 @@ impl InteractiveIceRuntime {
                     let wants_tcp = lower.contains("transport=tcp");
                     if wants_tcp && turn_tcp.is_none() {
                         if let Ok(stream) = connect_nonblocking_turn_tcp(addr) {
-                            let _ = unsafe {
-                                poller.add(&stream, PollEvent::readable(TURN_TCP_EVENT_KEY))
-                            };
+                            let _ =
+                                unsafe { poller.add(&stream, PollEvent::all(TURN_TCP_EVENT_KEY)) };
                             let mut client = TurnClient::new(
                                 TurnConfig {
                                     server_addr: addr,
@@ -473,8 +474,11 @@ impl InteractiveIceRuntime {
                         break;
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(_) => {
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::NotConnected) => {
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "TURN TCP read failed");
                     let _ = poller.delete(stream);
                     self.turn_tcp_stream = None;
                     break;
@@ -609,7 +613,8 @@ impl InteractiveIceRuntime {
 
     fn flush_tcp_tx(&mut self, poller: &Poller) {
         if let Some(stream) = self.turn_tcp_stream.as_mut() {
-            if self.turn_tcp_tx.flush(stream).is_err() {
+            if let Err(e) = self.turn_tcp_tx.flush(stream) {
+                tracing::warn!(error = %e, "TURN TCP write failed");
                 let _ = poller.delete(stream);
                 self.turn_tcp_stream = None;
                 return;
