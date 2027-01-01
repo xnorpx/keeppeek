@@ -2219,3 +2219,126 @@ fn e2ee_cloud_skips_snapshot_resolver_when_suppressed_or_disabled() {
     drop(fixture.cloud);
     std::fs::remove_dir_all(fixture.dir).unwrap();
 }
+
+#[test]
+fn publish_event_routes_person_detection_to_cloud_notification_runtime() {
+    use crate::notifications::model::{
+        Action, AttachmentPolicy, Channel, EnrichmentPolicy, FailurePolicy, Filter, Rule, Schedule,
+        Template, Trigger,
+    };
+
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let (dir, state, runtime, cloud, catalog) = setup_server("publish-person-cloud", true);
+    let mut settings = cloud.settings();
+    settings.enabled = true;
+    cloud.apply_settings(settings, now_ms).unwrap();
+
+    let rule = Rule {
+        id: "cloud-person".to_owned(),
+        name: "Cloud person alerts".to_owned(),
+        enabled: true,
+        revision: 1,
+        owner_id: "local".to_owned(),
+        triggers: vec![Trigger::EventCreated, Trigger::EventUpdated],
+        filter: Filter {
+            event_kinds: vec!["person".to_owned()],
+            ..Filter::default()
+        },
+        schedule: Schedule {
+            timezone: "UTC".to_owned(),
+            active_windows: Vec::new(),
+            quiet_hours: None,
+        },
+        cooldowns: Vec::new(),
+        rate_limits: Vec::new(),
+        critical_bypass: None,
+        enrichment: EnrichmentPolicy {
+            deadline_ms: 5_000,
+            maximum_revisions: 4,
+            maximum_attempts: 2,
+            maximum_attachment_bytes: 1_048_576,
+            wake_after_deadline: true,
+        },
+        actions: vec![Action {
+            enabled: true,
+            channel: Channel::KeeppeekService,
+            destination: String::new(),
+            template: Template {
+                title: "Person detected".to_owned(),
+                body: String::new(),
+            },
+            attachment: AttachmentPolicy::WhenAvailable,
+            allow_second_delivery: false,
+        }],
+        failure: FailurePolicy {
+            maximum_attempts: 3,
+            maximum_retry_interval_ms: 5_000,
+            expiry_ms: 60_000,
+        },
+    };
+    runtime.handle().save_draft(rule, 0, now_ms).unwrap();
+    runtime
+        .handle()
+        .activate("cloud-person", "local", 0, 1, now_ms)
+        .unwrap();
+
+    let handler = test_control_handler(state);
+    let timeline_event = TimelineEvent {
+        id: "evt-person-1".to_owned(),
+        revision: 1,
+        camera_id: "testcam".to_owned(),
+        stream: Some("sub".to_owned()),
+        source: EventSource::KeepPeek,
+        kind: "person".to_owned(),
+        start_time_ms: now_ms,
+        end_time_ms: None,
+        confidence: Some(0.92),
+        bbox: None,
+        bbox_attachment_id: None,
+        zone: None,
+        text: None,
+        payload: None,
+        attachments: Vec::new(),
+        canonical_attachment_id: None,
+        icon_key: "person".to_owned(),
+        rejected_icon_key: None,
+        thumbnail_filename: None,
+        object: None,
+        related_objects: Vec::new(),
+        scene: None,
+    };
+    let wire_event = proto::Event {
+        event_id: timeline_event.id.clone(),
+        revision: timeline_event.revision,
+        source_id: timeline_event.camera_id.clone(),
+        event_type: timeline_event.kind.clone(),
+        ..proto::Event::default()
+    };
+
+    handler.route_committed_event(wire_event, timeline_event, None);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if cloud.metrics_snapshot(now_ms + 1_000).signals_accepted >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let metrics = cloud.metrics_snapshot(now_ms + 1_000);
+    assert!(
+        metrics.signals_accepted >= 1,
+        "expected PublishEvent person detection to deliver cloud signal, got {metrics:?}"
+    );
+
+    drop(handler);
+    runtime.shutdown();
+    drop(cloud);
+    drop(catalog);
+    std::fs::remove_dir_all(dir).unwrap();
+}

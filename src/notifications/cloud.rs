@@ -326,7 +326,10 @@ impl CloudSignalRuntime {
             config_path,
             state_db_path,
             settings,
-            Arc::new(HttpsSignalTransport::new()),
+            Arc::new(HttpsSignalTransport::with_timeout(
+                CLOUD_REQUEST_TIMEOUT,
+                crate::config::remote_relay::is_test_loopback_origin_active(),
+            )),
             now_ms,
         )
     }
@@ -1504,7 +1507,10 @@ pub fn send_direct_system_alert(
     let Some(settings) = load_lenient_cloud_settings(config_path) else {
         return Ok(false);
     };
-    let transport = HttpsSignalTransport::new();
+    let transport = HttpsSignalTransport::with_timeout(
+        CLOUD_REQUEST_TIMEOUT,
+        crate::config::remote_relay::is_test_loopback_origin_active(),
+    );
     send_direct_system_alert_with_transport(
         config_path,
         &settings,
