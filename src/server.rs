@@ -10298,20 +10298,19 @@ impl ServerState {
         &self.access_manager
     }
 
-    pub(crate) fn register_relayed_session_owner(&self, session_id: SessionId, key_id: &str) {
+    pub(crate) fn register_relayed_session_owner(
+        &self,
+        session_id: SessionId,
+        credential: crate::access::AuthenticatedCredential,
+    ) {
         let now_at = Instant::now();
         let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
         let absolute_timeout_ms =
             i64::try_from(self.api_session_policy.absolute_timeout.as_millis()).unwrap_or(i64::MAX);
-        let principal = ApiPrincipal {
-            identity: ApiPrincipalIdentity::Credential {
-                id: Uuid::parse_str(key_id).unwrap_or_else(|_| Uuid::nil()),
-                revision: 1,
-            },
-            display_name: format!("Relay ({key_id})"),
-            role: AccessRole::User,
-            credential_expires_at_ms: None,
-        };
+        let principal = ApiPrincipal::credential(credential);
+        let absolute_expires_at_ms = now_ms
+            .saturating_add(absolute_timeout_ms)
+            .min(principal.credential_expires_at_ms.unwrap_or(i64::MAX));
         let classification = ClientClassification {
             peer_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             effective_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -10324,7 +10323,7 @@ impl ServerState {
             classification,
             created_at_ms: now_ms,
             last_activity_at_ms: now_ms,
-            absolute_expires_at_ms: now_ms.saturating_add(absolute_timeout_ms),
+            absolute_expires_at_ms,
             last_activity: now_at,
         };
         self.api_session_owners

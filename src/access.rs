@@ -1062,30 +1062,50 @@ impl AccessManager {
         Ok(key_id)
     }
 
-    /// Returns the raw Ed25519 public key bytes for an active paired mobile credential.
-    pub(crate) fn paired_mobile_pubkey(
+    /// Returns the active paired mobile credential and raw Ed25519 public key bytes.
+    pub(crate) fn paired_mobile_credential(
         &self,
         key_id: &str,
         nvr_id: &str,
         now_ms: i64,
-    ) -> Option<Vec<u8>> {
-        let encoded = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .catalog
-            .credentials
-            .iter()
-            .find(|c| {
+    ) -> Option<(AuthenticatedCredential, Vec<u8>)> {
+        let (credential, encoded) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stored = state.catalog.credentials.iter().find(|c| {
                 c.endpoint_kind == EndpointKind::PairedMobile
                     && c.revoked_at_ms.is_none()
                     && !c.disabled
                     && c.expires_at_ms.is_none_or(|exp| exp > now_ms)
                     && (c.id.to_string() == key_id || c.name == key_id)
                     && c.paired_nvr_id.as_deref() == Some(nvr_id)
-            })
-            .and_then(|c| c.ed25519_pubkey_b64.clone())?;
-        crate::relay::security::decode_base64_flexible(&encoded).ok()
+            })?;
+            let encoded = stored.ed25519_pubkey_b64.clone()?;
+            let credential = AuthenticatedCredential {
+                id: stored.id,
+                name: stored.name.clone(),
+                role: stored.role,
+                revision: stored.revision,
+                expires_at_ms: stored.expires_at_ms,
+            };
+            (credential, encoded)
+        };
+        let pubkey = crate::relay::security::decode_base64_flexible(&encoded).ok()?;
+        Some((credential, pubkey))
+    }
+
+    /// Returns the raw Ed25519 public key bytes for an active paired mobile credential.
+    #[cfg(test)]
+    pub(crate) fn paired_mobile_pubkey(
+        &self,
+        key_id: &str,
+        nvr_id: &str,
+        now_ms: i64,
+    ) -> Option<Vec<u8>> {
+        self.paired_mobile_credential(key_id, nvr_id, now_ms)
+            .map(|(_, key)| key)
     }
 
     /// Returns the bound canonical NVR ID only when the credential is an active paired mobile endpoint.

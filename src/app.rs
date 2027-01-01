@@ -890,10 +890,10 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
                 "relay session rate limit exceeded"
             );
         }
-        let pubkey = self
+        let (credential, pubkey) = self
             .server_state
             .access_manager()
-            .paired_mobile_pubkey(&e2e_auth.key_id, &nvr_id, now_ms)
+            .paired_mobile_credential(&e2e_auth.key_id, &nvr_id, now_ms)
             .ok_or_else(|| anyhow::anyhow!("unknown or revoked paired mobile key"))?;
         // Verify E2E Ed25519 signature BEFORE allocating a WebRTC session or TURN relay.
         crate::relay::verify_offer_e2e_auth(
@@ -941,12 +941,14 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
                 credential: s.credential,
             })
             .collect();
-        let prepared = self
-            .webrtc
-            .prepare_relayed_api_offer(offer, &ice_servers, sink, false)?;
+        let mut prepared =
+            self.webrtc
+                .prepare_relayed_api_offer(offer, &ice_servers, sink, false)?;
         let rtc_session_id = prepared.id();
+        // Publish WebRTC control before ownership so concurrent stale-session sweeps see it active.
+        prepared.register_control();
         self.server_state
-            .register_relayed_session_owner(rtc_session_id, &e2e_auth.key_id);
+            .register_relayed_session_owner(rtc_session_id, credential);
         let answer = prepared.start()?;
         self.sessions
             .lock()
