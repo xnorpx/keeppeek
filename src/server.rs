@@ -11273,6 +11273,7 @@ fn apply_identified_fields_locked(
 fn apply_identified_ptz_locked(camera: &mut CameraEntry, ptz: &crate::cameras::PtzInfo) {
     camera.info.capabilities.ptz = true;
     let Some(runtime) = &mut camera.runtime_camera else {
+        camera.runtime_camera = Some(camera_control::minimal_runtime_camera(camera, ptz.clone()));
         return;
     };
     runtime.capabilities.ptz = true;

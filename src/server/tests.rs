@@ -12892,6 +12892,57 @@ fn identified_camera_propagates_onvif_ptz_to_entry_and_runtime_capabilities() {
     assert!(ptz_cap.continuous);
 }
 
+#[test]
+fn apply_identified_camera_preserves_onvif_ptz_without_initial_runtime_camera() {
+    for (ip, manufacturer, model, expected_zoom) in [
+        ("192.0.2.84", "TP-Link", "Tapo C200", false),
+        ("192.0.2.85", "Generic", "Dome PTZ", true),
+    ] {
+        let camera_cfg = test_camera_config(ip, Some(model), CameraBackend::Retina);
+        let state = ServerState::empty();
+        state.upsert_camera(camera_entry(&camera_cfg, None));
+        let previous = state.camera(ip).unwrap();
+        assert!(previous.runtime_camera.is_none());
+        assert!(!camera_control::ptz_capability(&previous).supported);
+
+        let identified = crate::cameras::identify::IdentifiedCamera {
+            device: crate::cameras::DeviceInfo {
+                manufacturer: Some(manufacturer.to_owned()),
+                model: Some(model.to_owned()),
+                ..crate::cameras::DeviceInfo::default()
+            },
+            ptz: Some(crate::cameras::PtzInfo {
+                continuous_move: true,
+                onvif: Some(crate::cameras::OnvifPtzInfo {
+                    service_url: format!("http://{ip}:2020/onvif/ptz_service"),
+                    profile_token: "profile_1".to_owned(),
+                    node_token: Some("node_1".to_owned()),
+                }),
+                ..crate::cameras::PtzInfo::default()
+            }),
+            onvif_answered: true,
+            ..crate::cameras::identify::IdentifiedCamera::default()
+        };
+        state.apply_identified_camera(&previous, &identified);
+        let updated = state.camera(ip).unwrap();
+        assert!(updated.info.capabilities.ptz);
+        assert!(
+            updated
+                .runtime_camera
+                .as_ref()
+                .and_then(|runtime| runtime.ptz.as_ref())
+                .and_then(|ptz| ptz.onvif.as_ref())
+                .is_some()
+        );
+        assert_eq!(camera_control::ptz_transport_label(&updated), "onvif");
+        let ptz_cap = camera_control::ptz_capability(&updated);
+        assert!(ptz_cap.supported);
+        assert!(ptz_cap.continuous);
+        assert!(ptz_cap.presets);
+        assert_eq!(ptz_cap.zoom, expected_zoom);
+    }
+}
+
 fn test_camera_config(
     ip: &str,
     display_name: Option<&str>,

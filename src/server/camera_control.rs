@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use onvif::soap::client::{AuthType, ClientBuilder, Credentials as OnvifCredentials};
@@ -20,6 +21,7 @@ use crate::cameras::tapo::{
 use crate::cameras::{CameraConfig, OnvifPtzInfo, validate_pinned_onvif_endpoint};
 
 const ONVIF_PTZ_TIMEOUT: Duration = Duration::from_secs(5);
+const ONVIF_PTZ_CLIENT_CACHE_MAX: usize = 64;
 const TAPO_PTZ_STEP_MS_DEFAULT: u64 = 250;
 const TAPO_PTZ_STEP_MS_MIN: u64 = 50;
 const TAPO_PTZ_STEP_MS_MAX: u64 = 10_000;
@@ -28,7 +30,7 @@ mod capabilities;
 mod detections;
 mod doorbell;
 mod ptz;
-pub(super) use capabilities::{DahuaReport, Report, ptz_capability};
+pub(super) use capabilities::{DahuaReport, Report, minimal_runtime_camera, ptz_capability};
 pub(super) use detections::{discovered_kinds_for_camera, parse_reolink_ai_state};
 pub(super) use doorbell::{
     handle_get_chime_settings, handle_get_doorbell_settings, handle_set_chime_settings,
@@ -807,6 +809,20 @@ fn preset_numeric_id(raw: &str, index: usize) -> u32 {
         .unwrap_or_else(|| u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX))
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct OnvifPtzClientKey {
+    service_url: String,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+fn onvif_ptz_client_cache()
+-> &'static Mutex<HashMap<OnvifPtzClientKey, onvif::soap::client::Client>> {
+    static CACHE: OnceLock<Mutex<HashMap<OnvifPtzClientKey, onvif::soap::client::Client>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn onvif_ptz_client(
     camera: &CameraEntry,
     info: &OnvifPtzInfo,
@@ -826,12 +842,30 @@ fn onvif_ptz_client(
     } else {
         None
     };
-    Ok(ClientBuilder::new(&url)
+    let key = OnvifPtzClientKey {
+        service_url: url.as_str().to_owned(),
+        username: creds.as_ref().map(|c| c.username.clone()),
+        password: creds.as_ref().map(|c| c.password.clone()),
+    };
+    let mut cache = onvif_ptz_client_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(client) = cache.get(&key) {
+        return Ok(client.clone());
+    }
+    let client = ClientBuilder::new(&url)
         .credentials(creds)
         .auth_type(AuthType::Any)
+        .reuse_digest_auth_headers(true)
         .timeout(ONVIF_PTZ_TIMEOUT)
         .follow_redirects(false)
-        .build())
+        .build();
+    // ponytail: bounded clear-on-full cache; swap to LRU if deployments exceed 64 PTZ endpoints.
+    if cache.len() >= ONVIF_PTZ_CLIENT_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, client.clone());
+    Ok(client)
 }
 
 fn send_onvif_continuous_move(
