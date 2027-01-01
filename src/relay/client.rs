@@ -5,7 +5,9 @@ use super::protocol::{
     CLOSE_REVOKED, CLOSE_SUBSCRIPTION_INACTIVE, CLOSE_TOKEN_EXPIRED, E2eAuth, IceServerConfig,
     PROTOCOL_VERSION, SDP_ENCODING_GZIP_BASE64, SignalMessage, decode_sdp, encode_sdp_gzip_base64,
 };
-use super::security::{normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim};
+use super::security::{
+    encrypt_relay_previews, normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim,
+};
 use super::ws::{WsClient, WsEvent};
 use crate::config::remote_relay::{
     DEFAULT_KEEPALIVE_SECS, Settings, effective_service_origin, is_test_loopback_origin_active,
@@ -209,16 +211,22 @@ pub fn refresh_nvr_tokens(
     Ok(parsed)
 }
 
+/// Optional verified ephemeral preview key and serialized preview JSON returned with an answer.
+pub type RelayPreviewPayload = Option<([u8; 32], Vec<u8>)>;
+
 /// Callbacks supplied by the recorder runtime to admit and drive relayed WebRTC sessions.
 pub trait RelaySessionHandler: Send + Sync + 'static {
+    #[allow(clippy::too_many_arguments)]
     fn on_incoming_offer(
         &self,
         session_id: String,
         sdp_offer: String,
         ice_servers: Vec<IceServerConfig>,
         e2e_auth: E2eAuth,
+        preview_x25519_pub: Option<String>,
+        preview_key_sig: Option<String>,
         candidate_tx: std::sync::mpsc::Sender<SignalMessage>,
-    ) -> anyhow::Result<String>;
+    ) -> anyhow::Result<(String, RelayPreviewPayload)>;
     fn on_remote_candidate(
         &self,
         session_id: &str,
@@ -710,6 +718,8 @@ fn handle_signal_message(
             sdp_encoding,
             ice_servers,
             e2e_auth,
+            preview_x25519_pub,
+            preview_key_sig,
             ..
         } => {
             let Some(kp) = keypair else {
@@ -728,11 +738,24 @@ fn handle_signal_message(
                 plain_offer,
                 ice_servers,
                 e2e_auth,
+                preview_x25519_pub,
+                preview_key_sig,
                 out_tx.clone(),
             ) {
-                Ok(plain_answer) => {
+                Ok((plain_answer, preview_payload)) => {
                     // Sign the plain UTF-8 SDP before gzip+base64 wire encoding.
                     let nvr_sig = sign_answer(kp, nvr_id, &session_id, &plain_answer);
+                    let encrypted_previews =
+                        preview_payload.and_then(|(app_x25519_pub, previews_json)| {
+                            encrypt_relay_previews(
+                                kp,
+                                nvr_id,
+                                &session_id,
+                                &app_x25519_pub,
+                                &previews_json,
+                            )
+                            .ok()
+                        });
                     let encoded_answer = match encode_sdp_gzip_base64(&plain_answer) {
                         Ok(encoded) => encoded,
                         Err(err) => {
@@ -746,6 +769,7 @@ fn handle_signal_message(
                         sdp_answer: encoded_answer,
                         sdp_encoding: Some(SDP_ENCODING_GZIP_BASE64.to_owned()),
                         nvr_sig,
+                        encrypted_previews,
                     };
                     if let Ok(json) = resp.encode_json() {
                         let _ = ws.send_text(&json);
@@ -1702,8 +1726,10 @@ mod tests {
             _sdp_offer: String,
             _ice_servers: Vec<IceServerConfig>,
             _e2e_auth: E2eAuth,
+            _preview_x25519_pub: Option<String>,
+            _preview_key_sig: Option<String>,
             _candidate_tx: std::sync::mpsc::Sender<SignalMessage>,
-        ) -> anyhow::Result<String> {
+        ) -> anyhow::Result<(String, RelayPreviewPayload)> {
             anyhow::bail!("unused")
         }
 
@@ -1743,10 +1769,12 @@ mod tests {
                 sdp_offer: String,
                 _ice_servers: Vec<IceServerConfig>,
                 _e2e_auth: E2eAuth,
+                _preview_x25519_pub: Option<String>,
+                _preview_key_sig: Option<String>,
                 _candidate_tx: std::sync::mpsc::Sender<SignalMessage>,
-            ) -> anyhow::Result<String> {
+            ) -> anyhow::Result<(String, RelayPreviewPayload)> {
                 *self.seen_offer.lock().unwrap() = Some(sdp_offer);
-                Ok("v=0\r\na=answer\r\n".to_owned())
+                Ok(("v=0\r\na=answer\r\n".to_owned(), None))
             }
             fn on_remote_candidate(
                 &self,
@@ -1834,6 +1862,8 @@ mod tests {
                 ts: 1_765_678_900,
                 sig: "c2ln".to_owned(),
             },
+            preview_x25519_pub: None,
+            preview_key_sig: None,
         };
         handle_signal_message(&mut ws, "nvr-1", Some(&kp), &handler, &out_tx, offer_msg);
         assert_eq!(
