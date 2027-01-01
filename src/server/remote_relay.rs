@@ -637,4 +637,51 @@ mod tests {
         let generated = crate::relay::resolve_pairing_nvr_id(None, None);
         assert!(Uuid::parse_str(&generated).is_ok());
     }
+
+    #[test]
+    fn relayed_session_owner_receives_initial_capabilities_after_pair_and_repair() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest as _, Sha256};
+
+        let dir = TempConfigDir::new();
+        let config_path = dir.write_minimal_config();
+        let state = test_state(&config_path);
+        let (_, nvr_priv_b64, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let (app_kp, _, _) = load_or_generate_ed25519_keypair(None).unwrap();
+        let app_pub_bytes = app_kp.verifying_key().to_bytes();
+        let app_pub_b64url = URL_SAFE_NO_PAD.encode(app_pub_bytes);
+        let expected_key_id = Sha256::digest(app_pub_bytes)[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let nvr_id = "01020304-0506-0708-090a-0b0c0d0e0f10";
+        let claim = PairingClaimResponse {
+            nvr_id: nvr_id.to_owned(),
+            signaling_url: "wss://keeppeek.app/api/v1/signal/nvr".to_owned(),
+            signal_token: "sig-token-e2e".to_owned(),
+            events_token: "evt-token-e2e".to_owned(),
+            rotate_after: None,
+            expires_at: None,
+            app_pubkey_ed25519: Some(app_pub_b64url),
+        };
+
+        commit_pairing_claim(&state, &config_path, &claim, nvr_priv_b64.as_str()).unwrap();
+        commit_pairing_claim(&state, &config_path, &claim, nvr_priv_b64.as_str()).unwrap();
+        let now_ms = i64::try_from(super::super::unix_time_ms()).unwrap_or(i64::MAX);
+        let (credential, pubkey) = state
+            .access_manager()
+            .paired_mobile_credential(&expected_key_id, nvr_id, now_ms)
+            .expect("paired mobile credential must exist");
+        assert_eq!(credential.revision, 2);
+        assert_eq!(pubkey.as_slice(), app_pub_bytes.as_slice());
+
+        let session_id = crate::webrtc::SessionId::from_u64(42);
+        state.register_relayed_session_owner(session_id, credential);
+        let (_router, router_tx) = crate::runtime::Router::new().unwrap();
+        let handler = super::super::ServerControlHandler::new(state, router_tx);
+        assert!(
+            crate::webrtc::ControlRequestHandler::initial_capabilities(&handler, session_id)
+                .is_some()
+        );
+    }
 }
