@@ -2787,7 +2787,7 @@ fn is_homekit_motion_kind(kind: &str) -> bool {
     )
 }
 
-fn event_deep_link(camera_id: &str, event_id: &str) -> String {
+pub(crate) fn event_deep_link(camera_id: &str, event_id: &str) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("camera", camera_id);
     query.append_pair("event", event_id);

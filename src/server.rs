@@ -2810,7 +2810,90 @@ impl ServerControlHandler {
         {
             tracing::warn!(message = %error.message, "committed event MQTT fanout failed");
         }
-        event_subscription::publish(&self.state, &event, attachment_bytes);
+        event_subscription::publish(&self.state, &event, attachment_bytes.clone());
+        let Some(notifications) = &self.state.notifications else {
+            return;
+        };
+        if !matches!(
+            self.state
+                .privacy
+                .decision(&timeline_event.camera_id, chrono::Utc::now()),
+            Ok((false, _))
+        ) {
+            return;
+        }
+        let trigger = if timeline_event.end_time_ms.is_some() {
+            crate::notifications::model::Trigger::EventEnded
+        } else if timeline_event.revision <= 1 {
+            crate::notifications::model::Trigger::EventCreated
+        } else {
+            crate::notifications::model::Trigger::EventUpdated
+        };
+        let stage = if timeline_event.end_time_ms.is_some()
+            || timeline_event.canonical_image_available()
+            || attachment_bytes.is_some()
+        {
+            Stage::Enriched
+        } else {
+            Stage::Preliminary
+        };
+        let source_name = self
+            .state
+            .camera_entries()
+            .into_iter()
+            .find(|entry| entry.info.id == timeline_event.camera_id)
+            .and_then(|entry| entry.info.name)
+            .filter(|name| !name.is_empty());
+        let attachment_path = self
+            .state
+            .events
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .thumbnail_path(&timeline_event.camera_id, &timeline_event.id)
+                    .ok()
+                    .flatten()
+            })
+            .map(|path| path.to_string_lossy().into_owned());
+        let duration_ms = timeline_event.end_time_ms.and_then(|end_time_ms| {
+            u64::try_from(end_time_ms.saturating_sub(timeline_event.start_time_ms)).ok()
+        });
+        let event_kind = timeline_event
+            .object
+            .as_ref()
+            .map(|obj| obj.class_name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| timeline_event.kind.clone());
+        let deep_link =
+            crate::keeppeek::event_deep_link(&timeline_event.camera_id, &timeline_event.id);
+        let occurred_at_ms = timeline_event
+            .end_time_ms
+            .unwrap_or(timeline_event.start_time_ms);
+        notifications.publish(crate::notifications::model::Candidate {
+            trigger,
+            source_id: timeline_event.camera_id.clone(),
+            source_name,
+            source_identity: timeline_event.id.clone(),
+            lifecycle: crate::notifications::Lifecycle::Event,
+            event_kind: Some(event_kind),
+            payload: None,
+            group_ids: Vec::new(),
+            zone: timeline_event.zone.clone(),
+            confidence: timeline_event.confidence,
+            attachment_path,
+            canonical_attachment: timeline_event.canonical_attachment().cloned(),
+            icon_key: Some(timeline_event.icon_key.clone()),
+            image_available: timeline_event.canonical_image_available(),
+            duration_ms,
+            severity: crate::notifications::model::Severity::Info,
+            reviewed: None,
+            bookmarked: None,
+            privacy_active: false,
+            revision: timeline_event.revision,
+            stage,
+            occurred_at_ms,
+            deep_link,
+        });
     }
 
     fn camera_database(&self) -> Result<&CameraDatabase, ControlCommandError> {

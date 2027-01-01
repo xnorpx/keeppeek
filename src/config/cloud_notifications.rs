@@ -391,8 +391,13 @@ impl Settings {
                 expires_at: self.relay_token_expires_at,
             },
         );
+        let service_origin = if super::remote_relay::is_test_loopback_origin_active() {
+            super::remote_relay::effective_service_origin()
+        } else {
+            KEEPPEEK_PUSH_RELAY_ORIGIN.to_owned()
+        };
         Ok(Some(PairingReference {
-            service_origin: KEEPPEEK_PUSH_RELAY_ORIGIN.to_owned(),
+            service_origin,
             nvr_id,
             nvr_id_canonical: Uuid::from_bytes(nvr_id).hyphenated().to_string(),
             auth,
@@ -790,5 +795,52 @@ mod tests {
         assert!(serialized.contains("{secret:KEEPPEEK_PUSH_RELAY_TOKEN}"));
         assert!(!serialized.contains(&valid_jwt));
         assert!(!format!("{:?}", config.cloud_notifications).contains(&valid_jwt));
+    }
+
+    #[test]
+    fn pairing_reference_uses_loopback_test_relay_origin_only_when_valid() {
+        let mut settings = Settings {
+            enabled: true,
+            nvr_id: Some("01020304-0506-0708-090a-0b0c0d0e0f10".to_owned()),
+            signing_key_version: Some(1),
+            signing_key: Some("{secret:CLOUD_SIGNING_KEY}".to_owned()),
+            ..Settings::default()
+        };
+        let env_name = super::super::remote_relay::TEST_RELAY_LOOPBACK_ORIGIN_ENV;
+        let previous = std::env::var_os(env_name);
+
+        // SAFETY: Scoped test mutation of process env var; restored before exit.
+        unsafe {
+            std::env::set_var(env_name, "http://127.0.0.1:18080/");
+        }
+        assert_eq!(
+            settings
+                .pairing_reference()
+                .unwrap()
+                .unwrap()
+                .service_origin,
+            "http://127.0.0.1:18080"
+        );
+
+        unsafe {
+            std::env::set_var(env_name, "http://example.com:18080");
+        }
+        assert_eq!(
+            settings
+                .pairing_reference()
+                .unwrap()
+                .unwrap()
+                .service_origin,
+            KEEPPEEK_PUSH_RELAY_ORIGIN
+        );
+
+        settings.enabled = false;
+        unsafe {
+            if let Some(val) = previous {
+                std::env::set_var(env_name, val);
+            } else {
+                std::env::remove_var(env_name);
+            }
+        }
     }
 }
