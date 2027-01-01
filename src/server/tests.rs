@@ -5529,6 +5529,37 @@ fn media_subscription_falls_back_to_the_only_available_variant() {
 }
 
 #[test]
+fn media_subscription_resolves_keyframe_only_to_lowest_variant() {
+    let state = media_test_state();
+    let now = Instant::now();
+    for stream in [StreamKind::Main, StreamKind::Sub] {
+        state.webrtc.live().publish(
+            crate::webrtc::Source {
+                camera_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                stream,
+            },
+            crate::storage::VideoCodec::H264,
+            true,
+            now,
+            None,
+            bytes::Bytes::from_static(&[0, 0, 0, 1]),
+        );
+    }
+    let handler = test_control_handler(state);
+    let plan = handler
+        .resolve_media_subscription(&media_request(
+            proto::MediaKind::Video,
+            proto::DeliveryTransport::Rtp,
+            proto::VideoQuality::KeyframeOnly,
+            "",
+        ))
+        .unwrap();
+    assert_eq!(plan.selected_variant_id, "sub");
+    assert_eq!(plan.quality, StreamQuality::KeyframeOnly);
+    assert_eq!(plan.delivery_transport, proto::DeliveryTransport::Rtp);
+}
+
+#[test]
 fn live_video_variants_advertise_only_rtp_and_reject_reliable_data() {
     for (filename, media_type, _codec, codec_name, dimensions) in [
         (

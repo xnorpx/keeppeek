@@ -2366,6 +2366,7 @@ enum VideoQuality {
   VIDEO_QUALITY_AUTO = 0;
   VIDEO_QUALITY_HIGH = 1;
   VIDEO_QUALITY_LOW = 2;
+  VIDEO_QUALITY_KEYFRAME_ONLY = 3;
 }
 
 message Unsubscribe {

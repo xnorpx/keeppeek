@@ -1424,6 +1424,13 @@ impl ControlRequestHandler for ServerControlHandler {
                         (StreamQuality::High, "main".to_owned())
                     }
                 }
+                proto::VideoQuality::KeyframeOnly => {
+                    if has_sub_stream {
+                        (StreamQuality::KeyframeOnly, "sub".to_owned())
+                    } else {
+                        (StreamQuality::KeyframeOnly, "main".to_owned())
+                    }
+                }
                 proto::VideoQuality::Auto => {
                     if has_sub_stream {
                         (StreamQuality::Auto, "sub".to_owned())
