@@ -9,6 +9,7 @@ pub use diagnostics::QualitySnapshot;
 pub struct SessionBandwidth {
     transport_estimate_bps: Option<u64>,
     desired_bitrate_bps: Option<u64>,
+    minimum_bitrate_bps: Option<u64>,
     refresh_due: Option<Instant>,
     quality_report_due: Option<Instant>,
     occupancy_report_due: Option<Instant>,
@@ -25,6 +26,7 @@ impl SessionBandwidth {
 #[derive(Default)]
 struct BandwidthDemand {
     desired_bps: u64,
+    probe_minimum_bps: u64,
     reserved_bps: u64,
     automatic_tracks: u64,
     active_bps: u64,
@@ -62,16 +64,24 @@ impl ApiMediaRuntime {
     fn refresh_bandwidth(&mut self, rtc: &mut Rtc, now: Instant) {
         if !self.bandwidth.dirty
             && self.bandwidth.desired_bitrate_bps.is_some()
+            && self.bandwidth.minimum_bitrate_bps.is_some()
             && self.bandwidth.refresh_due.is_none_or(|due| now < due)
         {
             return;
         }
         let demand = self.bandwidth_demand();
         let desired_bps = demand.desired_bps.min(MAX_DESIRED_BITRATE.as_u64());
-        if self.bandwidth.desired_bitrate_bps != Some(desired_bps) {
+        let minimum_bps = demand
+            .probe_minimum_bps
+            .min(desired_bps)
+            .min(MAX_PROBE_PADDING_BITRATE.as_u64());
+        if self.bandwidth.desired_bitrate_bps != Some(desired_bps)
+            || self.bandwidth.minimum_bitrate_bps != Some(minimum_bps)
+        {
             rtc.bwe()
-                .set_bitrate(Bitrate::ZERO, Bitrate::bps(desired_bps));
+                .set_bitrate(Bitrate::bps(minimum_bps), Bitrate::bps(desired_bps));
             self.bandwidth.desired_bitrate_bps = Some(desired_bps);
+            self.bandwidth.minimum_bitrate_bps = Some(minimum_bps);
         }
         let available_bps = self
             .bandwidth
@@ -130,10 +140,17 @@ impl ApiMediaRuntime {
                 .as_u64();
             demand.active_bps = demand.active_bps.saturating_add(active_source_bps);
             if adaptive_auto(subscription) {
-                // ponytail: Add 25% probe headroom while an Auto track stays on Sub so str0m
-                // probes cleanly past automatic_source's Main upgrade threshold.
+                // ponytail: Add 50% probe headroom while an Auto track stays on Sub so str0m
+                // probes aggressively past automatic_source's Main upgrade threshold.
                 let target_bps = if subscription.active_source != subscription.high_source {
-                    retained_bps.saturating_add(retained_bps / 4)
+                    let upgrade_target_bps = subscription
+                        .source_bitrate(subscription.high_source)
+                        .as_u64()
+                        .saturating_mul(5)
+                        / 4;
+                    demand.probe_minimum_bps =
+                        demand.probe_minimum_bps.saturating_add(upgrade_target_bps);
+                    retained_bps.saturating_add(retained_bps / 2)
                 } else {
                     retained_bps
                 };
@@ -179,6 +196,9 @@ impl ApiMediaRuntime {
                     .reserved_bps
                     .saturating_add(track.reserved_bitrate_bps);
             }
+        }
+        if demand.probe_minimum_bps > 0 {
+            demand.probe_minimum_bps = demand.probe_minimum_bps.saturating_add(demand.reserved_bps);
         }
         demand
     }

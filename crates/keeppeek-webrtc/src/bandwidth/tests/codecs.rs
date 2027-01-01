@@ -65,13 +65,13 @@ fn shared_feedback_actual_target_keyframe_must_remain_compatible_with_the_mid() 
         fixture.prime();
         fixture.feedback(6_000_000, 100);
         fixture.advance(100, false);
-        fixture.advance(3_100, false);
+        fixture.advance(1_100, false);
         let main = fixture.media.tracks[0].runtime.subscription.high_source;
         assert_eq!(
             fixture.media.tracks[0].runtime.subscription.pending_source,
             Some(main)
         );
-        let now = fixture.start + Duration::from_millis(3_200);
+        let now = fixture.start + Duration::from_millis(1_200);
         // The queued frame can change after the owner has checked the cached candidate.
         inject_frame(&fixture, main, sample(profile_payload(profile), true, now));
         let result = drive_track_runtime(

@@ -11,14 +11,14 @@ fn shared_feedback_unknown_and_zero_budget_keep_the_native_lowest_stream() {
     }
     fixture.feedback(6_000_000, 4_100);
     fixture.advance(4_100, true);
-    fixture.feedback(6_000_000, 7_100);
-    fixture.advance(7_100, true);
+    fixture.feedback(6_000_000, 5_100);
+    fixture.advance(5_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
-    fixture.feedback(0, 7_200);
-    fixture.advance(7_200, false);
+    fixture.feedback(0, 5_200);
+    fixture.advance(5_200, false);
     assert_eq!(fixture.allocation(0), 0);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
-    fixture.advance(7_300, true);
+    fixture.advance(5_300, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
     fixture.close();
 }
