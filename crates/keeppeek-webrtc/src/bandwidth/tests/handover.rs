@@ -51,8 +51,8 @@ fn shared_feedback_zero_budget_resets_a_partial_upgrade_hold_before_recovery() {
     fixture.prime();
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, true);
-    fixture.feedback(0, 2_100);
-    fixture.advance(2_100, true);
+    fixture.feedback(0, 600);
+    fixture.advance(600, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
     fixture.feedback(6_000_000, 20_000);
     fixture.advance(20_000, false);
@@ -66,9 +66,9 @@ fn shared_feedback_zero_budget_resets_a_partial_upgrade_hold_before_recovery() {
     );
     fixture.advance(20_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
-    fixture.advance(23_000, false);
+    fixture.advance(21_000, false);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
-    fixture.advance(23_100, true);
+    fixture.advance(21_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
     fixture.close();
 }
@@ -79,12 +79,12 @@ fn shared_feedback_zero_budget_preserves_an_armed_downgrade_under_continued_pres
     fixture.prime();
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, true);
-    fixture.advance(3_100, true);
+    fixture.advance(1_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
-    fixture.feedback(2_000_000, 3_200);
-    fixture.advance(3_200, false);
-    fixture.feedback(0, 3_300);
-    fixture.advance(3_300, false);
+    fixture.feedback(2_000_000, 1_200);
+    fixture.advance(1_200, false);
+    fixture.feedback(0, 1_300);
+    fixture.advance(1_300, false);
     assert_eq!(
         fixture.media.tracks[0]
             .runtime
@@ -116,7 +116,7 @@ fn shared_feedback_manual_low_interrupts_a_partial_auto_upgrade_hold() {
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, true);
     fixture.replace_quality(0, StreamQuality::Low);
-    fixture.advance(2_100, true);
+    fixture.advance(600, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
     fixture.replace_quality(0, StreamQuality::Auto);
     fixture.feedback(6_000_000, 20_000);
@@ -131,8 +131,8 @@ fn shared_feedback_manual_low_interrupts_a_partial_auto_upgrade_hold() {
     );
     fixture.advance(20_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
-    fixture.advance(23_000, false);
-    fixture.advance(23_100, true);
+    fixture.advance(21_000, false);
+    fixture.advance(21_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
     fixture.close();
 }
@@ -144,9 +144,9 @@ fn shared_feedback_idempotent_auto_resubscribe_preserves_an_ongoing_upgrade_hold
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, true);
     fixture.subscribe(0, StreamQuality::Auto, true);
-    fixture.advance(2_100, true);
+    fixture.advance(600, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
-    fixture.advance(3_100, true);
+    fixture.advance(1_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
     fixture.close();
 }

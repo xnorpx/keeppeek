@@ -105,10 +105,11 @@ const INITIAL_EGRESS_BITRATE: Bitrate = Bitrate::mbps(12);
 const DEFAULT_MAIN_BITRATE: Bitrate = Bitrate::mbps(8);
 const DEFAULT_SUB_BITRATE: Bitrate = Bitrate::mbps(1);
 const MAX_DESIRED_BITRATE: Bitrate = Bitrate::mbps(100);
+const MAX_PROBE_PADDING_BITRATE: Bitrate = Bitrate::mbps(25);
 const SOURCE_BITRATE_WINDOW: Duration = Duration::from_secs(1);
 const TARGET_FRAME_DELIVERY: Duration = Duration::from_millis(100);
 const DESIRED_BITRATE_REFRESH: Duration = Duration::from_secs(1);
-const UPGRADE_HOLD: Duration = Duration::from_secs(3);
+const UPGRADE_HOLD: Duration = Duration::from_secs(1);
 const DOWNGRADE_HOLD: Duration = Duration::from_secs(1);
 /// Bounds an HTTP close request while the poller wakes and the session thread releases resources.
 const SESSION_CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -7355,6 +7356,7 @@ fn drive_session(
     let mut keyframe_prepared = false;
     let mut configured_quality = None;
     let mut configured_desired_bitrate = None;
+    let mut configured_minimum_bitrate = None;
     let mut peer_destinations = HashMap::new();
     let mut next_timeout = drain_outputs(
         rtc,
@@ -7377,15 +7379,38 @@ fn drive_session(
         if video_mid.is_some()
             && (requested_quality != configured_quality || now >= next_desired_bitrate_refresh)
         {
-            let desired_bitrate =
-                requested_quality.map(|quality| subscription.desired_bitrate(quality));
-            if let Some(bitrate) = desired_bitrate
-                && Some(bitrate) != configured_desired_bitrate
+            let desired_bitrate = requested_quality.map(|quality| {
+                let base = subscription.desired_bitrate(quality);
+                if quality == StreamQuality::Auto
+                    && subscription.low_source.is_some()
+                    && subscription.active_source != subscription.high_source
+                {
+                    let bps = base
+                        .as_u64()
+                        .saturating_add(base.as_u64() / 2)
+                        .min(MAX_DESIRED_BITRATE.as_u64());
+                    let upgrade_target_bps = subscription
+                        .source_bitrate(subscription.high_source)
+                        .as_u64()
+                        .saturating_mul(5)
+                        / 4;
+                    let minimum_bps = upgrade_target_bps
+                        .min(bps)
+                        .min(MAX_PROBE_PADDING_BITRATE.as_u64());
+                    (Bitrate::bps(minimum_bps), Bitrate::bps(bps))
+                } else {
+                    (Bitrate::ZERO, base)
+                }
+            });
+            if let Some((minimum, desired)) = desired_bitrate
+                && (Some(desired) != configured_desired_bitrate
+                    || Some(minimum) != configured_minimum_bitrate)
             {
-                rtc.bwe().set_bitrate(Bitrate::ZERO, bitrate);
+                rtc.bwe().set_bitrate(minimum, desired);
             }
             configured_quality = requested_quality;
-            configured_desired_bitrate = desired_bitrate;
+            configured_minimum_bitrate = desired_bitrate.map(|(minimum, _)| minimum);
+            configured_desired_bitrate = desired_bitrate.map(|(_, desired)| desired);
             next_desired_bitrate_refresh = now + DESIRED_BITRATE_REFRESH;
         }
         if keyframe_gate.has_live_gop() {

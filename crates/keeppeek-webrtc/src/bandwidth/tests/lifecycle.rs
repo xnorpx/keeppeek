@@ -6,7 +6,7 @@ fn shared_feedback_unchanged_twcc_survives_a_long_event_gap() {
     fixture.prime();
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, true);
-    fixture.advance(3_100, true);
+    fixture.advance(1_100, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
     let allocated = fixture.allocation(0);
     fixture.take_stream_states();
@@ -45,9 +45,9 @@ fn shared_feedback_threshold_jitter_does_not_accumulate_upgrade_hold() {
     }
     fixture.feedback(6_000_000, 6_100);
     fixture.advance(6_100, false);
-    fixture.advance(9_100, false);
+    fixture.advance(7_100, false);
     assert_eq!(fixture.active_stream(0), StreamKind::Sub);
-    fixture.advance(9_200, true);
+    fixture.advance(7_200, true);
     assert_eq!(fixture.active_stream(0), StreamKind::Main);
     fixture.close();
 }

@@ -35,7 +35,7 @@ fn shared_feedback_seeded_control_traces_recover_without_oscillation() {
         assert!(
             trace
                 .initial_promotion_ms
-                .is_some_and(|delay| (3_000..=3_500).contains(&delay)),
+                .is_some_and(|delay| (1_000..=1_500).contains(&delay)),
             "{trace:?}"
         );
         assert!(
@@ -47,7 +47,7 @@ fn shared_feedback_seeded_control_traces_recover_without_oscillation() {
         assert!(
             trace
                 .recovery_promotion_ms
-                .is_some_and(|delay| (3_000..=3_500).contains(&delay)),
+                .is_some_and(|delay| (1_000..=1_500).contains(&delay)),
             "{trace:?}"
         );
         assert_eq!(trace.transitions, 3, "{trace:?}");

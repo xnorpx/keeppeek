@@ -133,16 +133,16 @@ fn live_quality_follows_holds_and_the_actual_keyframe_handoff() {
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, false);
     phase(&fixture, Reason::UpgradeHold, "sub", "");
-    fixture.advance(3_100, false);
+    fixture.advance(1_100, false);
     phase(&fixture, Reason::WaitingKeyframe, "sub", "main");
-    fixture.advance(3_200, true);
+    fixture.advance(1_200, true);
     phase(&fixture, Reason::Stable, "main", "");
-    fixture.feedback(2_000_000, 3_300);
-    fixture.advance(3_300, false);
+    fixture.feedback(2_000_000, 1_300);
+    fixture.advance(1_300, false);
     phase(&fixture, Reason::DowngradeHold, "main", "");
-    fixture.advance(4_300, false);
+    fixture.advance(2_300, false);
     phase(&fixture, Reason::WaitingKeyframe, "main", "sub");
-    fixture.advance(4_400, true);
+    fixture.advance(2_400, true);
     phase(&fixture, Reason::InsufficientBandwidth, "sub", "");
     fixture.close();
 }
@@ -192,7 +192,7 @@ fn live_quality_unavailable_main_is_distinct_from_insufficient_capacity() {
         .keyframe = None;
     fixture.feedback(6_000_000, 100);
     fixture.advance(100, false);
-    fixture.advance(3_100, false);
+    fixture.advance(1_100, false);
     phase(&fixture, Reason::VariantUnavailable, "sub", "");
     assert!(
         snapshot(&fixture, 0)
