@@ -941,9 +941,12 @@ impl crate::relay::client::RelaySessionHandler for ServerRelaySessionHandler {
                 credential: s.credential,
             })
             .collect();
-        let mut prepared =
-            self.webrtc
-                .prepare_relayed_api_offer(offer, &ice_servers, sink, false)?;
+        let mut prepared = self.webrtc.prepare_relayed_api_offer(
+            offer,
+            &ice_servers,
+            sink,
+            crate::config::remote_relay::is_test_loopback_origin_active(),
+        )?;
         let rtc_session_id = prepared.id();
         // Publish WebRTC control before ownership so concurrent stale-session sweeps see it active.
         prepared.register_control();

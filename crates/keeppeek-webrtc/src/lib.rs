@@ -5937,6 +5937,7 @@ fn drive_api_session(
         {
             let now = Instant::now();
             let packets = ice.handle_tcp_event(rtc, poller, now);
+            let mut drained = false;
             for (source, destination, payload) in packets {
                 if let Ok(contents) = payload.as_slice().try_into() {
                     let receive = Receive {
@@ -5954,7 +5955,19 @@ fn drive_api_session(
                         control_runtime,
                         now,
                     )?;
+                    drained = true;
                 }
+            }
+            // Drain even with zero relayed packets because TCP TURN Allocate may add a local candidate.
+            if !drained {
+                next_timeout = drain_api_outputs(
+                    rtc,
+                    drain_target,
+                    media,
+                    &mut transport,
+                    control_runtime,
+                    now,
+                )?;
             }
         }
 
@@ -7656,6 +7669,15 @@ fn receive_api_udp_datagrams(
             match ice.handle_udp_packet(packet, rtc, now) {
                 Ok(None) => {
                     ice.flush_outputs(socket, poller);
+                    // Drain because UDP TURN Allocate/ChannelBind may add a local candidate or trigger checks.
+                    *next_timeout = drain_api_outputs(
+                        rtc,
+                        drain_target,
+                        media,
+                        transport,
+                        control_runtime,
+                        now,
+                    )?;
                     continue;
                 }
                 Ok(Some((peer_source, relay_dest, payload))) => {

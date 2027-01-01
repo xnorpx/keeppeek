@@ -9,9 +9,9 @@ use crate::{
     config::{
         self,
         remote_relay::{
-            DEFAULT_NVR_ED25519_KEY_SECRET_KEY, DEFAULT_RELAY_TOKEN_SECRET_KEY,
-            KEEPPEEK_REMOTE_RELAY_ORIGIN, Settings, default_nvr_ed25519_key_ref,
-            default_relay_token_ref, validate_service_origin,
+            DEFAULT_NVR_ED25519_KEY_SECRET_KEY, DEFAULT_RELAY_TOKEN_SECRET_KEY, Settings,
+            default_nvr_ed25519_key_ref, default_relay_token_ref, effective_service_origin,
+            is_test_loopback_origin_active, parse_test_loopback_origin, validate_service_origin,
         },
         secrets_store,
     },
@@ -143,18 +143,29 @@ fn ensure_hardcoded_origin(requested: Option<&str>) -> Result<(), ControlCommand
     let Some(raw) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(());
     };
-    let validated = validate_service_origin(raw).map_err(|_| {
-        ControlCommandError::new(
-            proto::ErrorCode::InvalidRequest,
-            400,
-            format!("remote relay origin is fixed to {KEEPPEEK_REMOTE_RELAY_ORIGIN}"),
-        )
-    })?;
-    if validated != KEEPPEEK_REMOTE_RELAY_ORIGIN {
+    let effective = effective_service_origin();
+    let validated = if is_test_loopback_origin_active() {
+        parse_test_loopback_origin(raw).ok_or_else(|| {
+            ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                format!("remote relay origin is fixed to {effective}"),
+            )
+        })?
+    } else {
+        validate_service_origin(raw).map_err(|_| {
+            ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                format!("remote relay origin is fixed to {effective}"),
+            )
+        })?
+    };
+    if validated != effective {
         return Err(ControlCommandError::new(
             proto::ErrorCode::InvalidRequest,
             400,
-            format!("remote relay origin is fixed to {KEEPPEEK_REMOTE_RELAY_ORIGIN}"),
+            format!("remote relay origin is fixed to {effective}"),
         ));
     }
     Ok(())
@@ -225,20 +236,15 @@ fn redeem_pairing_code(
         );
         (nvr_id, kp, priv_b64, pub_b64)
     };
-    let claim = claim_pairing_code(
-        KEEPPEEK_REMOTE_RELAY_ORIGIN,
-        &normalized_code,
-        &nvr_id,
-        &pub_b64,
-        &kp,
-    )
-    .map_err(|e| {
-        ControlCommandError::new(
-            proto::ErrorCode::Unavailable,
-            502,
-            format!("pairing claim failed: {e}"),
-        )
-    })?;
+    let origin = effective_service_origin();
+    let claim =
+        claim_pairing_code(&origin, &normalized_code, &nvr_id, &pub_b64, &kp).map_err(|e| {
+            ControlCommandError::new(
+                proto::ErrorCode::Unavailable,
+                502,
+                format!("pairing claim failed: {e}"),
+            )
+        })?;
     let updated = commit_pairing_claim(state, config_path, &claim, priv_b64.as_str())?;
     let pairing = proto::RemoteRelayPairingResult {
         nvr_id: claim.nvr_id,
@@ -343,7 +349,7 @@ fn proto_settings(settings: &Settings) -> proto::RemoteRelaySettings {
     proto::RemoteRelaySettings {
         revision: settings.revision,
         enabled: settings.enabled,
-        service_origin: KEEPPEEK_REMOTE_RELAY_ORIGIN.to_owned(),
+        service_origin: effective_service_origin(),
         keepalive_secs: settings.clamped_keepalive_secs(),
         nvr_id: settings.nvr_id.clone().unwrap_or_default(),
         paired: settings.is_paired(),

@@ -8,7 +8,8 @@ use super::protocol::{
 use super::security::{normalize_pairing_code, sign_answer, sign_nvr_refresh, sign_pair_claim};
 use super::ws::{WsClient, WsEvent};
 use crate::config::remote_relay::{
-    DEFAULT_KEEPALIVE_SECS, KEEPPEEK_REMOTE_RELAY_ORIGIN, Settings, validate_service_origin,
+    DEFAULT_KEEPALIVE_SECS, Settings, effective_service_origin, is_test_loopback_origin_active,
+    parse_test_loopback_origin, validate_service_origin,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::SigningKey as Ed25519KeyPair;
@@ -140,6 +141,15 @@ fn relay_https_agent() -> ureq::Agent {
         .into()
 }
 
+fn validate_relay_request_origin(origin: &str) -> anyhow::Result<String> {
+    if is_test_loopback_origin_active()
+        && let Some(loopback) = parse_test_loopback_origin(origin)
+    {
+        return Ok(loopback);
+    }
+    validate_service_origin(origin)
+}
+
 /// Claims a short-lived single-use pairing code over HTTPS using an Ed25519 signature.
 pub fn claim_pairing_code(
     service_origin: &str,
@@ -148,7 +158,7 @@ pub fn claim_pairing_code(
     nvr_pubkey_ed25519: &str,
     keypair: &Ed25519KeyPair,
 ) -> anyhow::Result<PairingClaimResponse> {
-    let origin = validate_service_origin(service_origin)?;
+    let origin = validate_relay_request_origin(service_origin)?;
     let normalized_code = normalize_pairing_code(code)?;
     let ts = unix_secs();
     let signature = sign_pair_claim(keypair, &normalized_code, nvr_id, ts);
@@ -176,7 +186,7 @@ pub fn refresh_nvr_tokens(
     nvr_id: &str,
     keypair: &Ed25519KeyPair,
 ) -> anyhow::Result<NvrRefreshResponse> {
-    let origin = validate_service_origin(service_origin)?;
+    let origin = validate_relay_request_origin(service_origin)?;
     let ts = unix_secs();
     let mut nonce = [0u8; 16];
     rand::rng().fill(&mut nonce);
@@ -487,7 +497,8 @@ fn run_relay_loop(
             wait_until_woken(&notify, &shutdown, &reload, None);
             continue;
         }
-        let origin = KEEPPEEK_REMOTE_RELAY_ORIGIN;
+        let origin = effective_service_origin();
+        let is_loopback_http = origin.starts_with("http://");
         let Some(nvr_id) = runtime.settings.nvr_id.as_deref() else {
             clear_state_without_error(&status, RemoteRelayTunnelState::Unpaired);
             wait_until_woken(&notify, &shutdown, &reload, None);
@@ -502,12 +513,12 @@ fn run_relay_loop(
             wait_until_woken(&notify, &shutdown, &reload, None);
             continue;
         };
-        let ws_url_str = format!(
-            "{}/api/v1/signal/nvr",
-            origin
-                .replacen("https://", "wss://", 1)
-                .trim_end_matches('/')
-        );
+        let ws_origin = if is_loopback_http {
+            origin.replacen("http://", "ws://", 1)
+        } else {
+            origin.replacen("https://", "wss://", 1)
+        };
+        let ws_url_str = format!("{}/api/v1/signal/nvr", ws_origin.trim_end_matches('/'));
         let Ok(ws_url) = Url::parse(&ws_url_str) else {
             update_status(
                 &status,
@@ -518,7 +529,12 @@ fn run_relay_loop(
             continue;
         };
         update_status(&status, RemoteRelayTunnelState::Connecting, None);
-        let close_code = match WsClient::connect_wss(&ws_url, bearer.as_str()) {
+        let connect_result = if is_loopback_http {
+            WsClient::connect_plain_loopback(&ws_url, bearer.as_str())
+        } else {
+            WsClient::connect_wss(&ws_url, bearer.as_str())
+        };
+        let close_code = match connect_result {
             Ok(mut ws) => {
                 backoff_ms = BACKOFF_INITIAL_MS;
                 mark_connected(&status);
@@ -550,7 +566,7 @@ fn run_relay_loop(
         match close_code {
             Some(CLOSE_TOKEN_EXPIRED) => {
                 if let Some(kp) = runtime.keypair.as_deref()
-                    && let Ok(refreshed) = refresh_nvr_tokens(origin, nvr_id, kp)
+                    && let Ok(refreshed) = refresh_nvr_tokens(&origin, nvr_id, kp)
                 {
                     runtime.signaling_token = Some(Zeroizing::new(refreshed.signal_token));
                     continue;
