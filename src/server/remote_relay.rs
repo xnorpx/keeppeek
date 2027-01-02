@@ -73,6 +73,7 @@ pub(super) fn dispatch(
             if let Some(handle) = &state.remote_relay {
                 handle.notify_config_changed(&updated, None);
             }
+            sync_webrtc_nat_mapping(state, config_path, updated.enabled);
             remote_relay_result::Result::Settings(proto_settings(&updated))
         }
         Some(remote_relay_command::Action::GetRemoteRelayStatus(_)) => {
@@ -104,6 +105,7 @@ pub(super) fn dispatch(
             if let Some(handle) = &state.remote_relay {
                 handle.notify_config_changed(&updated, Some(pub_b64));
             }
+            sync_webrtc_nat_mapping(state, config_path, updated.enabled);
             remote_relay_result::Result::Pairing(pairing)
         }
         Some(remote_relay_command::Action::UnpairRemoteRelay(_)) => {
@@ -111,6 +113,7 @@ pub(super) fn dispatch(
             if let Some(handle) = &state.remote_relay {
                 handle.notify_config_changed(&updated, None);
             }
+            sync_webrtc_nat_mapping(state, config_path, updated.enabled);
             remote_relay_result::Result::Unpair(proto::RemoteRelayUnpairResult { unpaired: true })
         }
         None => {
@@ -126,6 +129,13 @@ pub(super) fn dispatch(
             result: Some(result),
         },
     ))
+}
+
+fn sync_webrtc_nat_mapping(state: &ServerState, config_path: &Path, remote_relay_enabled: bool) {
+    if let Ok(cfg) = config::load_config(config_path) {
+        let should_map = cfg.webrtc.network_config(remote_relay_enabled).nat_mapping;
+        state.webrtc.set_nat_mapping_enabled(should_map);
+    }
 }
 
 fn load_current_settings(config_path: &Path) -> Result<Settings, ControlCommandError> {

@@ -297,9 +297,9 @@ pub struct WebRtcConfig {
     /// Automatic router port mapping mode (`"auto"`, `"enabled"`, or `"disabled"`).
     #[serde(default)]
     pub nat_mapping: WebRtcNatMappingMode,
-    /// Optional static public IP advertised with `udp_port` for manual router port forwarding.
+    /// Optional static public IPv4 address advertised with the bound UDP port for manual forwarding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub public_ip: Option<IpAddr>,
+    pub public_ip: Option<Ipv4Addr>,
 }
 
 impl Default for WebRtcConfig {
@@ -342,16 +342,24 @@ impl WebRtcConfig {
     /// Validates `[webrtc]` settings.
     ///
     /// # Errors
-    /// Returns an error if `public_ip` is unspecified, multicast, or broadcast.
+    /// Returns an error if `public_ip` is not a public routable IPv4 address.
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(ip) = self.public_ip {
-            let invalid = match ip {
-                IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
-                IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
-            };
+            let o = ip.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0xC0) == 64;
+            let is_benchmark = o[0] == 198 && (o[1] & 0xFE) == 18;
+            let invalid = ip.is_unspecified()
+                || ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || is_cgnat
+                || is_benchmark
+                || o[0] >= 240;
             anyhow::ensure!(
                 !invalid,
-                "webrtc.public_ip must be a routable unicast IP address"
+                "webrtc.public_ip must be a public routable IPv4 address"
             );
         }
         Ok(())
@@ -7182,19 +7190,19 @@ public_ip = "203.0.113.7"
         assert_eq!(parsed.webrtc.nat_mapping, WebRtcNatMappingMode::Enabled);
         assert_eq!(
             parsed.webrtc.public_ip,
-            Some("203.0.113.7".parse::<IpAddr>().unwrap())
+            Some("203.0.113.7".parse::<Ipv4Addr>().unwrap())
         );
         assert!(parsed.webrtc.network_config(false).nat_mapping);
         assert!(!parsed.webrtc.is_default());
 
-        let invalid_table: toml::Table = toml::from_str(
-            r#"
-[webrtc]
-public_ip = "0.0.0.0"
-"#,
-        )
-        .unwrap();
-        assert!(config_from_table_for_test(&invalid_table).is_err());
+        for bad_ip in ["0.0.0.0", "127.0.0.1", "192.168.1.5", "100.64.1.2", "::1"] {
+            let invalid_table: toml::Table =
+                toml::from_str(&format!("[webrtc]\npublic_ip = \"{bad_ip}\"\n")).unwrap();
+            assert!(
+                config_from_table_for_test(&invalid_table).is_err(),
+                "expected webrtc.public_ip = {bad_ip} to fail validation"
+            );
+        }
 
         let unknown_key: toml::Table = toml::from_str(
             r#"

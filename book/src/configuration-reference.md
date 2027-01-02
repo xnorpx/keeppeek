@@ -176,13 +176,13 @@ site_timezone = "America/Los_Angeles"
 
 **Type:** `WebRtcConfig` (`deny_unknown_fields`) | **Section:** `[webrtc]` | **Ownership:** Operator | **Apply:** Restart | **Sources:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [crates/keeppeek-webrtc/src/udp_mux.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-webrtc/src/udp_mux.rs), [crates/keeppeek-webrtc/src/nat_mapping.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-webrtc/src/nat_mapping.rs)
 
-KeepPeek multiplexes direct WebRTC sessions over one shared UDP port. Automatic router mapping attempts PCP, then NAT-PMP, then UPnP IGD to map that single UDP port and removes the mapping on shutdown.
+KeepPeek multiplexes direct WebRTC sessions over one shared UDP port. Automatic router mapping attempts PCP, then NAT-PMP, then UPnP IGD to map that single UDP port and deletes the mapping on shutdown.
 
-| Field         | Type                   | Default  | Limits and notes                                                                                                                                                                                 |
-| ------------- | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `udp_port`    | `u16`                  | `8081`   | Shared UDP port for all WebRTC sessions. Set `0` to bind an OS-assigned ephemeral port. If the configured port is busy at startup, KeepPeek logs a warning and falls back to an ephemeral port.  |
-| `nat_mapping` | `WebRtcNatMappingMode` | `"auto"` | Allowed values: `"auto"` (maps when `[remote_relay].enabled` is `true`), `"enabled"` (always attempts router mapping), or `"disabled"` (never sends PCP, NAT-PMP, or UPnP IGD mapping requests). |
-| `public_ip`   | `Option<IpAddr>`       | Absent   | Optional static unicast IP address advertised with `udp_port` as a server-reflexive ICE candidate for manual router port forwarding. KeepPeek rejects unspecified, multicast, and broadcast IPs. |
+| Field         | Type                   | Default  | Limits and notes                                                                                                                                                                                                                             |
+| ------------- | ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `udp_port`    | `u16`                  | `8081`   | Shared UDP port for all WebRTC sessions. Set `0` to bind an OS-assigned ephemeral port. If the configured port is busy at startup, KeepPeek logs a warning and falls back to an ephemeral port.                                              |
+| `nat_mapping` | `WebRtcNatMappingMode` | `"auto"` | Allowed values: `"auto"` (maps when `[remote_relay].enabled` is `true`, updating live on pair, unpair, or toggle), `"enabled"` (always attempts router mapping), or `"disabled"` (never sends PCP, NAT-PMP, or UPnP IGD mapping requests).   |
+| `public_ip`   | `Option<Ipv4Addr>`     | Absent   | Optional static public IPv4 address advertised with the bound or mapped UDP port for manual router port forwarding (`host` on ICE-lite sessions, `srflx` on Full-ICE sessions). KeepPeek rejects private, loopback, CGNAT, and reserved IPs. |
 
 KeepPeek omits `[webrtc]` when all fields match their defaults. Because `webrtc` is a reserved top-level section key, rename any legacy `[webrtc]` camera namespace before upgrading.
 

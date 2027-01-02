@@ -1,9 +1,10 @@
 //! Single-port UDP multiplexer for concurrent WebRTC sessions.
 //!
 //! Demultiplexes RFC 7983 traffic on one bound UDP socket using:
-//! - STUN request `USERNAME` (`<local_ufrag>:<remote_ufrag>`) to route initial checks and roaming
+//! - STUN request `USERNAME` (`<local_ufrag>:<remote_ufrag>`) and `MESSAGE-INTEGRITY` to route
+//!   initial checks and verified roaming
 //! - STUN response 96-bit transaction IDs to route STUN discovery and peer connectivity replies
-//! - Learned remote `SocketAddr` entries to route DTLS, SRTP, and SRTCP packets
+//! - Verified remote `SocketAddr` entries to route DTLS, SRTP, and SRTCP packets
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use keeppeek_ice_client::stun::{ATTR_USERNAME, STUN_HEADER_LEN, StunMessage, is_stun_message};
@@ -32,6 +33,10 @@ const STUN_CLASS_INDICATION: u16 = 0x0010;
 const STUN_CLASS_SUCCESS: u16 = 0x0100;
 const STUN_CLASS_ERROR: u16 = 0x0110;
 
+/// Windows `WSAEMSGSIZE` when an inbound UDP datagram exceeds the receive buffer.
+#[cfg(windows)]
+const WSAEMSGSIZE: i32 = 10_040;
+
 /// Inbound datagram delivered to one multiplexed WebRTC session.
 pub struct InboundDatagram {
     pub source: SocketAddr,
@@ -42,46 +47,77 @@ struct RegisteredSession {
     tx: Sender<InboundDatagram>,
     poller: Arc<Poller>,
     ufrag: String,
+    pwd: String,
+}
+
+#[derive(Clone, Copy)]
+struct TxRoute {
+    session_id: u64,
+    peer_check_target: Option<SocketAddr>,
 }
 
 #[derive(Default)]
 struct MuxRoutes {
+    next_generation: u64,
     sessions: HashMap<u64, RegisteredSession>,
     by_ufrag: HashMap<String, u64>,
-    by_peer: HashMap<SocketAddr, u64>,
-    peer_order: VecDeque<SocketAddr>,
-    by_tx_id: HashMap<[u8; 12], u64>,
-    tx_id_order: VecDeque<[u8; 12]>,
+    by_peer: HashMap<SocketAddr, (u64, u64)>,
+    peer_order: VecDeque<(SocketAddr, u64)>,
+    by_tx_id: HashMap<[u8; 12], (TxRoute, u64)>,
+    tx_id_order: VecDeque<([u8; 12], u64)>,
 }
 
 impl MuxRoutes {
-    fn bind_peer(&mut self, peer: SocketAddr, session_id: u64) {
-        if self.by_peer.get(&peer) == Some(&session_id) {
-            return;
-        }
-        if self.by_peer.insert(peer, session_id).is_none() {
-            self.peer_order.push_back(peer);
-        }
-        while self.by_peer.len() > MAX_MUX_PEER_ROUTES {
-            let Some(oldest) = self.peer_order.pop_front() else {
-                break;
-            };
-            self.by_peer.remove(&oldest);
-        }
-        assert!(self.by_peer.len() <= MAX_MUX_PEER_ROUTES);
+    const fn next_gen(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
     }
 
-    fn record_tx_id(&mut self, tx_id: [u8; 12], session_id: u64) {
-        if self.by_tx_id.insert(tx_id, session_id).is_none() {
-            self.tx_id_order.push_back(tx_id);
+    fn bind_peer(&mut self, peer: SocketAddr, session_id: u64) {
+        if self.by_peer.get(&peer).map(|(id, _)| *id) == Some(session_id) {
+            return;
         }
-        while self.by_tx_id.len() > MAX_MUX_TX_ID_ROUTES {
-            let Some(oldest) = self.tx_id_order.pop_front() else {
+        let generation = self.next_gen();
+        self.by_peer.insert(peer, (session_id, generation));
+        self.peer_order.push_back((peer, generation));
+        while self.by_peer.len() > MAX_MUX_PEER_ROUTES {
+            let Some((oldest, oldest_gen)) = self.peer_order.pop_front() else {
                 break;
             };
-            self.by_tx_id.remove(&oldest);
+            if self.by_peer.get(&oldest).map(|(_, g)| *g) == Some(oldest_gen) {
+                self.by_peer.remove(&oldest);
+            }
         }
-        assert!(self.by_tx_id.len() <= MAX_MUX_TX_ID_ROUTES);
+        if self.peer_order.len() > MAX_MUX_PEER_ROUTES * 2 {
+            self.peer_order
+                .retain(|(addr, g)| self.by_peer.get(addr).map(|(_, cur)| *cur) == Some(*g));
+        }
+        assert!(
+            self.by_peer.len() <= MAX_MUX_PEER_ROUTES,
+            "UDP mux peer route table exceeded MAX_MUX_PEER_ROUTES"
+        );
+    }
+
+    fn record_tx_id(&mut self, tx_id: [u8; 12], route: TxRoute) {
+        let generation = self.next_gen();
+        self.by_tx_id.insert(tx_id, (route, generation));
+        self.tx_id_order.push_back((tx_id, generation));
+        while self.by_tx_id.len() > MAX_MUX_TX_ID_ROUTES {
+            let Some((oldest, oldest_gen)) = self.tx_id_order.pop_front() else {
+                break;
+            };
+            if self.by_tx_id.get(&oldest).map(|(_, g)| *g) == Some(oldest_gen) {
+                self.by_tx_id.remove(&oldest);
+            }
+        }
+        if self.tx_id_order.len() > MAX_MUX_TX_ID_ROUTES * 2 {
+            self.tx_id_order
+                .retain(|(id, g)| self.by_tx_id.get(id).map(|(_, cur)| *cur) == Some(*g));
+        }
+        assert!(
+            self.by_tx_id.len() <= MAX_MUX_TX_ID_ROUTES,
+            "UDP mux STUN transaction table exceeded MAX_MUX_TX_ID_ROUTES"
+        );
     }
 
     fn remove_session(&mut self, session_id: u64) {
@@ -90,15 +126,16 @@ impl MuxRoutes {
         {
             self.by_ufrag.remove(&removed.ufrag);
         }
-        self.by_peer.retain(|_, id| *id != session_id);
-        self.by_tx_id.retain(|_, id| *id != session_id);
+        self.by_peer.retain(|_, (id, _)| *id != session_id);
+        self.by_tx_id
+            .retain(|_, (route, _)| route.session_id != session_id);
         if self.peer_order.len() > MAX_MUX_PEER_ROUTES * 2 {
             self.peer_order
-                .retain(|addr| self.by_peer.contains_key(addr));
+                .retain(|(addr, g)| self.by_peer.get(addr).map(|(_, cur)| *cur) == Some(*g));
         }
         if self.tx_id_order.len() > MAX_MUX_TX_ID_ROUTES * 2 {
             self.tx_id_order
-                .retain(|tx_id| self.by_tx_id.contains_key(tx_id));
+                .retain(|(id, g)| self.by_tx_id.get(id).map(|(_, cur)| *cur) == Some(*g));
         }
     }
 }
@@ -124,7 +161,10 @@ impl UdpMux {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
         crate::configure_webrtc_udp_socket(&socket)?;
         let local_port = socket.local_addr()?.port();
-        assert!(local_port != 0);
+        assert!(
+            local_port != 0,
+            "bound UDP mux socket must have a nonzero port"
+        );
 
         let reader_poller = Arc::new(Poller::new()?);
         let mode = if reader_poller.supports_level() {
@@ -166,13 +206,18 @@ impl UdpMux {
         self.state.local_port
     }
 
-    /// Registers a WebRTC session by its local ICE `ufrag` and returns a RAII socket handle.
+    /// Registers a WebRTC session by its local ICE credentials and returns a RAII socket handle.
     pub fn register_session(
         self: &Arc<Self>,
         local_ufrag: String,
+        local_pwd: String,
         poller: Arc<Poller>,
     ) -> MuxSession {
-        assert!(!local_ufrag.is_empty());
+        assert!(
+            !local_ufrag.is_empty(),
+            "SDP local ICE ufrag must be nonempty"
+        );
+        assert!(!local_pwd.is_empty(), "SDP local ICE pwd must be nonempty");
         let id = self.state.next_session_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = bounded(MAX_SESSION_INBOUND_QUEUE);
         {
@@ -188,6 +233,7 @@ impl UdpMux {
                     tx,
                     poller: Arc::clone(&poller),
                     ufrag: local_ufrag,
+                    pwd: local_pwd,
                 },
             );
         }
@@ -196,7 +242,6 @@ impl UdpMux {
             mux: Arc::clone(self),
             rx,
             poller,
-            last_bound_peer: Mutex::new(None),
         }
     }
 
@@ -229,7 +274,6 @@ pub struct MuxSession {
     mux: Arc<UdpMux>,
     rx: Receiver<InboundDatagram>,
     poller: Arc<Poller>,
-    last_bound_peer: Mutex<Option<SocketAddr>>,
 }
 
 impl MuxSession {
@@ -251,30 +295,43 @@ impl MuxSession {
 
     /// Sends a WebRTC peer datagram (STUN, DTLS, SRTP, or SRTCP) through the shared socket.
     pub fn send_to(&self, bytes: &[u8], destination: SocketAddr) -> std::io::Result<usize> {
-        let tx_id = extract_stun_request_tx_id(bytes);
-        let needs_peer_bind = {
-            let last = self
-                .last_bound_peer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *last != Some(destination)
-        };
-        if tx_id.is_some() || needs_peer_bind {
+        if let Some(tx_id) = extract_stun_request_tx_id(bytes) {
+            // Unverified outbound STUN connectivity checks record only the transaction ID so
+            // an untrusted candidate in another session cannot overwrite an active peer route.
             let mut routes = self
                 .mux
                 .state
                 .routes
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(id) = tx_id {
-                routes.record_tx_id(id, self.id);
+            routes.record_tx_id(
+                tx_id,
+                TxRoute {
+                    session_id: self.id,
+                    peer_check_target: Some(destination),
+                },
+            );
+        } else {
+            let already_bound = {
+                let routes = self
+                    .mux
+                    .state
+                    .routes
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                routes.by_peer.get(&destination).map(|(id, _)| *id) == Some(self.id)
+            };
+            if !already_bound {
+                let mut routes = self
+                    .mux
+                    .state
+                    .routes
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if routes.sessions.contains_key(&self.id) {
+                    routes.bind_peer(destination, self.id);
+                }
             }
-            routes.bind_peer(destination, self.id);
-            drop(routes);
-            *self
-                .last_bound_peer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(destination);
         }
         self.mux.state.socket.send_to(bytes, destination)
     }
@@ -292,7 +349,13 @@ impl MuxSession {
                 .routes
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            routes.record_tx_id(tx_id, self.id);
+            routes.record_tx_id(
+                tx_id,
+                TxRoute {
+                    session_id: self.id,
+                    peer_check_target: None,
+                },
+            );
         }
         self.mux.state.socket.send_to(bytes, destination)
     }
@@ -310,12 +373,27 @@ impl Drop for MuxSession {
     }
 }
 
-/// Extracts the first `a=ice-ufrag:<value>` token from an SDP offer or answer.
-pub fn extract_sdp_ice_ufrag(sdp: &str) -> Option<String> {
-    sdp.lines().find_map(|line| {
-        let value = line.strip_prefix("a=ice-ufrag:")?.trim();
-        (!value.is_empty()).then(|| value.to_owned())
-    })
+/// Extracts the first `(a=ice-ufrag, a=ice-pwd)` pair from an SDP offer or answer.
+pub fn extract_sdp_ice_credentials(sdp: &str) -> Option<(String, String)> {
+    let mut ufrag = None;
+    let mut pwd = None;
+    for line in sdp.lines() {
+        if ufrag.is_none()
+            && let Some(value) = line.strip_prefix("a=ice-ufrag:").map(str::trim)
+            && !value.is_empty()
+        {
+            ufrag = Some(value.to_owned());
+        } else if pwd.is_none()
+            && let Some(value) = line.strip_prefix("a=ice-pwd:").map(str::trim)
+            && !value.is_empty()
+        {
+            pwd = Some(value.to_owned());
+        }
+        if ufrag.is_some() && pwd.is_some() {
+            break;
+        }
+    }
+    Some((ufrag?, pwd?))
 }
 
 fn extract_stun_request_tx_id(bytes: &[u8]) -> Option<[u8; 12]> {
@@ -329,6 +407,20 @@ fn extract_stun_request_tx_id(bytes: &[u8]) -> Option<[u8; 12]> {
     let mut tx_id = [0u8; 12];
     tx_id.copy_from_slice(&bytes[8..STUN_HEADER_LEN]);
     Some(tx_id)
+}
+
+fn is_transient_udp_recv_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(WSAEMSGSIZE) {
+        return true;
+    }
+    false
 }
 
 fn run_mux_reader(state: &UdpMuxState) {
@@ -354,22 +446,17 @@ fn run_mux_reader(state: &UdpMuxState) {
 }
 
 fn drain_mux_socket(state: &UdpMuxState, recv_buf: &mut [u8]) {
-    assert_eq!(recv_buf.len(), MUX_RECV_BUFFER_BYTES);
+    assert_eq!(
+        recv_buf.len(),
+        MUX_RECV_BUFFER_BYTES,
+        "UDP mux receive buffer length invariant violated"
+    );
     let mut hit_budget = false;
     for received in 0..MAX_MUX_DATAGRAMS_PER_WAKE {
         let (len, source) = match state.socket.recv_from(recv_buf) {
             Ok(pair) => pair,
             Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionRefused
-                        | ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
+            Err(error) if is_transient_udp_recv_error(&error) => continue,
             Err(error) => {
                 tracing::debug!(%error, "WebRTC UDP mux recv_from error");
                 break;
@@ -393,8 +480,7 @@ fn dispatch_datagram(state: &UdpMuxState, source: SocketAddr, packet: &[u8]) {
     if packet.is_empty() {
         return;
     }
-    let target = resolve_target_session(state, source, packet);
-    let Some(session_id) = target else {
+    let Some(session_id) = resolve_target_session(state, source, packet) else {
         return;
     };
     let delivery = {
@@ -426,7 +512,7 @@ fn resolve_target_session(state: &UdpMuxState, source: SocketAddr, packet: &[u8]
         match msg_type & STUN_CLASS_MASK {
             STUN_CLASS_REQUEST => return route_stun_request(state, source, packet),
             STUN_CLASS_SUCCESS | STUN_CLASS_ERROR => {
-                return route_stun_response(state, source, packet);
+                return route_stun_response(state, source, packet, msg_type);
             }
             STUN_CLASS_INDICATION => {
                 if let Some(id) = route_stun_request(state, source, packet) {
@@ -440,7 +526,7 @@ fn resolve_target_session(state: &UdpMuxState, source: SocketAddr, packet: &[u8]
         .routes
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    routes.by_peer.get(&source).copied()
+    routes.by_peer.get(&source).map(|(id, _)| *id)
 }
 
 fn route_stun_request(state: &UdpMuxState, source: SocketAddr, packet: &[u8]) -> Option<u64> {
@@ -451,22 +537,18 @@ fn route_stun_request(state: &UdpMuxState, source: SocketAddr, packet: &[u8]) ->
         .filter(|ufrag| !ufrag.is_empty());
 
     if let Some(ufrag) = local_ufrag {
-        let session_id = {
+        let (session_id, integrity_ok, already_bound) = {
             let routes = state
                 .routes
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            routes.by_ufrag.get(ufrag).copied()
-        }?;
-        // Update peer route on every valid ICE ufrag match so roaming peers rebind immediately.
-        let already_bound = {
-            let routes = state
-                .routes
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            routes.by_peer.get(&source) == Some(&session_id)
+            let session_id = *routes.by_ufrag.get(ufrag)?;
+            let session = routes.sessions.get(&session_id)?;
+            let integrity_ok = msg.verify_integrity_sha1(session.pwd.as_bytes());
+            let already_bound = routes.by_peer.get(&source).map(|(id, _)| *id) == Some(session_id);
+            (session_id, integrity_ok, already_bound)
         };
-        if !already_bound {
+        if integrity_ok && !already_bound {
             let mut routes = state
                 .routes
                 .write()
@@ -482,21 +564,44 @@ fn route_stun_request(state: &UdpMuxState, source: SocketAddr, packet: &[u8]) ->
         .routes
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    routes.by_peer.get(&source).copied()
+    routes.by_peer.get(&source).map(|(id, _)| *id)
 }
 
-fn route_stun_response(state: &UdpMuxState, source: SocketAddr, packet: &[u8]) -> Option<u64> {
+fn route_stun_response(
+    state: &UdpMuxState,
+    source: SocketAddr,
+    packet: &[u8],
+    msg_type: u16,
+) -> Option<u64> {
     let mut tx_id = [0u8; 12];
     tx_id.copy_from_slice(&packet[8..STUN_HEADER_LEN]);
-    let routes = state
-        .routes
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    routes
-        .by_tx_id
-        .get(&tx_id)
-        .copied()
-        .or_else(|| routes.by_peer.get(&source).copied())
+    let (matched_route, peer_fallback) = {
+        let routes = state
+            .routes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            routes.by_tx_id.get(&tx_id).map(|(route, _)| *route),
+            routes.by_peer.get(&source).map(|(id, _)| *id),
+        )
+    };
+    if let Some(route) = matched_route {
+        // Bind verified peer connectivity replies so DTLS from ICE-lite peers routes immediately,
+        // without binding shared public STUN discovery servers (peer_check_target == None).
+        if (msg_type & STUN_CLASS_MASK) == STUN_CLASS_SUCCESS
+            && route.peer_check_target == Some(source)
+        {
+            let mut routes = state
+                .routes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if routes.sessions.contains_key(&route.session_id) {
+                routes.bind_peer(source, route.session_id);
+            }
+        }
+        return Some(route.session_id);
+    }
+    peer_fallback
 }
 
 #[cfg(test)]
@@ -504,6 +609,14 @@ mod tests {
     use super::*;
     use keeppeek_ice_client::stun::{METHOD_BINDING_REQUEST, METHOD_BINDING_SUCCESS, StunEncoder};
     use std::time::{Duration, Instant};
+
+    fn signed_binding_request(tx_id: [u8; 12], username: &str, pwd: &str) -> Vec<u8> {
+        let mut req = StunEncoder::new(METHOD_BINDING_REQUEST, tx_id);
+        req.add_text(ATTR_USERNAME, username);
+        req.add_message_integrity_sha1(pwd.as_bytes());
+        req.add_fingerprint();
+        req.finish()
+    }
 
     fn wait_for_datagram(session: &MuxSession, timeout: Duration) -> InboundDatagram {
         let deadline = Instant::now() + timeout;
@@ -526,26 +639,28 @@ mod tests {
         let mux = UdpMux::bind(0).expect("bind ephemeral mux port");
         let mux_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), mux.local_port());
 
-        let poller_a = Arc::new(Poller::new().expect("poller a"));
-        let poller_b = Arc::new(Poller::new().expect("poller b"));
-        let session_a = mux.register_session("ufragA".to_owned(), poller_a);
-        let session_b = mux.register_session("ufragB".to_owned(), poller_b);
+        let session_a = mux.register_session(
+            "ufragA".to_owned(),
+            "secretPwdAAAAAAAAAAAAAAAA".to_owned(),
+            Arc::new(Poller::new().expect("poller a")),
+        );
+        let session_b = mux.register_session(
+            "ufragB".to_owned(),
+            "secretPwdBBBBBBBBBBBBBBBB".to_owned(),
+            Arc::new(Poller::new().expect("poller b")),
+        );
 
         let peer_a = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("peer a");
         let peer_b = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("peer b");
         let peer_a_roamed = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("peer a roamed");
 
-        let mut req_a = StunEncoder::new(METHOD_BINDING_REQUEST, [1u8; 12]);
-        req_a.add_text(ATTR_USERNAME, "ufragA:remoteA");
-        peer_a
-            .send_to(&req_a.finish(), mux_addr)
-            .expect("send req a");
+        let req_a =
+            signed_binding_request([1u8; 12], "ufragA:remoteA", "secretPwdAAAAAAAAAAAAAAAA");
+        peer_a.send_to(&req_a, mux_addr).expect("send req a");
 
-        let mut req_b = StunEncoder::new(METHOD_BINDING_REQUEST, [2u8; 12]);
-        req_b.add_text(ATTR_USERNAME, "ufragB:remoteB");
-        peer_b
-            .send_to(&req_b.finish(), mux_addr)
-            .expect("send req b");
+        let req_b =
+            signed_binding_request([2u8; 12], "ufragB:remoteB", "secretPwdBBBBBBBBBBBBBBBB");
+        peer_b.send_to(&req_b, mux_addr).expect("send req b");
 
         let got_a = wait_for_datagram(&session_a, Duration::from_secs(2));
         let got_b = wait_for_datagram(&session_b, Duration::from_secs(2));
@@ -567,11 +682,11 @@ mod tests {
             srtp_b
         );
 
-        // Peer A roams to a new UDP port and sends a STUN Binding Request.
-        let mut roam_req = StunEncoder::new(METHOD_BINDING_REQUEST, [3u8; 12]);
-        roam_req.add_text(ATTR_USERNAME, "ufragA:remoteA");
+        // Peer A roams to a new UDP port and sends a verified STUN Binding Request.
+        let roam_req =
+            signed_binding_request([3u8; 12], "ufragA:remoteA", "secretPwdAAAAAAAAAAAAAAAA");
         peer_a_roamed
-            .send_to(&roam_req.finish(), mux_addr)
+            .send_to(&roam_req, mux_addr)
             .expect("send roam req");
         let got_roam = wait_for_datagram(&session_a, Duration::from_secs(2));
         assert_eq!(got_roam.source, peer_a_roamed.local_addr().unwrap());
@@ -587,6 +702,50 @@ mod tests {
     }
 
     #[test]
+    fn unverified_outbound_stun_and_forged_requests_cannot_hijack_active_peer_route() {
+        let mux = UdpMux::bind(0).expect("bind mux");
+        let mux_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), mux.local_port());
+
+        let session_a = mux.register_session(
+            "ufragA".to_owned(),
+            "secretPwdAAAAAAAAAAAAAAAA".to_owned(),
+            Arc::new(Poller::new().unwrap()),
+        );
+        let session_b = mux.register_session(
+            "ufragB".to_owned(),
+            "secretPwdBBBBBBBBBBBBBBBB".to_owned(),
+            Arc::new(Poller::new().unwrap()),
+        );
+
+        let peer_a = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let peer_a_addr = peer_a.local_addr().unwrap();
+
+        // Session A establishes a verified peer binding for peer_a.
+        let req_a =
+            signed_binding_request([10u8; 12], "ufragA:remoteA", "secretPwdAAAAAAAAAAAAAAAA");
+        peer_a.send_to(&req_a, mux_addr).unwrap();
+        let _ = wait_for_datagram(&session_a, Duration::from_secs(2));
+
+        // Session B sends an unverified outbound STUN connectivity check toward peer_a.
+        let probe_b = StunEncoder::new(METHOD_BINDING_REQUEST, [11u8; 12]).finish();
+        session_b.send_to(&probe_b, peer_a_addr).unwrap();
+
+        // A forged STUN request with Session B's ufrag but wrong password also arrives from peer_a.
+        let forged_b = signed_binding_request([12u8; 12], "ufragB:remoteB", "wrong-password");
+        peer_a.send_to(&forged_b, mux_addr).unwrap();
+        let _ = wait_for_datagram(&session_b, Duration::from_secs(2));
+
+        // Session A must still receive peer_a's SRTP packets without hijacking.
+        let srtp = [0x80u8, 0x60, 0x00, 0x09, 0xDD];
+        peer_a.send_to(&srtp, mux_addr).unwrap();
+        assert_eq!(
+            wait_for_datagram(&session_a, Duration::from_secs(2)).data,
+            srtp
+        );
+        assert!(session_b.try_recv().is_none());
+    }
+
+    #[test]
     fn demuxes_stun_discovery_responses_from_shared_stun_server_by_tx_id() {
         let mux = UdpMux::bind(0).expect("bind mux");
         let stun_server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("fake stun server");
@@ -595,8 +754,16 @@ mod tests {
             .unwrap();
         let stun_addr = stun_server.local_addr().unwrap();
 
-        let session_a = mux.register_session("ufrag1".to_owned(), Arc::new(Poller::new().unwrap()));
-        let session_b = mux.register_session("ufrag2".to_owned(), Arc::new(Poller::new().unwrap()));
+        let session_a = mux.register_session(
+            "ufrag1".to_owned(),
+            "pwd1111111111111111111111".to_owned(),
+            Arc::new(Poller::new().unwrap()),
+        );
+        let session_b = mux.register_session(
+            "ufrag2".to_owned(),
+            "pwd2222222222222222222222".to_owned(),
+            Arc::new(Poller::new().unwrap()),
+        );
 
         let tx_a = [0x11u8; 12];
         let tx_b = [0x22u8; 12];
@@ -633,11 +800,15 @@ mod tests {
     #[test]
     fn drop_unregisters_session_routes() {
         let mux = UdpMux::bind(0).expect("bind mux");
-        let session =
-            mux.register_session("ufragDrop".to_owned(), Arc::new(Poller::new().unwrap()));
+        let session = mux.register_session(
+            "ufragDrop".to_owned(),
+            "pwdDrop111111111111111111".to_owned(),
+            Arc::new(Poller::new().unwrap()),
+        );
         let dummy_peer = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 40_000);
         let req = StunEncoder::new(METHOD_BINDING_REQUEST, [9u8; 12]).finish();
         let _ = session.send_to(&req, dummy_peer);
+        let _ = session.send_to(&[22u8, 0xFE, 0xFD], dummy_peer);
         drop(session);
 
         let routes = mux

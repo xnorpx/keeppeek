@@ -2505,8 +2505,8 @@ pub struct WebRtcNetworkConfig {
     pub udp_port: u16,
     /// Enables automatic router port mapping (`PCP -> NAT-PMP -> UPnP IGD`).
     pub nat_mapping: bool,
-    /// Optional static public IP advertised with the bound UDP port for manual port forwarding.
-    pub public_ip: Option<IpAddr>,
+    /// Optional static public IPv4 address advertised with the bound UDP port for manual forwarding.
+    pub public_ip: Option<Ipv4Addr>,
 }
 
 #[derive(Default)]
@@ -2530,7 +2530,7 @@ struct Inner {
     udp_mux: Mutex<Option<Arc<udp_mux::UdpMux>>>,
     nat_mapper: Mutex<Option<nat_mapping::NatMappingService>>,
     mapped_external_addr: Arc<RwLock<Option<SocketAddr>>>,
-    public_ip: RwLock<Option<IpAddr>>,
+    public_ip: RwLock<Option<Ipv4Addr>>,
     control_handler: Arc<RwLock<Option<Weak<dyn ControlRequestHandler>>>>,
     published_frames: AtomicU64,
     published_bytes: AtomicU64,
@@ -5092,7 +5092,7 @@ impl WebRtc {
                 tracing::warn!(
                     requested_port = network.udp_port,
                     %error,
-                    "failed to bind configured WebRTC UDP port; falling back to ephemeral port"
+                    "failed to bind configured WebRTC UDP port. Falling back to an ephemeral port."
                 );
                 match udp_mux::UdpMux::bind(0) {
                     Ok(mux) => mux,
@@ -5128,24 +5128,51 @@ impl WebRtc {
                 old.shutdown();
             }
         }
-        let mut mapper_slot = self
-            .live
-            .inner
-            .nat_mapper
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(old) = mapper_slot.take() {
+        self.set_nat_mapping_enabled(network.nat_mapping);
+    }
+
+    /// Starts or stops background router NAT mapping on the already-bound shared UDP port.
+    ///
+    /// Leaves the multiplexed UDP socket and active sessions untouched.
+    pub fn set_nat_mapping_enabled(&self, enabled: bool) {
+        let existing = {
+            let mut mapper_slot = self
+                .live
+                .inner
+                .nat_mapper
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if enabled && mapper_slot.is_some() {
+                return;
+            }
+            mapper_slot.take()
+        };
+        if let Some(old) = existing {
             old.shutdown();
         }
-        if network.nat_mapping {
-            match nat_mapping::NatMappingService::start(
-                bound_port,
-                Arc::clone(&self.live.inner.mapped_external_addr),
-            ) {
-                Ok(service) => *mapper_slot = Some(service),
-                Err(error) => {
-                    tracing::warn!(%error, "failed to start WebRTC NAT mapping service");
-                }
+        if !enabled {
+            return;
+        }
+        let Ok(mux) = self.live.inner.ensure_udp_mux() else {
+            tracing::warn!("unable to initialize shared WebRTC UDP port for NAT mapping");
+            return;
+        };
+        let bound_port = mux.local_port();
+        match nat_mapping::NatMappingService::start(
+            bound_port,
+            Arc::clone(&self.live.inner.mapped_external_addr),
+        ) {
+            Ok(service) => {
+                let mut mapper_slot = self
+                    .live
+                    .inner
+                    .nat_mapper
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *mapper_slot = Some(service);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to start WebRTC NAT mapping service");
             }
         }
     }
@@ -5498,17 +5525,19 @@ impl Inner {
     }
 
     fn external_candidate_addr(&self, local_port: u16) -> Option<SocketAddr> {
+        let mapped = *self
+            .mapped_external_addr
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let public_ip = *self
             .public_ip
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(ip) = public_ip {
-            return Some(SocketAddr::new(ip, local_port));
+            let port = mapped.map_or(local_port, |addr| addr.port());
+            return Some(SocketAddr::new(IpAddr::V4(ip), port));
         }
-        *self
-            .mapped_external_addr
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        mapped
     }
 }
 
@@ -5632,7 +5661,7 @@ fn add_local_candidates(
     let base_addr =
         local_base_addr.unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
     if let Some(ext) = external_addr {
-        // RFC 8445 ICE-lite accepts only host candidates; full ICE advertises server-reflexive.
+        // RFC 8445 ICE-lite accepts only host candidates. Full ICE uses server-reflexive.
         let candidate = if ice_lite {
             Candidate::host(ext, "udp")
         } else {
@@ -5657,10 +5686,10 @@ fn accept_session(
     let mut rtc = rtc_config().build(Instant::now());
     let _ = add_local_candidates(&mut rtc, port, false, external_addr, None)?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
-    let local_ufrag = udp_mux::extract_sdp_ice_ufrag(&answer.to_sdp_string())
-        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag"))?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = mux.register_session(local_ufrag, poller);
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     Ok(SessionIo {
         rtc,
         socket,
@@ -5679,10 +5708,10 @@ fn accept_api_session(
     let channels = configure_session_channels(&mut rtc);
     let _ = add_local_candidates(&mut rtc, port, true, external_addr, None)?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
-    let local_ufrag = udp_mux::extract_sdp_ice_ufrag(&answer.to_sdp_string())
-        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag"))?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = mux.register_session(local_ufrag, poller);
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     Ok((
         SessionIo {
             rtc,
@@ -5712,10 +5741,10 @@ fn accept_relayed_api_session(
     let local_base_addr =
         add_local_candidates(&mut rtc, port, false, external_addr, Some(&candidate_sink))?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
-    let local_ufrag = udp_mux::extract_sdp_ice_ufrag(&answer.to_sdp_string())
-        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag"))?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = mux.register_session(local_ufrag, poller);
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     let mut ice = interactive_ice::InteractiveIceRuntime::new(
         local_base_addr,
         external_addr,
@@ -5836,29 +5865,53 @@ fn rtc_config() -> RtcConfig {
 const MAX_HOST_ICE_ADDRESSES: usize = 6;
 
 fn candidate_addresses() -> Vec<Ipv4Addr> {
+    let default_local = nat_mapping::detect_local_ipv4();
     let Ok(interfaces) = NetworkInterface::show() else {
-        return vec![Ipv4Addr::LOCALHOST];
+        return default_local.map_or_else(
+            || vec![Ipv4Addr::LOCALHOST],
+            |ip| vec![ip, Ipv4Addr::LOCALHOST],
+        );
     };
-    select_host_ice_addresses(interfaces.iter().flat_map(|interface| {
-        interface.addr.iter().filter_map(move |address| {
-            let Addr::V4(address) = address else {
-                return None;
-            };
-            Some((interface.name.as_str(), interface.internal, address.ip))
-        })
-    }))
+    select_host_ice_addresses_with_default(
+        interfaces.iter().flat_map(|interface| {
+            interface.addr.iter().filter_map(move |address| {
+                let Addr::V4(address) = address else {
+                    return None;
+                };
+                Some((interface.name.as_str(), interface.internal, address.ip))
+            })
+        }),
+        default_local,
+    )
 }
 
+#[cfg(test)]
 fn select_host_ice_addresses<'a>(
     interfaces: impl IntoIterator<Item = (&'a str, bool, Ipv4Addr)>,
 ) -> Vec<Ipv4Addr> {
-    // ponytail: Bound host ICE addresses to stay below is::Agent's 100-pair limit on multi-homed Windows hosts.
-    let mut best_tier: HashMap<Ipv4Addr, u8> = HashMap::from([(Ipv4Addr::LOCALHOST, 1)]);
+    select_host_ice_addresses_with_default(interfaces, None)
+}
+
+fn select_host_ice_addresses_with_default<'a>(
+    interfaces: impl IntoIterator<Item = (&'a str, bool, Ipv4Addr)>,
+    default_local: Option<Ipv4Addr>,
+) -> Vec<Ipv4Addr> {
+    // ponytail: Bound host ICE addresses to stay below is::Agent's 100-pair limit on multi-homed hosts.
+    let mut best_tier: HashMap<Ipv4Addr, u8> = HashMap::from([(Ipv4Addr::LOCALHOST, 2)]);
+    if let Some(ip) = default_local
+        && usable_ipv4_ice_address(ip)
+    {
+        best_tier.insert(ip, 0);
+    }
     for (name, internal, ip) in interfaces {
         if !usable_ipv4_ice_address(ip) {
             continue;
         }
-        let tier = host_ice_tier(name, internal, ip);
+        let tier = if default_local == Some(ip) {
+            0
+        } else {
+            host_ice_tier(name, internal, ip)
+        };
         best_tier
             .entry(ip)
             .and_modify(|existing| *existing = (*existing).min(tier))
@@ -5873,17 +5926,24 @@ fn select_host_ice_addresses<'a>(
 
 fn host_ice_tier(name: &str, internal: bool, ip: Ipv4Addr) -> u8 {
     if ip == Ipv4Addr::LOCALHOST {
-        return 1;
+        return 2;
     }
     let is_cgnat = ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64;
     if internal || ip.is_loopback() || is_cgnat || is_virtual_interface_name(name) {
-        return 3;
+        return 4;
     }
-    if ip.is_private() { 0 } else { 2 }
+    if ip.is_private() { 1 } else { 3 }
 }
 
 fn is_virtual_interface_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    if lower.starts_with("br-")
+        || lower.starts_with("virbr")
+        || lower.starts_with("cni")
+        || lower.starts_with("wg")
+    {
+        return true;
+    }
     [
         "vethernet",
         "wsl",
@@ -6190,82 +6250,38 @@ fn drive_api_session(
         if events
             .iter()
             .any(|event| event.key == interactive_ice::TURN_UDP_EVENT_KEY)
-            && let Some(ice) = media.interactive_ice.as_mut()
+            && let Some(packets) = media
+                .interactive_ice
+                .as_mut()
+                .map(|ice| ice.handle_turn_udp_event(rtc, poller, Instant::now()))
         {
-            let now = Instant::now();
-            let packets = ice.handle_turn_udp_event(rtc, poller, now);
-            let mut drained = false;
-            for (source, destination, payload) in packets {
-                if let Ok(contents) = payload.as_slice().try_into() {
-                    let receive = Receive {
-                        proto: Protocol::Udp,
-                        source,
-                        destination,
-                        contents,
-                    };
-                    let _ = rtc.handle_input(Input::Receive(now, receive));
-                    next_timeout = drain_api_outputs(
-                        rtc,
-                        drain_target,
-                        media,
-                        &mut transport,
-                        control_runtime,
-                        now,
-                    )?;
-                    drained = true;
-                }
-            }
-            // Drain even with zero relayed packets because UDP TURN Allocate may add a local candidate.
-            if !drained {
-                next_timeout = drain_api_outputs(
-                    rtc,
-                    drain_target,
-                    media,
-                    &mut transport,
-                    control_runtime,
-                    now,
-                )?;
-            }
+            next_timeout = feed_relayed_packets_and_drain(
+                rtc,
+                packets,
+                drain_target,
+                media,
+                &mut transport,
+                control_runtime,
+                Instant::now(),
+            )?;
         }
         if events
             .iter()
             .any(|event| event.key == interactive_ice::TURN_TCP_EVENT_KEY)
-            && let Some(ice) = media.interactive_ice.as_mut()
+            && let Some(packets) = media
+                .interactive_ice
+                .as_mut()
+                .map(|ice| ice.handle_tcp_event(rtc, poller, Instant::now()))
         {
-            let now = Instant::now();
-            let packets = ice.handle_tcp_event(rtc, poller, now);
-            let mut drained = false;
-            for (source, destination, payload) in packets {
-                if let Ok(contents) = payload.as_slice().try_into() {
-                    let receive = Receive {
-                        proto: Protocol::Udp,
-                        source,
-                        destination,
-                        contents,
-                    };
-                    let _ = rtc.handle_input(Input::Receive(now, receive));
-                    next_timeout = drain_api_outputs(
-                        rtc,
-                        drain_target,
-                        media,
-                        &mut transport,
-                        control_runtime,
-                        now,
-                    )?;
-                    drained = true;
-                }
-            }
-            // Drain even with zero relayed packets because TCP TURN Allocate may add a local candidate.
-            if !drained {
-                next_timeout = drain_api_outputs(
-                    rtc,
-                    drain_target,
-                    media,
-                    &mut transport,
-                    control_runtime,
-                    now,
-                )?;
-            }
+            next_timeout = feed_relayed_packets_and_drain(
+                rtc,
+                packets,
+                drain_target,
+                media,
+                &mut transport,
+                control_runtime,
+                Instant::now(),
+            )?;
         }
 
         let now = Instant::now();
@@ -6286,6 +6302,42 @@ fn drive_api_session(
     }
 
     Ok(())
+}
+
+fn feed_relayed_packets_and_drain<S: DatagramSender + ?Sized>(
+    rtc: &mut Rtc,
+    packets: Vec<(SocketAddr, SocketAddr, Vec<u8>)>,
+    drain_target: ApiDrainTarget<'_, S>,
+    media: &mut ApiMediaRuntime,
+    transport: &mut TransportState,
+    control_runtime: &mut ApiControlRuntime,
+    now: Instant,
+) -> anyhow::Result<Instant> {
+    let mut next_timeout = None;
+    for (source, destination, payload) in packets {
+        if let Ok(contents) = payload.as_slice().try_into() {
+            let receive = Receive {
+                proto: Protocol::Udp,
+                source,
+                destination,
+                contents,
+            };
+            let _ = rtc.handle_input(Input::Receive(now, receive));
+            next_timeout = Some(drain_api_outputs(
+                rtc,
+                drain_target,
+                media,
+                transport,
+                control_runtime,
+                now,
+            )?);
+        }
+    }
+    // Drain even with zero relayed packets because TURN Allocate may add a local candidate.
+    next_timeout.map_or_else(
+        || drain_api_outputs(rtc, drain_target, media, transport, control_runtime, now),
+        Ok,
+    )
 }
 
 struct AudioTrackDriveResult {
@@ -15824,7 +15876,7 @@ mod tests {
     #[test]
     fn two_concurrent_api_sessions_connect_over_one_multiplexed_udp_port() {
         let webrtc = WebRtc::new();
-        let static_public_ip: IpAddr = "203.0.113.55".parse().unwrap();
+        let static_public_ip: Ipv4Addr = "203.0.113.55".parse().unwrap();
         webrtc.configure_network(WebRtcNetworkConfig {
             udp_port: 0,
             nat_mapping: false,

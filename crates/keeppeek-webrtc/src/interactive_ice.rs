@@ -11,7 +11,7 @@ use keeppeek_ice_client::{
 use polling::{Event as PollEvent, Poller};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use str0m::Candidate;
@@ -32,6 +32,14 @@ pub fn validate_turn_uri_ssrf(
     uri: &str,
     allow_private_for_tests: bool,
 ) -> anyhow::Result<SocketAddr> {
+    validate_ice_uri_ssrf(uri, allow_private_for_tests, false)
+}
+
+fn validate_ice_uri_ssrf(
+    uri: &str,
+    allow_private_for_tests: bool,
+    prefer_ipv4: bool,
+) -> anyhow::Result<SocketAddr> {
     let trimmed = uri.trim();
     let lower = trimmed.to_ascii_lowercase();
     let (scheme_len, default_port) = if lower.starts_with("turns:") {
@@ -47,19 +55,25 @@ pub fn validate_turn_uri_ssrf(
         SocketAddr::new(ip, default_port)
     } else if let Ok(sock) = host_port.parse::<SocketAddr>() {
         sock
-    } else if let Some((host, port_str)) = host_port.rsplit_once(':') {
-        let port = port_str.parse::<u16>().unwrap_or(default_port);
-        let host = host.trim_matches(|c| c == '[' || c == ']');
-        (host, port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
     } else {
-        let host = host_port.trim_matches(|c| c == '[' || c == ']');
-        (host, default_port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
+        let (host, port) = if let Some((h, p)) = host_port.rsplit_once(':')
+            && let Ok(parsed_port) = p.parse::<u16>()
+        {
+            (h.trim_matches(|c| c == '[' || c == ']'), parsed_port)
+        } else {
+            (
+                host_port.trim_matches(|c| c == '[' || c == ']'),
+                default_port,
+            )
+        };
+        let resolved: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+        let chosen = if prefer_ipv4 {
+            resolved.iter().copied().find(SocketAddr::is_ipv4)
+        } else {
+            None
+        }
+        .or_else(|| resolved.first().copied());
+        chosen.ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
     };
     if !allow_private_for_tests && is_disallowed_relay_ip(addr.ip()) {
         anyhow::bail!("ICE server IP {} is blocked by SSRF guard", addr.ip());
@@ -277,11 +291,14 @@ impl InteractiveIceRuntime {
         for server in ice_servers {
             for raw_url in &server.urls {
                 let lower = raw_url.trim().to_ascii_lowercase();
-                let Ok(addr) = validate_turn_uri_ssrf(raw_url, allow_private_for_tests) else {
+                let is_stun = lower.starts_with("stun:");
+                // UdpMux is IPv4-only, so resolve STUN discovery hosts to IPv4 when available.
+                let Ok(addr) = validate_ice_uri_ssrf(raw_url, allow_private_for_tests, is_stun)
+                else {
                     tracing::warn!(uri = %raw_url, "rejected ICE server URI by SSRF guard");
                     continue;
                 };
-                if lower.starts_with("stun:") && stun_clients.len() < MAX_STUN_CLIENTS {
+                if is_stun && addr.is_ipv4() && stun_clients.len() < MAX_STUN_CLIENTS {
                     let mut tx_id = [0u8; 12];
                     rand::fill(&mut tx_id);
                     let mut client = StunDiscoveryClient::new(addr, tx_id);
@@ -294,6 +311,8 @@ impl InteractiveIceRuntime {
                     let wants_tcp = lower.contains("transport=tcp");
                     if wants_tcp && turn_tcp.is_none() {
                         if let Ok(stream) = connect_nonblocking_turn_tcp(addr) {
+                            // SAFETY: `InteractiveIceRuntime` owns `turn_tcp_stream` and deletes
+                            // it from `turn_tcp_poller` in `shutdown()` or `Drop` before drop.
                             let _ =
                                 unsafe { poller.add(&stream, PollEvent::all(TURN_TCP_EVENT_KEY)) };
                             let mut seed = [0u8; 4];
@@ -315,7 +334,7 @@ impl InteractiveIceRuntime {
                     } else if !wants_tcp && turn_udp.is_none() {
                         // TURN allocates per client 5-tuple (RFC 8656), so each session needs
                         // its own ephemeral UDP socket instead of sharing the muxed port.
-                        if let Ok(polled) = bind_turn_udp_socket(Arc::clone(poller)) {
+                        if let Ok(polled) = bind_turn_udp_socket(addr, Arc::clone(poller)) {
                             let mut seed = [0u8; 4];
                             rand::fill(&mut seed);
                             let mut client = TurnClient::new(
@@ -459,21 +478,16 @@ impl InteractiveIceRuntime {
         let (Some(turn), Some(sock)) = (&mut self.turn_udp, &self.turn_udp_socket) else {
             return peer_packets;
         };
-        assert_eq!(self.turn_udp_read_buf.len(), TURN_UDP_READ_BUF_BYTES);
+        assert_eq!(
+            self.turn_udp_read_buf.len(),
+            TURN_UDP_READ_BUF_BYTES,
+            "TURN UDP receive buffer length invariant violated"
+        );
         for _ in 0..MAX_TURN_UDP_DATAGRAMS_PER_WAKE {
             let len = match sock.socket().recv_from(&mut self.turn_udp_read_buf) {
                 Ok((len, _)) => len,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::ConnectionReset
-                            | ErrorKind::ConnectionRefused
-                            | ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
+                Err(error) if is_transient_turn_udp_error(&error) => continue,
                 Err(error) => {
                     tracing::debug!(%error, "TURN UDP read failed");
                     break;
@@ -696,8 +710,30 @@ impl InteractiveIceRuntime {
     }
 }
 
-fn bind_turn_udp_socket(poller: Arc<Poller>) -> std::io::Result<PolledSocket> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+fn is_transient_turn_udp_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(10_040) {
+        return true;
+    }
+    false
+}
+
+fn bind_turn_udp_socket(
+    target_addr: SocketAddr,
+    poller: Arc<Poller>,
+) -> std::io::Result<PolledSocket> {
+    let bind_addr: SocketAddr = if target_addr.is_ipv6() {
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+    } else {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    };
+    let socket = UdpSocket::bind(bind_addr)?;
     crate::configure_webrtc_udp_socket(&socket)?;
     PolledSocket::register(socket, poller, TURN_UDP_EVENT_KEY)
 }
