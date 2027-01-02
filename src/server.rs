@@ -16012,8 +16012,18 @@ fn start_runtime_camera(
     {
         entry.sleep_when_idle = true;
     }
-    // Start per-camera session grace before exposing the entry so /api/health projects Starting, not Stale.
-    state.health.note_session_started(camera.config.ip);
+    let privacy_suspended = state
+        .privacy
+        .decision(&entry.info.id, chrono::Utc::now())
+        .is_ok_and(|(active, _)| active)
+        && state
+            .privacy
+            .schedule(&entry.info.id)
+            .is_some_and(|schedule| !schedule.keep_camera_connected);
+    if !privacy_suspended {
+        // Start per-camera session grace before exposing the entry so /api/health projects Starting, not Stale.
+        state.health.note_session_started(camera.config.ip);
+    }
     // A queued start may outlive this request. Future schedule transitions need the saved endpoints.
     state.activate_camera_entry(entry);
     let runtime_result = if restart {
