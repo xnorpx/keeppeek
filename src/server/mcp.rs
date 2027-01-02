@@ -53,6 +53,7 @@ use url::{Host, Url};
 const DEFAULT_LOG_SEARCH_LIMIT: usize = 50;
 const MAX_LOG_SEARCH_LIMIT: usize = 200;
 const READ_ARTIFACT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const TOOLS_LIST_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const PROFILE_ACTIVE_SCHEMA: &str = "keeppeek.runtime-profiles.active.v1";
 const PROFILE_SELECT_SCHEMA: &str = "keeppeek.runtime-profiles.select.v2";
 const MCP_PTZ_SESSION_ID: SessionId = SessionId::from_u64(u64::MAX);
@@ -78,6 +79,7 @@ pub(super) struct Runtime {
     snapshot_limiter: Arc<mcp_snapshot::SnapshotRateLimiter>,
     handoffs: Arc<mcp_secret_handoff::HandoffStore>,
     camera_debug: Arc<dyn mcp_camera_debug::CameraDebugService>,
+    pub(super) config_patch_plans: Arc<super::mcp_config_patch::ConfigPatchPlanRegistry>,
 }
 
 impl Runtime {
@@ -93,6 +95,9 @@ impl Runtime {
             snapshot_limiter: Arc::new(mcp_snapshot::SnapshotRateLimiter::new()),
             handoffs: Arc::new(mcp_secret_handoff::HandoffStore::new()),
             camera_debug: Arc::new(mcp_camera_debug::EngineCameraDebugService::default()),
+            config_patch_plans: Arc::new(
+                super::mcp_config_patch::ConfigPatchPlanRegistry::default(),
+            ),
         }
     }
 
@@ -396,6 +401,14 @@ impl ToolError {
         }
     }
 
+    pub(super) fn invalid_params_with_data(message: impl Into<String>, data: Value) -> Self {
+        Self {
+            code: ERROR_INVALID_PARAMS,
+            message: message.into(),
+            data: Some(data),
+        }
+    }
+
     pub(super) fn forbidden(message: impl Into<String>) -> Self {
         Self {
             code: ERROR_FORBIDDEN,
@@ -595,6 +608,9 @@ fn handle_authenticated_post(
 }
 
 fn response_byte_limit(config: &McpConfig, request: &JsonRpcRequest) -> usize {
+    if request.method == "tools/list" {
+        return config.max_response_bytes.max(TOOLS_LIST_MAX_RESPONSE_BYTES);
+    }
     let params = (request.method == "tools/call")
         .then_some(request.params.as_ref())
         .flatten();
@@ -1129,6 +1145,40 @@ fn dispatch_onboarding_or_write_tool(
         "set_runtime_profile" => tool_set_runtime_profile(ctx, args).map(|r| (r, false)),
         "set_logging_filter" => tool_set_logging_filter(ctx, args).map(|r| (r, false)),
         "disable_mcp_access" => tool_disable_mcp_access(ctx, args).map(|r| (r, false)),
+        "restart_server" => {
+            super::mcp_config_domains::tool_restart_server(ctx, args).map(|r| (r, false))
+        }
+        "manage_storage_volumes" => {
+            super::mcp_config_domains::tool_manage_storage_volumes(ctx, args).map(|r| (r, false))
+        }
+        "manage_notification_rule" => {
+            super::mcp_config_domains::tool_manage_notification_rule(ctx, args).map(|r| (r, false))
+        }
+        "manage_mqtt_forwarder" => {
+            super::mcp_config_domains::tool_manage_mqtt_forwarder(ctx, args).map(|r| (r, false))
+        }
+        "manage_camera_ingest" => {
+            super::mcp_config_domains::tool_manage_camera_ingest(ctx, args).map(|r| (r, false))
+        }
+        "manage_privacy" => {
+            super::mcp_config_domains::tool_manage_privacy(ctx, args).map(|r| (r, false))
+        }
+        "manage_peek_layouts" => {
+            super::mcp_config_domains::tool_manage_peek_layouts(ctx, args).map(|r| (r, false))
+        }
+        "manage_configuration_template" => {
+            super::mcp_config_domains::tool_manage_configuration_template(ctx, args)
+                .map(|r| (r, false))
+        }
+        "update_system_settings" => {
+            super::mcp_config_domains::tool_update_system_settings(ctx, args).map(|r| (r, false))
+        }
+        "plan_config_patch" => {
+            super::mcp_config_patch::tool_plan_config_patch(ctx, args).map(|r| (r, false))
+        }
+        "apply_config_patch" => {
+            super::mcp_config_patch::tool_apply_config_patch(ctx, args).map(|r| (r, false))
+        }
         other => Err(ToolError {
             code: ERROR_METHOD_NOT_FOUND,
             message: format!("unknown MCP tool: {other}"),
@@ -2385,28 +2435,38 @@ enum OptionalUpdateInput<T> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CameraPatchInput {
+    name: Option<OptionalUpdateInput<String>>,
     display_name: Option<OptionalUpdateInput<String>>,
     manufacturer: Option<OptionalUpdateInput<String>>,
+    #[serde(alias = "username")]
     username_secret_reference: Option<OptionalUpdateInput<String>>,
+    #[serde(alias = "password")]
     password_secret_reference: Option<OptionalUpdateInput<String>>,
     onvif_port: Option<OptionalUpdateInput<u32>>,
     http_port: Option<OptionalUpdateInput<u32>>,
     main_rtsp_url: Option<OptionalUpdateInput<String>>,
     sub_rtsp_url: Option<OptionalUpdateInput<String>>,
+    #[serde(alias = "uid")]
     uid_secret_reference: Option<OptionalUpdateInput<String>>,
     backend: Option<OptionalUpdateInput<String>>,
     transport: Option<OptionalUpdateInput<String>>,
+    events: Option<Value>,
     record_generic_motion_events: Option<OptionalUpdateInput<bool>>,
     recording_mode: Option<OptionalUpdateInput<String>>,
     event_recording_duration_secs: Option<OptionalUpdateInput<u32>>,
     event_pre_recording_duration_secs: Option<OptionalUpdateInput<u32>>,
     event_recording_stream: Option<OptionalUpdateInput<String>>,
+    recorded_audio: Option<Value>,
+    live_audio: Option<Value>,
+    tapo: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CameraDefaultPatchInput {
+    #[serde(alias = "username")]
     username_secret_reference: Option<OptionalUpdateInput<String>>,
+    #[serde(alias = "password")]
     password_secret_reference: Option<OptionalUpdateInput<String>>,
     backend: Option<OptionalUpdateInput<String>>,
     transport: Option<OptionalUpdateInput<String>>,
@@ -2426,25 +2486,21 @@ fn tool_plan_configuration_change(
         ToolError::invalid_params(format!("invalid plan_configuration_change params: {error}"))
     })?;
     let targets = args.targets.map(build_target_selector).transpose()?;
-    let change = build_configuration_change(args.change)?;
-    let command = proto::ConfigurationCommand {
-        action: Some(proto::configuration_command::Action::Plan(
-            proto::PlanConfigurationChange {
-                expected_configuration_revision: args.expected_configuration_revision,
-                targets,
-                change: Some(change),
-            },
-        )),
+    let (change, extras) =
+        build_configuration_change(ctx.state.camera_config_path.as_deref(), args.change)?;
+    let request = proto::PlanConfigurationChange {
+        expected_configuration_revision: args.expected_configuration_revision,
+        targets,
+        change: Some(change),
     };
-    let result = configuration::dispatch_as(
+    let result = configuration::plan_configuration_change_with_extras(
         ctx.state,
-        SessionId::from_u64(0),
-        &ctx.identity.principal,
-        command,
+        Some(&ctx.identity.principal),
+        request,
+        extras,
     );
     match result {
-        Ok(ok) => {
-            let plan = extract_configuration_plan(ok)?;
+        Ok(plan) => {
             ctx.audit(
                 "mcp_plan_configuration_change",
                 Some(&plan.plan_id),
@@ -2527,6 +2583,12 @@ struct UpdateRuntimeConfigArgs {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuntimeStoragePatchArgs {
+    #[serde(default)]
+    profile: Option<config::StorageProfile>,
+    #[serde(default)]
+    clear_profile: bool,
+    #[serde(default)]
+    short_term_max_bytes: Option<u64>,
     medium_term_path: Option<String>,
     long_term_path: Option<String>,
     recording_catalog_path: Option<String>,
@@ -2577,6 +2639,20 @@ fn tool_update_runtime_configuration(
         Some(storage_patch) => storage_patch.retention.clone().map(Some),
         None => None,
     };
+    let profile_override = match args.storage.as_ref() {
+        Some(storage_patch) if storage_patch.profile.is_some() && storage_patch.clear_profile => {
+            return Err(ToolError::invalid_params(
+                "cannot specify both storage.profile and storage.clear_profile",
+            ));
+        }
+        Some(storage_patch) if storage_patch.clear_profile => Some(None),
+        Some(storage_patch) => storage_patch.profile.map(Some),
+        None => None,
+    };
+    let short_term_max_bytes_override = args
+        .storage
+        .as_ref()
+        .and_then(|storage_patch| storage_patch.short_term_max_bytes);
     let current = current_config(ctx.state);
     let storage = merge_runtime_storage(&current.storage, args.storage);
     let update = proto::UpdateRuntimeConfiguration {
@@ -2586,7 +2662,13 @@ fn tool_update_runtime_configuration(
         move_existing_recordings: args.move_existing_recordings,
         expected_configuration_revision: args.expected_configuration_revision,
     };
-    let result = runtime_configuration::update_with_retention(ctx.state, update, retention_patch);
+    let result = runtime_configuration::update_with_storage_overrides(
+        ctx.state,
+        update,
+        retention_patch,
+        profile_override,
+        short_term_max_bytes_override,
+    );
     match result {
         Ok(proto::ok::Result::RuntimeConfigurationResult(updated)) => {
             ctx.audit("mcp_update_runtime_configuration", None, "success");
@@ -2899,12 +2981,20 @@ struct ManageCameraArgs {
     ip: String,
     expected_configuration_revision: String,
     #[serde(default, deserialize_with = "deserialize_double_option")]
+    name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     display_name: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     manufacturer: Option<Option<String>>,
+    #[serde(alias = "username_secret_reference")]
     username: Option<String>,
+    #[serde(alias = "password_secret_reference")]
     password: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        alias = "uid_secret_reference",
+        deserialize_with = "deserialize_double_option"
+    )]
     uid: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     onvif_port: Option<Option<u16>>,
@@ -2916,11 +3006,19 @@ struct ManageCameraArgs {
     sub_rtsp_url: Option<Option<String>>,
     backend: Option<String>,
     transport: Option<String>,
+    #[serde(default)]
+    events: Option<Value>,
     record_generic_motion_events: Option<bool>,
     recording_mode: Option<String>,
     event_recording_duration_secs: Option<u64>,
     event_pre_recording_duration_secs: Option<u64>,
     event_recording_stream: Option<String>,
+    #[serde(default)]
+    recorded_audio: Option<Value>,
+    #[serde(default)]
+    live_audio: Option<Value>,
+    #[serde(default)]
+    tapo: Option<Value>,
 }
 
 /// Translates a current `get_configuration` revision to the camera settings revision.
@@ -2989,7 +3087,7 @@ fn upsert_camera_via_mcp(
     args: ManageCameraArgs,
 ) -> Result<ToolCallResult, ToolError> {
     validate_manage_camera_secrets(&args)?;
-    let update = build_camera_settings_update(args)?;
+    let update = build_camera_settings_update(ctx.state.camera_config_path.as_deref(), args)?;
     match save_camera_settings(update, ctx.router_tx, ctx.state, camera_id) {
         Ok(response) => {
             if let Some(path) = ctx.state.camera_config_path.as_deref()
@@ -3056,7 +3154,7 @@ const RTSP_SENSITIVE_QUERY_KEYS: &[&str] = &[
     "api_key",
 ];
 
-fn validate_rtsp_url_secret_policy(url: &str, field: &str) -> Result<(), ToolError> {
+pub(super) fn validate_rtsp_url_secret_policy(url: &str, field: &str) -> Result<(), ToolError> {
     if let Ok(parsed) = Url::parse(url) {
         if !parsed.username().is_empty() || parsed.password().is_some() {
             let decoded_raw_authority = url
@@ -3160,9 +3258,47 @@ fn validate_rtsp_query_secret_policy(url: &str, field: &str) -> Result<(), ToolE
     Ok(())
 }
 
-fn build_camera_settings_update(args: ManageCameraArgs) -> Result<CameraSettingsUpdate, ToolError> {
+fn parse_clearable_json<T: serde::de::DeserializeOwned>(
+    value: Option<Value>,
+    field: &str,
+) -> Result<Option<Option<T>>, ToolError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    if raw.is_null()
+        || raw
+            .as_object()
+            .is_some_and(|map| map.len() == 1 && map.get("clear") == Some(&Value::Bool(true)))
+    {
+        return Ok(Some(None));
+    }
+    let parsed: T = serde_json::from_value(raw).map_err(|error| {
+        super::mcp_config_policy::structured_field_error(field, &error.to_string())
+    })?;
+    Ok(Some(Some(parsed)))
+}
+
+fn build_camera_settings_update(
+    config_path: Option<&std::path::Path>,
+    args: ManageCameraArgs,
+) -> Result<CameraSettingsUpdate, ToolError> {
+    let tapo = parse_clearable_json::<crate::cameras::tapo::TapoCameraConfig>(args.tapo, "tapo")?;
+    if let (Some(path), Some(Some(tapo_cfg))) = (config_path, tapo.as_ref()) {
+        super::mcp_config_policy::validate_tapo_mcp_config(path, tapo_cfg)?;
+    }
+    let events =
+        parse_clearable_json::<crate::cameras::events::EventConfig>(args.events, "events")?;
+    let recorded_audio = parse_clearable_json::<crate::cameras::RecordedAudioSettings>(
+        args.recorded_audio,
+        "recorded_audio",
+    )?
+    .map(|opt| opt.unwrap_or_default());
+    let live_audio =
+        parse_clearable_json::<crate::cameras::LiveAudioSettings>(args.live_audio, "live_audio")?
+            .map(|opt| opt.unwrap_or_default());
     Ok(CameraSettingsUpdate {
         expected_configuration_revision: args.expected_configuration_revision,
+        name: args.name,
         display_name: args.display_name,
         manufacturer: args.manufacturer,
         username: args.username,
@@ -3182,6 +3318,7 @@ fn build_camera_settings_update(args: ManageCameraArgs) -> Result<CameraSettings
             .as_deref()
             .map(parse_camera_transport)
             .transpose()?,
+        events,
         record_generic_motion_events: args.record_generic_motion_events,
         recording_mode: args
             .recording_mode
@@ -3195,8 +3332,9 @@ fn build_camera_settings_update(args: ManageCameraArgs) -> Result<CameraSettings
             .as_deref()
             .map(parse_camera_event_stream)
             .transpose()?,
-        recorded_audio: None,
-        live_audio: None,
+        recorded_audio,
+        live_audio,
+        tapo,
     })
 }
 
@@ -3290,27 +3428,43 @@ fn build_target_selector(
 }
 
 fn build_configuration_change(
+    config_path: Option<&std::path::Path>,
     input: ConfigurationChangeInput,
-) -> Result<proto::ConfigurationChange, ToolError> {
-    let change = match (input.patch, input.template_id, input.defaults) {
+) -> Result<
+    (
+        proto::ConfigurationChange,
+        Option<configuration::ExtendedCameraPatch>,
+    ),
+    ToolError,
+> {
+    let (change, extras) = match (input.patch, input.template_id, input.defaults) {
         (Some(patch), None, None) => {
-            proto::configuration_change::Change::Patch(build_camera_patch(patch)?)
+            let (proto_patch, extras) = build_camera_patch(config_path, patch)?;
+            (
+                proto::configuration_change::Change::Patch(proto_patch),
+                Some(extras),
+            )
         }
-        (None, Some(template_id), None) => {
-            proto::configuration_change::Change::TemplateId(template_id)
-        }
-        (None, None, Some(defaults)) => {
-            proto::configuration_change::Change::Defaults(build_default_patch(defaults)?)
-        }
+        (None, Some(template_id), None) => (
+            proto::configuration_change::Change::TemplateId(template_id),
+            None,
+        ),
+        (None, None, Some(defaults)) => (
+            proto::configuration_change::Change::Defaults(build_default_patch(defaults)?),
+            None,
+        ),
         _ => {
             return Err(ToolError::invalid_params(
                 "change must specify exactly one of patch, template_id, or defaults",
             ));
         }
     };
-    Ok(proto::ConfigurationChange {
-        change: Some(change),
-    })
+    Ok((
+        proto::ConfigurationChange {
+            change: Some(change),
+        },
+        extras,
+    ))
 }
 
 fn map_optional_update<T, P, V, Wrap>(
@@ -3341,9 +3495,52 @@ fn map_optional_update<T, P, V, Wrap>(
 }
 
 fn build_camera_patch(
+    config_path: Option<&std::path::Path>,
     input: CameraPatchInput,
-) -> Result<proto::CameraConfigurationPatch, ToolError> {
-    Ok(proto::CameraConfigurationPatch {
+) -> Result<
+    (
+        proto::CameraConfigurationPatch,
+        configuration::ExtendedCameraPatch,
+    ),
+    ToolError,
+> {
+    let name = input
+        .name
+        .map(|u| match u {
+            OptionalUpdateInput::Direct(v)
+            | OptionalUpdateInput::Structured {
+                set: Some(v),
+                clear: false,
+            } => Ok(Some(v)),
+            OptionalUpdateInput::Structured {
+                set: None,
+                clear: true,
+            } => Ok(None),
+            _ => Err(ToolError::invalid_params(
+                "name must provide either set or clear=true",
+            )),
+        })
+        .transpose()?;
+    let tapo = parse_clearable_json::<crate::cameras::tapo::TapoCameraConfig>(input.tapo, "tapo")?;
+    if let (Some(path), Some(Some(tapo_cfg))) = (config_path, tapo.as_ref()) {
+        super::mcp_config_policy::validate_tapo_mcp_config(path, tapo_cfg)?;
+    }
+    let events =
+        parse_clearable_json::<crate::cameras::events::EventConfig>(input.events, "events")?;
+    let recorded_audio = parse_clearable_json::<crate::cameras::RecordedAudioSettings>(
+        input.recorded_audio,
+        "recorded_audio",
+    )?;
+    let live_audio =
+        parse_clearable_json::<crate::cameras::LiveAudioSettings>(input.live_audio, "live_audio")?;
+    let extras = configuration::ExtendedCameraPatch {
+        name,
+        tapo,
+        events,
+        recorded_audio,
+        live_audio,
+    };
+    let patch = proto::CameraConfigurationPatch {
         display_name: input.display_name.map(to_string_update).transpose()?,
         manufacturer: input.manufacturer.map(to_string_update).transpose()?,
         username_secret_reference: input
@@ -3390,7 +3587,8 @@ fn build_camera_patch(
             .event_recording_stream
             .map(to_event_stream_update)
             .transpose()?,
-    })
+    };
+    Ok((patch, extras))
 }
 
 fn build_default_patch(
@@ -3592,19 +3790,6 @@ fn extract_configuration_snapshot(
         }) => Ok(snapshot),
         _ => Err(ToolError::internal(
             "unexpected configuration snapshot response",
-        )),
-    }
-}
-
-fn extract_configuration_plan(
-    result: proto::ok::Result,
-) -> Result<proto::ConfigurationPlan, ToolError> {
-    match result {
-        proto::ok::Result::ConfigurationResult(proto::ConfigurationResult {
-            result: Some(proto::configuration_result::Result::Plan(plan)),
-        }) => Ok(plan),
-        _ => Err(ToolError::internal(
-            "unexpected configuration plan response",
         )),
     }
 }
@@ -4854,7 +5039,7 @@ display_name = "Front Door"
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-03-26");
 
         let tools = lines[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 61);
+        assert_eq!(tools.len(), 72);
         let tool_names: Vec<&str> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -4874,6 +5059,17 @@ display_name = "Front Door"
             "get_configuration",
             "list_secret_keys",
             "plan_configuration_change",
+            "plan_config_patch",
+            "apply_config_patch",
+            "manage_storage_volumes",
+            "manage_notification_rule",
+            "manage_mqtt_forwarder",
+            "manage_camera_ingest",
+            "manage_privacy",
+            "manage_peek_layouts",
+            "manage_configuration_template",
+            "update_system_settings",
+            "restart_server",
             "get_storage_status",
             "get_notification_status",
             "discover_cameras",
@@ -5154,10 +5350,23 @@ display_name = "Front Door"
         ));
         assert!(init_resp["result"]["capabilities"]["resources"].is_object());
 
-        // Removed UI authoring tools must fail with ERROR_METHOD_NOT_FOUND.
-        for removed in ["manage_configuration_template", "manage_notification_rule"] {
-            let err = call_mcp_tool(&state, &router_tx, 2, removed, json!({}));
-            assert_eq!(err["error"]["code"], ERROR_METHOD_NOT_FOUND);
+        // Unknown tools must fail with ERROR_METHOD_NOT_FOUND.
+        let unknown_err = call_mcp_tool(&state, &router_tx, 2, "nonexistent_mcp_tool", json!({}));
+        assert_eq!(unknown_err["error"]["code"], ERROR_METHOD_NOT_FOUND);
+
+        // Domain write tools reject mutations when allow_writes = false.
+        for (tool, args) in [
+            (
+                "manage_configuration_template",
+                json!({ "action": "create", "name": "Test" }),
+            ),
+            (
+                "manage_notification_rule",
+                json!({ "action": "delete", "rule_id": "r1", "expected_configuration_revision": "x" }),
+            ),
+        ] {
+            let err = call_mcp_tool(&state, &router_tx, 2, tool, args);
+            assert_eq!(err["error"]["code"], ERROR_FORBIDDEN);
         }
 
         // Standalone inspect_camera_pipeline works even with allow_camera_debugging = false.

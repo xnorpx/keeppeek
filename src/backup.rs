@@ -55,6 +55,7 @@ impl std::fmt::Debug for NativeConfigurationCandidate {
 pub(crate) struct ServiceError {
     status: u16,
     message: &'static str,
+    details: Vec<serde_json::Value>,
 }
 
 impl ServiceError {
@@ -62,6 +63,18 @@ impl ServiceError {
         Self {
             status: 400,
             message,
+            details: Vec::new(),
+        }
+    }
+
+    pub(crate) const fn invalid_with_details(
+        message: &'static str,
+        details: Vec<serde_json::Value>,
+    ) -> Self {
+        Self {
+            status: 400,
+            message,
+            details,
         }
     }
 
@@ -69,6 +82,7 @@ impl ServiceError {
         Self {
             status: 403,
             message,
+            details: Vec::new(),
         }
     }
 
@@ -76,6 +90,7 @@ impl ServiceError {
         Self {
             status: 409,
             message,
+            details: Vec::new(),
         }
     }
 
@@ -83,6 +98,7 @@ impl ServiceError {
         Self {
             status: 413,
             message,
+            details: Vec::new(),
         }
     }
 
@@ -90,6 +106,7 @@ impl ServiceError {
         Self {
             status: 503,
             message,
+            details: Vec::new(),
         }
     }
 
@@ -99,7 +116,7 @@ impl ServiceError {
             crate::api::Status {
                 code: i32::from(self.status),
                 message: self.message.to_owned(),
-                details: Vec::new(),
+                details: self.details.clone(),
             },
         )
     }

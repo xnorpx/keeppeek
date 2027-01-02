@@ -318,6 +318,72 @@ fn plan_configuration_change_as(
     )
 }
 
+/// Extended camera fields planned alongside `proto::CameraConfigurationPatch`
+/// without altering the protected protobuf contract under `api/`.
+#[derive(Debug, Default)]
+pub(super) struct ExtendedCameraPatch {
+    pub(super) name: Option<Option<String>>,
+    pub(super) tapo: Option<Option<crate::cameras::tapo::TapoCameraConfig>>,
+    pub(super) events: Option<Option<crate::cameras::events::EventConfig>>,
+    pub(super) recorded_audio: Option<Option<crate::cameras::RecordedAudioSettings>>,
+    pub(super) live_audio: Option<Option<crate::cameras::LiveAudioSettings>>,
+}
+
+impl ExtendedCameraPatch {
+    const fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.tapo.is_none()
+            && self.events.is_none()
+            && self.recorded_audio.is_none()
+            && self.live_audio.is_none()
+    }
+}
+
+pub(super) fn current_snapshot_revision(state: &ServerState) -> Option<String> {
+    current_configuration_revision(state).ok()
+}
+
+pub(super) fn plan_configuration_change_with_extras(
+    state: &ServerState,
+    principal: Option<&ApiPrincipal>,
+    request: proto::PlanConfigurationChange,
+    extras: Option<ExtendedCameraPatch>,
+) -> Result<proto::ConfigurationPlan, ControlCommandError> {
+    let extras = extras.filter(|e| !e.is_empty());
+    if extras.is_none() {
+        return plan_configuration_change_as(state, principal, request);
+    }
+    let _configuration_update = state
+        .config_update
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (config_path, root, templates, current_revision) = load_revision_state(state)?;
+    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    let change = request
+        .change
+        .and_then(|change| change.change)
+        .ok_or_else(|| {
+            configuration_validation_error(
+                &current_revision,
+                vec![configuration_issue(
+                    "change",
+                    "configuration_change_missing",
+                    "A configuration change is required.",
+                )],
+            )
+        })?;
+    plan_camera_change_with_extras(
+        state,
+        &config_path,
+        &root,
+        &templates,
+        current_revision,
+        request.targets,
+        change,
+        extras.as_ref(),
+    )
+}
+
 fn plan_camera_change(
     state: &ServerState,
     config_path: &Path,
@@ -326,6 +392,29 @@ fn plan_camera_change(
     current_revision: String,
     selector: Option<proto::ConfigurationTargetSelector>,
     change: proto::configuration_change::Change,
+) -> Result<proto::ConfigurationPlan, ControlCommandError> {
+    plan_camera_change_with_extras(
+        state,
+        config_path,
+        root,
+        templates,
+        current_revision,
+        selector,
+        change,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_camera_change_with_extras(
+    state: &ServerState,
+    config_path: &Path,
+    root: &toml::Table,
+    templates: &StoredTemplateDocument,
+    current_revision: String,
+    selector: Option<proto::ConfigurationTargetSelector>,
+    change: proto::configuration_change::Change,
+    extras: Option<&ExtendedCameraPatch>,
 ) -> Result<proto::ConfigurationPlan, ControlCommandError> {
     let cameras = loaded_camera_configurations(config_path, root)
         .map_err(|error| configuration_internal_error("load cameras", error))?;
@@ -340,11 +429,46 @@ fn plan_camera_change(
         resolve_configuration_targets(selector, cameras, &current_revision)?
     };
     let mut candidate = root.clone();
-    let (touched_fields, apply_semantics, impact) =
-        apply_change_to_candidate(config_path, &mut candidate, &targets, templates, &change)
-            .map_err(|change_issues| {
-                configuration_validation_error(&current_revision, change_issues)
-            })?;
+    let (mut touched_fields, apply_semantics, impact) = match apply_change_to_candidate(
+        config_path,
+        &mut candidate,
+        &targets,
+        templates,
+        &change,
+    ) {
+        Ok(result) => result,
+        Err(change_issues)
+            if extras.is_some()
+                && change_issues
+                    .iter()
+                    .all(|issue| issue.code == "camera_patch_empty") =>
+        {
+            (
+                Vec::new(),
+                "Named fields become explicit camera overrides; untouched fields and secret references are preserved."
+                    .to_owned(),
+                proto::ConfigurationImpact::ReconnectCamera,
+            )
+        }
+        Err(change_issues) => {
+            return Err(configuration_validation_error(
+                &current_revision,
+                change_issues,
+            ));
+        }
+    };
+    if let Some(extras) = extras {
+        let mut extra_issues = Vec::new();
+        let extra_fields =
+            apply_extended_camera_patch(&mut candidate, &targets, extras, &mut extra_issues);
+        if !extra_issues.is_empty() {
+            return Err(configuration_validation_error(
+                &current_revision,
+                extra_issues,
+            ));
+        }
+        touched_fields.extend(extra_fields);
+    }
     let candidate_valid = candidate_is_valid(config_path, &candidate, &mut issues);
     let changes = if candidate_valid {
         configuration_changes(
@@ -1254,6 +1378,118 @@ fn patch_camera_privacy(
             patch.schedule.as_ref(),
             issues,
         );
+    }
+    fields
+}
+
+fn apply_extended_camera_patch(
+    root: &mut toml::Table,
+    targets: &[LoadedCameraConfiguration],
+    extras: &ExtendedCameraPatch,
+    issues: &mut Vec<proto::ConfigurationIssue>,
+) -> Vec<String> {
+    let mut fields = Vec::new();
+    if let Some(tapo) = &extras.tapo {
+        fields.push("tapo".to_owned());
+        for target in targets {
+            apply_to_camera_tables(root, target.config.ip, |table| match tapo {
+                Some(cfg) => match toml::Value::try_from(cfg) {
+                    Ok(value) => {
+                        table.insert("tapo".to_owned(), value);
+                    }
+                    Err(error) => issues.push(configuration_issue(
+                        "tapo",
+                        "tapo_invalid",
+                        error.to_string(),
+                    )),
+                },
+                None => {
+                    table.remove("tapo");
+                }
+            });
+        }
+    }
+    if let Some(events) = &extras.events {
+        fields.push("events".to_owned());
+        for target in targets {
+            if let Some(cfg) = events
+                && let Err(error) = cfg.validate(target.config.ip)
+            {
+                issues.push(configuration_issue(
+                    "events",
+                    "events_invalid",
+                    error.to_string(),
+                ));
+                continue;
+            }
+            apply_to_camera_tables(root, target.config.ip, |table| match events {
+                Some(cfg) => match toml::Value::try_from(cfg) {
+                    Ok(value) => {
+                        table.insert("events".to_owned(), value);
+                    }
+                    Err(error) => issues.push(configuration_issue(
+                        "events",
+                        "events_invalid",
+                        error.to_string(),
+                    )),
+                },
+                None => {
+                    table.remove("events");
+                }
+            });
+        }
+    }
+    if let Some(recorded_audio) = &extras.recorded_audio {
+        fields.push("recorded_audio".to_owned());
+        for target in targets {
+            apply_to_camera_tables(root, target.config.ip, |table| match recorded_audio {
+                Some(cfg) => {
+                    if let Ok(value) = toml::Value::try_from(cfg) {
+                        table.insert("recorded_audio".to_owned(), value);
+                    }
+                }
+                None => {
+                    table.remove("recorded_audio");
+                }
+            });
+        }
+    }
+    if let Some(live_audio) = &extras.live_audio {
+        fields.push("live_audio".to_owned());
+        for target in targets {
+            apply_to_camera_tables(root, target.config.ip, |table| match live_audio {
+                Some(cfg) => {
+                    if let Ok(value) = toml::Value::try_from(cfg) {
+                        table.insert("live_audio".to_owned(), value);
+                    }
+                }
+                None => {
+                    table.remove("live_audio");
+                }
+            });
+        }
+    }
+    if let Some(name_update) = &extras.name {
+        fields.push("name".to_owned());
+        for target in targets {
+            apply_to_camera_tables(root, target.config.ip, |table| match name_update {
+                Some(value) => {
+                    let trimmed = value.trim();
+                    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                        issues.push(configuration_issue(
+                            "name",
+                            "name_invalid",
+                            "Camera name must contain printable text.".to_owned(),
+                        ));
+                    } else {
+                        table.insert("name".to_owned(), toml::Value::String(trimmed.to_owned()));
+                    }
+                }
+                None => {
+                    table.remove("name");
+                }
+            });
+        }
     }
     fields
 }
@@ -2225,6 +2461,7 @@ fn configuration_changes(
 
 fn effective_field_changed(left: &CameraConfig, right: &CameraConfig, field: &str) -> bool {
     match field {
+        "name" => left.name != right.name,
         "display_name" => left.display_name != right.display_name,
         "manufacturer" => left.manufacturer != right.manufacturer,
         "username" => left.username != right.username,
@@ -2236,6 +2473,10 @@ fn effective_field_changed(left: &CameraConfig, right: &CameraConfig, field: &st
         "uid" => left.uid != right.uid,
         "backend" => left.backend != right.backend,
         "transport" => left.transport != right.transport,
+        "events" => left.events != right.events,
+        "tapo" => left.tapo != right.tapo,
+        "recorded_audio" => left.recorded_audio != right.recorded_audio,
+        "live_audio" => left.live_audio != right.live_audio,
         "record_generic_motion_events" => {
             left.record_generic_motion_events != right.record_generic_motion_events
         }
@@ -2279,6 +2520,20 @@ fn effective_field_value(config: &CameraConfig, field: &str, secret: bool) -> St
         .to_owned();
     }
     match field {
+        "name" => config
+            .name
+            .clone()
+            .unwrap_or_else(|| "not configured".to_owned()),
+        "tapo" => {
+            if config.tapo.is_some() {
+                "configured".to_owned()
+            } else {
+                "not configured".to_owned()
+            }
+        }
+        "events" => "configured".to_owned(),
+        "recorded_audio" => format!("{:?}", config.recorded_audio),
+        "live_audio" => format!("{:?}", config.live_audio),
         "display_name" => config
             .display_name
             .clone()
