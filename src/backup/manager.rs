@@ -192,13 +192,35 @@ impl BackupManager {
         archive_id: String,
         now_unix_ms: u64,
     ) -> anyhow::Result<wire::RestorePlan> {
-        let manifest = super::inspect_bundle(std::fs::File::open(archive_path)?).map_err(|_| {
-            super::ServiceError::invalid("archive", "configuration archive failed validation")
-        })?;
+        let secrets = crate::config::load_secrets(&self.config_path).unwrap_or_default();
+        let redactor = crate::mcp::redaction::SecretRedactor::new(&secrets, [], None);
+        let manifest =
+            super::inspect_bundle(std::fs::File::open(archive_path)?).map_err(|err| {
+                let reason = redactor.redact_str(&err.to_string());
+                tracing::warn!(
+                    target: "keeppeek::config::apply",
+                    path = "archive",
+                    code = "archive_validation_failed",
+                    reason = %reason,
+                    "configuration archive failed validation"
+                );
+                super::ServiceError::invalid_with_details(
+                    "configuration archive failed validation",
+                    vec![serde_json::json!({
+                        "path": "archive",
+                        "code": "archive_validation_failed",
+                        "message": reason,
+                    })],
+                )
+            })?;
         if manifest.format_version() != super::FORMAT_VERSION {
-            return Err(super::ServiceError::invalid(
-                "archive",
+            return Err(super::ServiceError::invalid_with_details(
                 "configuration apply requires a current two-file archive",
+                vec![serde_json::json!({
+                    "path": "archive.format_version",
+                    "code": "unsupported_format_version",
+                    "message": format!("expected format version {}, got {}", super::FORMAT_VERSION, manifest.format_version()),
+                })],
             )
             .into());
         }
@@ -230,9 +252,35 @@ impl BackupManager {
             now_unix_ms,
         })?;
         if !plan.can_activate {
-            return Err(super::ServiceError::invalid(
-                "archive",
+            let details: Vec<serde_json::Value> = plan
+                .issues
+                .iter()
+                .filter(|issue| issue.severity == wire::RestoreIssueSeverity::Blocking)
+                .take(16)
+                .map(|issue| {
+                    let message = redactor.redact_str(&issue.message);
+                    let path = if issue.field.is_empty() {
+                        "archive".to_owned()
+                    } else {
+                        redactor.redact_str(&issue.field)
+                    };
+                    tracing::warn!(
+                        target: "keeppeek::config::apply",
+                        path = %path,
+                        code = %issue.code,
+                        reason = %message,
+                        "configuration archive blocked by restore validation"
+                    );
+                    serde_json::json!({
+                        "path": path,
+                        "code": issue.code,
+                        "message": message,
+                    })
+                })
+                .collect();
+            return Err(super::ServiceError::invalid_with_details(
                 "configuration archive cannot be applied to this recorder",
+                details,
             )
             .into());
         }

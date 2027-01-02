@@ -250,6 +250,12 @@ pub enum Request {
         generation: u64,
         draining: bool,
     },
+    UpdateLimits {
+        volume: String,
+        limit_bytes: Option<u64>,
+        minimum_free_bytes: u64,
+    },
+    BindingLimits(String),
     Revision,
     Reserve(Allocation),
     ReserveArchive(Allocation, archives::Intent),
@@ -316,11 +322,13 @@ impl Request {
             | Self::Image { .. }
             | Self::Images(_)
             | Self::PendingImage(_)
+            | Self::BindingLimits(_)
             | Self::ExportCleanup(
                 export_cleanup::Action::Owned(_) | export_cleanup::Action::Load(_),
             ) => true,
             Self::Bind(_)
             | Self::SetDraining { .. }
+            | Self::UpdateLimits { .. }
             | Self::Reserve(_)
             | Self::ReserveArchive(_, _)
             | Self::Grow(_)
@@ -395,6 +403,7 @@ pub enum Reply {
     ImagePressure(bool),
     ExportCleanup(Option<Box<export_cleanup::Job>>),
     ExportOwned(bool),
+    Limits(Option<(Option<u64>, u64)>),
 }
 
 impl RecordingCatalogHandle {
@@ -627,6 +636,7 @@ fn validate(request: &Request) -> anyhow::Result<()> {
         | Request::ImageRetirement(id)
         | Request::PendingImage(id)
         | Request::ImagePressure(id)
+        | Request::BindingLimits(id)
         | Request::EmptyImageAbandoned(id)
         | Request::ImageRetirementAcknowledged(id) => identifier(id)?,
         Request::Archive(id) => identifier(id)?,
@@ -694,6 +704,18 @@ fn validate(request: &Request) -> anyhow::Result<()> {
             identifier(volume)?;
             anyhow::ensure!(*generation > 0, "invalid volume generation");
             to_i64(*generation, "volume generation")?;
+        }
+        Request::UpdateLimits {
+            volume,
+            limit_bytes,
+            minimum_free_bytes,
+        } => {
+            identifier(volume)?;
+            to_i64(*minimum_free_bytes, "volume reserve")?;
+            if let Some(limit) = limit_bytes {
+                anyhow::ensure!(*limit > 0, "invalid volume limit");
+                to_i64(*limit, "volume limit")?;
+            }
         }
         Request::Reserve(allocation) => validate_allocation(allocation)?,
         Request::ReserveArchive(allocation, intent) => {
@@ -809,6 +831,8 @@ const fn request_label(request: &Request) -> &'static str {
         Request::CheckBinding(_) => "check_binding",
         Request::EnsureRemovable(_) => "ensure_removable",
         Request::SetDraining { .. } => "set_draining",
+        Request::UpdateLimits { .. } => "update_limits",
+        Request::BindingLimits(_) => "binding_limits",
         Request::Reserve(_) => "reserve",
         Request::ReserveArchive(_, _) => "reserve_archive",
         Request::Grow(_) => "grow",
@@ -936,6 +960,12 @@ async fn dispatch(connection: &turso::Connection, request: Request) -> anyhow::R
             generation,
             draining,
         } => set_draining(connection, &volume, generation, draining).await?,
+        Request::UpdateLimits {
+            volume,
+            limit_bytes,
+            minimum_free_bytes,
+        } => update_limits(connection, &volume, limit_bytes, minimum_free_bytes).await?,
+        Request::BindingLimits(volume) => binding_limits(connection, &volume).await?,
         Request::Reserve(allocation) => reserve(connection, &allocation).await?,
         Request::ReserveArchive(allocation, intent) => {
             archives::reserve(connection, &allocation, &intent).await?
@@ -1115,6 +1145,44 @@ async fn bind(connection: &turso::Connection, binding: &Binding) -> anyhow::Resu
     connection.execute("INSERT INTO storage_volume_bindings (id, generation, root, filesystem, root_identity, writable, limit_bytes, minimum_free_bytes, draining) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET writable = excluded.writable, limit_bytes = excluded.limit_bytes, minimum_free_bytes = excluded.minimum_free_bytes, draining = excluded.draining", turso::params![binding.id.clone(), generation, root, binding.filesystem.clone(), binding.root_identity.clone(), i64::from(binding.writable), binding.limit_bytes.map(|v| to_i64(v, "volume limit")).transpose()?, to_i64(binding.minimum_free_bytes, "volume reserve")?, i64::from(binding.draining)]).await?;
     bump_revision(connection).await?;
     Ok(Reply::Bound)
+}
+
+async fn update_limits(
+    connection: &turso::Connection,
+    volume: &str,
+    limit_bytes: Option<u64>,
+    minimum_free_bytes: u64,
+) -> anyhow::Result<Reply> {
+    let limit = limit_bytes.map(|v| to_i64(v, "volume limit")).transpose()?;
+    let min_free = to_i64(minimum_free_bytes, "volume reserve")?;
+    let changed = connection
+        .execute(
+            "UPDATE storage_volume_bindings SET limit_bytes = ?2, minimum_free_bytes = ?3 WHERE id = ?1",
+            turso::params![volume, limit, min_free],
+        )
+        .await?;
+    if changed > 0 {
+        bump_revision(connection).await?;
+    }
+    Ok(Reply::Bound)
+}
+
+async fn binding_limits(connection: &turso::Connection, volume: &str) -> anyhow::Result<Reply> {
+    let mut rows = connection
+        .query(
+            "SELECT limit_bytes, minimum_free_bytes FROM storage_volume_bindings WHERE id = ?1",
+            [volume],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(Reply::Limits(None));
+    };
+    let limit = row
+        .get::<Option<i64>>(0)?
+        .map(|v| to_u64(v, "volume limit"))
+        .transpose()?;
+    let min_free = to_u64(row.get::<i64>(1)?, "volume reserve")?;
+    Ok(Reply::Limits(Some((limit, min_free))))
 }
 
 async fn set_draining(

@@ -2861,6 +2861,42 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     Ok(config)
 }
 
+/// Extracts the secret key name from a strict `{secret:KEY}` or `{secret:KEY|url}` reference.
+#[must_use]
+pub fn extract_secret_reference_key(value: &str) -> Option<&str> {
+    let inner = value.strip_prefix("{secret:")?.strip_suffix('}')?;
+    let (key, modifier) = inner
+        .split_once('|')
+        .map_or((inner, None), |(k, m)| (k, Some(m)));
+    if !valid_secret_key(key) {
+        return None;
+    }
+    if modifier.is_some_and(|m| m != "url") {
+        return None;
+    }
+    Some(key)
+}
+
+/// Returns true when `key` exists in `KEEPPEEK_SECRET_<KEY>` or `secrets.toml` beside `config_path`.
+pub(crate) fn secret_key_exists(config_path: &Path, key: &str) -> anyhow::Result<bool> {
+    if !valid_secret_key(key) {
+        return Ok(false);
+    }
+    if environment_secret(key)?.is_some() {
+        return Ok(true);
+    }
+    let secrets = load_secrets(config_path)?;
+    Ok(secrets.0.contains_key(key))
+}
+
+/// Validates a complete `config.toml` candidate table (root config, cameras, and profile identities).
+pub fn validate_config_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Config> {
+    let cfg = config_from_table(root, secrets)?;
+    let _ = cameras_from_table(root, secrets)?;
+    let _ = camera_profile_identities_from_table(root, secrets)?;
+    Ok(cfg)
+}
+
 #[cfg(test)]
 pub(crate) fn config_from_table_for_test(root: &toml::Table) -> anyhow::Result<Config> {
     config_from_table(root, &Secrets::default())
@@ -3747,6 +3783,25 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
 
     write_private_file_atomically(path, toml::to_string_pretty(&root)?.as_bytes())?;
     Ok(name)
+}
+
+/// Removes an explicit `[cameras.<id>.events]` override for `ip` when cleared via settings API.
+pub fn clear_camera_events(path: &Path, ip: IpAddr) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let mut root: toml::Table = toml::from_str(&text)?;
+    let Some((namespace, name)) = camera_locations(&root, ip)? else {
+        return Ok(());
+    };
+    if let Some(camera) = root
+        .get_mut(&namespace)
+        .and_then(toml::Value::as_table_mut)
+        .and_then(|cameras| cameras.get_mut(&name))
+        .and_then(toml::Value::as_table_mut)
+        && camera.remove("events").is_some()
+    {
+        write_private_file_atomically(path, toml::to_string_pretty(&root)?.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn merge_camera_fields(

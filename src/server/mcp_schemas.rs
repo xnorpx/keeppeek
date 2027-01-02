@@ -990,9 +990,91 @@ fn admin_config_write_tool_definitions() -> Vec<ToolDefinition> {
             ToolAnnotations::write(true, false),
         ),
         tool_def(
+            "plan_config_patch",
+            "Dry-run an RFC 6902 JSON Patch or RFC 7396 JSON Merge Patch against config.toml. Rejects MCP_PROTECTED_FIELDS and raw secrets, runs full Config validation, and returns a redacted diff plus plan_id.",
+            plan_config_patch_schema(),
+            ToolAnnotations::read_only(),
+        ),
+        tool_def(
+            "apply_config_patch",
+            "Atomically apply a plan_id produced by plan_config_patch when expected_configuration_revision still matches.",
+            json!({
+                "type": "object",
+                "required": ["plan_id", "expected_configuration_revision"],
+                "properties": {
+                    "plan_id": { "type": "string", "minLength": 1 },
+                    "expected_configuration_revision": { "type": "string", "minLength": 1 }
+                },
+                "additionalProperties": false
+            }),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
             "update_runtime_configuration",
-            "Update runtime host, port, or storage settings; always requires expected_configuration_revision.",
+            "Update runtime host, port, or storage settings (including profile and short_term_max_bytes); syncs named_volumes and catalog volume limits and requires expected_configuration_revision.",
             update_runtime_configuration_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_storage_volumes",
+            "Configure [[storage.named_volumes.volumes]], [[storage.named_volumes.placement]], and [storage.archive] with {secret:KEY} credential validation.",
+            manage_storage_volumes_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_notification_rule",
+            "List, draft, publish, enable, disable, or delete [[notifications.rules]]. Non-browser destinations must use {secret:KEY} references.",
+            manage_notification_rule_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_mqtt_forwarder",
+            "Configure [event_forwarder.mqtt] broker, topic, QoS, outbox, Home Assistant discovery, and optional {secret:KEY} password reference.",
+            manage_mqtt_forwarder_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_camera_ingest",
+            "Configure [camera_ingest.ftp], [camera_ingest.smtp], and [[camera_ingest.sources]] (source passwords require {secret:KEY}).",
+            manage_camera_ingest_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_privacy",
+            "Configure [privacy] default and per-camera recurring schedules.",
+            manage_privacy_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_peek_layouts",
+            "Read or replace [peek_layouts] shared and per-user dashboard layouts with revision checking.",
+            manage_peek_layouts_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "manage_configuration_template",
+            "List, create, update, or delete reusable camera configuration templates.",
+            manage_configuration_template_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "update_system_settings",
+            "Update non-secret system sections ([server], [webrtc], [analytics], [battery_wake], [cloud_notifications] booleans, [direct_card], [logging].service, [operational_events], [remote_relay] enabled/keepalive, [sharing], [updates], [usage_reporting], [access] with loopback anti-lockout, and non-privilege [mcp] limits).",
+            update_system_settings_schema(),
+            ToolAnnotations::write(true, false),
+        ),
+        tool_def(
+            "restart_server",
+            "Request a clean supervised KeepPeek restart when restart_required is true. Requires Administrator role, [mcp].allow_writes = true, confirm = true, and a supervised process.",
+            json!({
+                "type": "object",
+                "required": ["confirm"],
+                "properties": {
+                    "confirm": { "type": "boolean", "const": true },
+                    "expected_configuration_revision": { "type": "string", "minLength": 1 }
+                },
+                "additionalProperties": false
+            }),
             ToolAnnotations::write(true, false),
         ),
     ]
@@ -1171,22 +1253,30 @@ fn camera_patch_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "name": tristate_schema(json!({ "type": "string" })),
             "display_name": tristate_schema(json!({ "type": "string" })),
             "manufacturer": tristate_schema(json!({ "type": "string" })),
             "username_secret_reference": tristate_schema(secret_ref_string_schema()),
+            "username": tristate_schema(secret_ref_string_schema()),
             "password_secret_reference": tristate_schema(secret_ref_string_schema()),
+            "password": tristate_schema(secret_ref_string_schema()),
             "onvif_port": tristate_schema(json!({ "type": "integer", "minimum": 1, "maximum": 65535 })),
             "http_port": tristate_schema(json!({ "type": "integer", "minimum": 1, "maximum": 65535 })),
             "main_rtsp_url": tristate_schema(json!({ "type": "string" })),
             "sub_rtsp_url": tristate_schema(json!({ "type": "string" })),
             "uid_secret_reference": tristate_schema(secret_ref_string_schema()),
+            "uid": tristate_schema(secret_ref_string_schema()),
             "backend": tristate_schema(backend_enum),
             "transport": tristate_schema(transport_enum),
+            "events": { "type": ["object", "null"], "description": "Camera events configuration or { clear: true }." },
             "record_generic_motion_events": tristate_schema(json!({ "type": "boolean" })),
             "recording_mode": tristate_schema(mode_enum),
             "event_recording_duration_secs": tristate_schema(json!({ "type": "integer", "minimum": 1 })),
             "event_pre_recording_duration_secs": tristate_schema(json!({ "type": "integer", "minimum": 0 })),
-            "event_recording_stream": tristate_schema(stream_enum)
+            "event_recording_stream": tristate_schema(stream_enum),
+            "recorded_audio": { "type": ["object", "null"], "description": "Recorded audio settings or { clear: true }." },
+            "live_audio": { "type": ["object", "null"], "description": "Live audio settings or { clear: true }." },
+            "tapo": { "type": ["object", "null"], "description": "TP-Link Tapo camera control settings (secret refs only) or { clear: true }." }
         },
         "additionalProperties": false
     })
@@ -1204,7 +1294,9 @@ fn camera_defaults_patch_schema() -> Value {
         "type": "object",
         "properties": {
             "username_secret_reference": tristate_schema(secret_ref_string_schema()),
+            "username": tristate_schema(secret_ref_string_schema()),
             "password_secret_reference": tristate_schema(secret_ref_string_schema()),
+            "password": tristate_schema(secret_ref_string_schema()),
             "backend": tristate_schema(backend_enum),
             "transport": tristate_schema(transport_enum),
             "record_generic_motion_events": tristate_schema(json!({ "type": "boolean" })),
@@ -1229,6 +1321,9 @@ fn update_runtime_configuration_schema() -> Value {
             "storage": {
                 "type": "object",
                 "properties": {
+                    "profile": { "type": "string", "enum": ["balanced", "low_memory", "high_throughput", "custom"] },
+                    "clear_profile": { "type": "boolean" },
+                    "short_term_max_bytes": { "type": "integer", "minimum": 1 },
                     "medium_term_path": { "type": "string" },
                     "long_term_path": { "type": "string" },
                     "recording_catalog_path": { "type": "string" },
@@ -1287,6 +1382,74 @@ fn storage_retention_schema() -> Value {
     })
 }
 
+fn clearable_object_schema(object_schema: Value) -> Value {
+    json!({
+        "oneOf": [
+            object_schema,
+            { "type": "null" },
+            {
+                "type": "object",
+                "required": ["clear"],
+                "properties": { "clear": { "type": "boolean", "const": true } },
+                "additionalProperties": false
+            }
+        ]
+    })
+}
+
+fn tapo_camera_config_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "protocol": { "type": "string", "enum": ["auto", "legacy_https", "klap_v1", "klap_v2", "klap_auto"] },
+            "control_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "media_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "media_backend": { "type": "string", "enum": ["rtsp", "tapo-8800"] },
+            "account_username": secret_ref_string_schema(),
+            "account_password": secret_ref_string_schema(),
+            "cloud_email": secret_ref_string_schema(),
+            "cloud_password": secret_ref_string_schema(),
+            "tls_mode": { "type": "string", "enum": ["pinned_sha256", "strict", "insecure_local"] },
+            "tls_sha256": { "type": "string", "minLength": 64, "maxLength": 95 },
+            "child_device_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "event_poll_interval_secs": { "type": "integer", "minimum": 1 },
+            "ptz_step_ms": { "type": "integer", "minimum": 50 },
+            "doorbell_listen_udp": { "type": "boolean" },
+            "dual_lens": { "type": "boolean" },
+            "media_channel": { "type": "integer", "minimum": 0, "maximum": 15 }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn camera_events_config_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "mode": { "type": "string", "enum": ["auto", "vendor", "onvif-pullpoint", "rtsp-metadata", "disabled"] },
+            "metadata_stream": { "type": "string", "enum": ["auto", "enabled", "disabled"] },
+            "event_service_url": { "type": ["string", "null"] },
+            "source_tokens": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+            "include_topics": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+            "exclude_topics": { "type": "array", "maxItems": 32, "items": { "type": "string" } },
+            "snapshots": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn audio_offset_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "default_offset_ms": { "type": "integer" },
+            "main_offset_ms": { "type": ["integer", "null"] },
+            "sub_offset_ms": { "type": ["integer", "null"] }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn manage_camera_schema() -> Value {
     json!({
         "type": "object",
@@ -1295,11 +1458,20 @@ fn manage_camera_schema() -> Value {
             "action": { "type": "string", "enum": ["upsert", "remove"] },
             "ip": { "type": "string", "description": "Camera IPv4 or IPv6 address." },
             "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "name": { "type": ["string", "null"] },
             "display_name": { "type": ["string", "null"] },
             "manufacturer": { "type": ["string", "null"] },
             "username": secret_ref_string_schema(),
+            "username_secret_reference": secret_ref_string_schema(),
             "password": secret_ref_string_schema(),
+            "password_secret_reference": secret_ref_string_schema(),
             "uid": {
+                "oneOf": [
+                    secret_ref_string_schema(),
+                    { "type": "null" }
+                ]
+            },
+            "uid_secret_reference": {
                 "oneOf": [
                     secret_ref_string_schema(),
                     { "type": "null" }
@@ -1317,6 +1489,7 @@ fn manage_camera_schema() -> Value {
             },
             "backend": { "type": "string", "enum": ["auto", "retina", "reo_proto"] },
             "transport": { "type": "string", "enum": ["tcp", "udp"] },
+            "events": clearable_object_schema(camera_events_config_schema()),
             "record_generic_motion_events": { "type": "boolean" },
             "recording_mode": {
                 "type": "string",
@@ -1324,7 +1497,229 @@ fn manage_camera_schema() -> Value {
             },
             "event_recording_duration_secs": { "type": "integer", "minimum": 1 },
             "event_pre_recording_duration_secs": { "type": "integer", "minimum": 0 },
+            "event_recording_stream": { "type": "string", "enum": ["sub", "main"] },
+            "recorded_audio": clearable_object_schema(audio_offset_schema()),
+            "live_audio": clearable_object_schema(audio_offset_schema()),
+            "tapo": clearable_object_schema(tapo_camera_config_schema())
+        },
+        "additionalProperties": false
+    })
+}
+
+fn plan_config_patch_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "operations": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                    "type": "object",
+                    "required": ["op", "path"],
+                    "properties": {
+                        "op": { "type": "string", "enum": ["add", "replace", "remove"] },
+                        "path": { "type": "string", "minLength": 2 },
+                        "value": {}
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "merge_patch": {
+                "type": "object",
+                "description": "RFC 7396 JSON Merge Patch object targeting config.toml."
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_storage_volumes_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "volumes": { "type": "array", "items": { "type": "object" } },
+            "placement": { "type": "array", "items": { "type": "object" } },
+            "archive": { "type": "object" },
+            "clear_archive": { "type": "boolean" },
+            "clear_named_volumes": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_notification_rule_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["list", "upsert_draft", "publish", "set_enabled", "delete"] },
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "rule_id": { "type": "string", "minLength": 1 },
+            "expected_revision": { "type": "integer", "minimum": 0 },
+            "rule": { "type": "object" },
+            "enabled": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_mqtt_forwarder_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "enabled": { "type": "boolean" },
+            "broker_url": { "type": "string" },
+            "client_id": { "type": "string" },
+            "instance_id": { "type": "string" },
+            "forwarder_id": { "type": "string" },
+            "topic_prefix": { "type": "string" },
+            "username": { "type": "string" },
+            "clear_username": { "type": "boolean" },
+            "password": secret_ref_string_schema(),
+            "clear_password": { "type": "boolean" },
+            "tls_ca_path": { "type": "string" },
+            "clear_tls_ca_path": { "type": "boolean" },
+            "qos": { "type": "integer", "minimum": 0, "maximum": 2 },
+            "retain_events": { "type": "boolean" },
+            "retain_health": { "type": "boolean" },
+            "outbox_max_mb": { "type": "integer", "minimum": 1 },
+            "retry_min_ms": { "type": "integer", "minimum": 1 },
+            "retry_max_ms": { "type": "integer", "minimum": 1 },
+            "home_assistant": { "type": "object" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_camera_ingest_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "ftp": { "type": "object" },
+            "smtp": { "type": "object" },
+            "sources": { "type": "array", "items": { "type": "object" } },
+            "clear": { "type": "boolean" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_privacy_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "default": { "type": "object" },
+            "clear_default": { "type": "boolean" },
+            "cameras": { "type": "object" },
+            "clear_cameras": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_peek_layouts_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["get", "replace"] },
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "peek_layouts": { "type": "object" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn manage_configuration_template_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+            "action": { "type": "string", "enum": ["list", "create", "update", "delete"] },
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "template_id": { "type": "string" },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "expected_revision": { "type": "integer", "minimum": 0 },
+            "expected_template_version": { "type": "integer", "minimum": 0 },
+            "username_secret_reference": secret_ref_string_schema(),
+            "password_secret_reference": secret_ref_string_schema(),
+            "onvif_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "http_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "backend": { "type": "string", "enum": ["auto", "retina", "reo_proto"] },
+            "transport": { "type": "string", "enum": ["tcp", "udp"] },
+            "record_generic_motion_events": { "type": "boolean" },
+            "recording_mode": { "type": "string", "enum": ["sub", "main", "both", "event_boost", "off", "event_only"] },
+            "event_recording_duration_secs": { "type": "integer", "minimum": 1 },
+            "event_pre_recording_duration_secs": { "type": "integer", "minimum": 0 },
             "event_recording_stream": { "type": "string", "enum": ["sub", "main"] }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn update_system_settings_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["expected_configuration_revision"],
+        "properties": {
+            "expected_configuration_revision": { "type": "string", "minLength": 1 },
+            "server": { "type": "object" },
+            "webrtc": { "type": "object" },
+            "analytics": { "type": "object" },
+            "battery_wake": { "type": "object" },
+            "cloud_notifications": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "encrypted_details_enabled": { "type": "boolean" },
+                    "encrypted_snapshots_enabled": { "type": "boolean" },
+                    "image_previews_enabled": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            },
+            "direct_card": { "type": "object" },
+            "logging": { "type": "object" },
+            "operational_events": { "type": "object" },
+            "remote_relay": {
+                "type": "object",
+                "properties": {
+                    "enabled": { "type": "boolean" },
+                    "keepalive_secs": { "type": "integer", "minimum": 10, "maximum": 120 }
+                },
+                "additionalProperties": false
+            },
+            "sharing": { "type": "object" },
+            "updates": { "type": "object" },
+            "usage_reporting": { "type": "object" },
+            "access": { "type": "object" },
+            "mcp": {
+                "type": "object",
+                "description": "Non-privilege MCP limits and timers only; privilege flags and scope allowlists are forbidden.",
+                "properties": {
+                    "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 32 },
+                    "max_response_bytes": { "type": "integer", "minimum": 4096, "maximum": 262144 },
+                    "request_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 60 },
+                    "max_snapshot_bytes": { "type": "integer", "minimum": 16384, "maximum": 1048576 },
+                    "max_snapshot_dimension": { "type": "integer", "minimum": 160, "maximum": 1920 },
+                    "snapshot_min_interval_seconds": { "type": "integer", "minimum": 1, "maximum": 300 },
+                    "max_timeline_sample_frames": { "type": "integer", "minimum": 1, "maximum": 16 },
+                    "max_debug_capture_bytes": { "type": "integer", "minimum": 1048576, "maximum": 268435456 },
+                    "max_debug_storage_bytes": { "type": "integer", "minimum": 16777216, "maximum": 4294967296_u64 }
+                },
+                "additionalProperties": false
+            }
         },
         "additionalProperties": false
     })
