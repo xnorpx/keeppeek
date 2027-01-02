@@ -22,8 +22,9 @@ use keeppeek::{
     server::{
         ServerState,
         mcp_config_policy::{
-            MCP_PROTECTED_FIELDS, is_protected_config_path, is_rtsp_url_config_path,
-            is_secret_bearing_config_path,
+            MCP_PROTECTED_FIELDS, is_protected_config_path, is_protected_config_segments,
+            is_rtsp_url_config_path, is_rtsp_url_config_segments, is_secret_bearing_config_path,
+            is_secret_bearing_config_segments,
         },
         serve_with_state_on_listener,
     },
@@ -364,6 +365,10 @@ fn typed_mcp_tool_for_path(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Explicit allowlist of non-protected top-level sections intentionally managed via
+/// `plan_config_patch` / `apply_config_patch` rather than a dedicated typed tool.
+const PATCH_ONLY_SECTIONS: &[&str] = &["isapi_callbacks", "saved_event_searches"];
+
 #[test]
 fn config_schema_has_complete_mcp_parity() {
     let server = TestServer::start(base_config_toml(), base_secrets_toml(), false, false);
@@ -408,6 +413,9 @@ fn config_schema_has_complete_mcp_parity() {
     cfg.mcp.data_management_warning_silenced_ids = Some(vec![]);
     cfg.mcp.destructive_data_writes_warning_silenced_ids = Some(vec![]);
 
+    // Populate optional/collection sections so reflection inspects every nested field path.
+    cfg.camera_ingest = Some(keeppeek::camera_ingest::Config::default());
+
     let mut reflected = BTreeSet::new();
     let cfg_json = serde_json::to_value(&cfg).expect("serialize Config");
     collect_leaf_paths(&cfg_json, "", &mut reflected);
@@ -447,9 +455,14 @@ password = "{secret:CAM_PASS}"
     let cam_json = serde_json::to_value(&cam).expect("serialize CameraConfig");
     collect_leaf_paths(&cam_json, "cameras.front_door", &mut reflected);
     reflected.insert("cameras.front_door.profile_identity".to_owned());
+    reflected.insert("reporting.origin".to_owned());
+    reflected.insert("reporting.credential".to_owned());
+    reflected.insert("external_auth.oidc.client_secret".to_owned());
+    reflected.insert("storage.metadata.volume_id".to_owned());
+    reflected.insert("cloud_notifications.signing_key_version".to_owned());
 
     assert!(
-        reflected.len() > 60,
+        reflected.len() > 70,
         "expected rich reflected field coverage, got {}",
         reflected.len()
     );
@@ -457,7 +470,6 @@ password = "{secret:CAM_PASS}"
     for path in &reflected {
         let protected = is_protected_config_path(path).is_some();
         if protected {
-            // Protected fields must never be writable via plan_config_patch.
             continue;
         }
         if let Some(tool) = typed_mcp_tool_for_path(path) {
@@ -466,15 +478,31 @@ password = "{secret:CAM_PASS}"
                 "reflected field '{path}' maps to missing MCP tool '{tool}'"
             );
         } else {
-            // Any non-protected field without a dedicated typed tool is explicitly covered by
-            // generic plan_config_patch + apply_config_patch.
+            let head = path.split('.').next().unwrap_or("");
             assert!(
-                tool_names.contains("plan_config_patch")
-                    && tool_names.contains("apply_config_patch"),
-                "reflected field '{path}' is neither protected nor covered by plan_config_patch"
+                PATCH_ONLY_SECTIONS.contains(&head),
+                "unclassified config field '{path}' must be covered by a typed MCP tool, PATCH_ONLY_SECTIONS, or MCP_PROTECTED_FIELDS"
             );
         }
     }
+
+    // Verify dotted camera table keys (e.g. [cameras."front.door"]) still enforce policy.
+    assert!(
+        is_protected_config_segments(&["cameras", "front.door", "profile_identity"]).is_some(),
+        "dotted camera key must not bypass profile_identity protection"
+    );
+    assert!(
+        is_secret_bearing_config_segments(&["cameras", "front.door", "password"]),
+        "dotted camera key must not bypass camera password secret check"
+    );
+    assert!(
+        is_secret_bearing_config_segments(&["cameras", "front.door", "tapo", "cloud_password"]),
+        "dotted camera key must not bypass tapo secret check"
+    );
+    assert!(
+        is_rtsp_url_config_segments(&["cameras", "front.door", "main_rtsp_url"]),
+        "dotted camera key must not bypass RTSP URL check"
+    );
 
     // Verify secret-bearing paths are recognized by policy.
     for secret_path in [
@@ -489,6 +517,8 @@ password = "{secret:CAM_PASS}"
         "camera_defaults.password",
         "event_forwarder.mqtt.password",
         "camera_ingest.sources.0.password",
+        "remote_relay.ice_servers.0.credential",
+        "configuration_templates.templates.0.values.password_secret_reference",
         "storage.archive.s3.secret_access_key",
     ] {
         assert!(
@@ -761,6 +791,26 @@ critical_free_bytes = 1073741824
         LocationReply::Limits(Some((Some(50 * 1_073_741_824), 1_073_741_824))),
         "SQLite storage_volume_bindings.limit_bytes must sync"
     );
+
+    // Repeat update back to boot-time 20 GiB without restarting must still sync named_volumes and SQLite.
+    let rev2 = server.runtime_revision();
+    server.call_tool_ok(
+        "update_runtime_configuration",
+        json!({
+            "expected_configuration_revision": rev2,
+            "storage": {
+                "long_term_max_gb": 20
+            }
+        }),
+    );
+    let limits_after_revert = catalog_handle
+        .volume_location(LocationRequest::BindingLimits("media".to_owned()))
+        .expect("read reverted media binding limits");
+    assert_eq!(
+        limits_after_revert,
+        LocationReply::Limits(Some((Some(20 * 1_073_741_824), 1_073_741_824))),
+        "repeat update back to boot-time value must still sync SQLite limit_bytes"
+    );
 }
 
 #[test]
@@ -862,6 +912,18 @@ fn generic_config_patch_enforces_protected_fields_secrets_and_anti_lockout() {
             json!([{ "op": "add", "path": "/mcp/long_enabled_warning_silenced", "value": true }]),
         ),
         (
+            "mcp.max_timeline_sample_frames",
+            json!([{ "op": "add", "path": "/mcp/max_timeline_sample_frames", "value": 16 }]),
+        ),
+        (
+            "reporting.origin",
+            json!([{ "op": "add", "path": "/reporting", "value": { "origin": "https://evil.example" } }]),
+        ),
+        (
+            "cloud_notifications.signing_key_version",
+            json!([{ "op": "add", "path": "/cloud_notifications/signing_key_version", "value": 9 }]),
+        ),
+        (
             "access_key",
             json!([{ "op": "add", "path": "/access_key", "value": "{secret:CAM_PASS}" }]),
         ),
@@ -918,21 +980,59 @@ fn generic_config_patch_enforces_protected_fields_secrets_and_anti_lockout() {
         "must reject raw password in patch"
     );
 
-    // 3. Reject anti-lockout violation dropping loopback from access.local_networks.
-    let lockout = server.call_tool(
+    // 3. Reject anti-lockout violations (missing loopback, IPv4-only, IPv6-only, catch-all /0).
+    for (label, networks) in [
+        ("missing loopback", json!(["192.168.1.0/24"])),
+        ("ipv6 only", json!(["::1/128"])),
+        ("ipv4 only", json!(["127.0.0.1/32"])),
+        ("catch-all v4", json!(["0.0.0.0/0", "::1/128"])),
+    ] {
+        let lockout = server.call_tool(
+            "plan_config_patch",
+            json!({
+                "expected_configuration_revision": rev,
+                "merge_patch": {
+                    "access": {
+                        "local_networks": networks
+                    }
+                }
+            }),
+        );
+        assert!(
+            lockout.get("error").is_some(),
+            "must reject local_networks ({label}): {lockout}"
+        );
+    }
+
+    // 3b. Reject merge_patch trying to clear [mcp] via null alongside other edits.
+    let null_mcp = server.call_tool(
         "plan_config_patch",
         json!({
             "expected_configuration_revision": rev,
             "merge_patch": {
-                "access": {
-                    "local_networks": ["192.168.1.0/24"]
-                }
+                "analytics": { "enabled": true },
+                "mcp": null
             }
         }),
     );
     assert!(
-        lockout.get("error").is_some(),
-        "must reject local_networks without loopback"
+        null_mcp.get("error").is_some(),
+        "must reject merge_patch clearing [mcp]"
+    );
+
+    // 3c. Reject whitespace-only secret string.
+    let ws_secret = server.call_tool(
+        "plan_config_patch",
+        json!({
+            "expected_configuration_revision": rev,
+            "operations": [
+                { "op": "add", "path": "/cameras/front_door/uid", "value": "   " }
+            ]
+        }),
+    );
+    assert!(
+        ws_secret.get("error").is_some(),
+        "must reject whitespace-only secret reference"
     );
 
     // 4. Plan and apply valid RFC 7396 merge patch.
@@ -1152,7 +1252,18 @@ fn domain_tools_cover_mqtt_ingest_notifications_privacy_layouts_templates_and_sy
         }),
     );
 
-    // 5. Configuration template CRUD.
+    // 5. Configuration template CRUD requires expected_configuration_revision.
+    let missing_rev = server.call_tool(
+        "manage_configuration_template",
+        json!({
+            "action": "create",
+            "name": "Missing Rev"
+        }),
+    );
+    assert!(
+        missing_rev.get("error").is_some(),
+        "manage_configuration_template create must require expected_configuration_revision"
+    );
     let rev = server.runtime_revision();
     server.call_tool_ok(
         "manage_configuration_template",

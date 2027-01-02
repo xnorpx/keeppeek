@@ -158,6 +158,7 @@ use stored_read::StoredReadRange;
 mod mcp_access;
 mod mcp_config_domains;
 mod mcp_config_patch;
+#[doc(hidden)]
 pub mod mcp_config_policy;
 mod runtime_configuration;
 mod saved_searches;
@@ -15365,6 +15366,7 @@ fn save_runtime_settings_with_overrides(
         || Path::new(&event_thumbnail_path) != state.storage_config.event_thumbnail_path)
         .then_some(event_thumbnail_path);
     let preserved = preserved_storage_settings(config_path)?;
+    let persisted_storage_config = StorageConfig::from_toml(&preserved);
     let (mut profile, mut short_term_max_bytes) =
         resolve_runtime_storage_profile(&preserved, &update.storage);
     if let Some(explicit_profile) = profile_override {
@@ -15431,7 +15433,7 @@ fn save_runtime_settings_with_overrides(
         && let Some(mut named_volumes) = settings.storage.named_volumes.take()
     {
         sync_named_volumes_with_storage_limits(
-            &state.storage_config,
+            &persisted_storage_config,
             &settings.storage,
             &mut named_volumes,
         );
@@ -15450,7 +15452,11 @@ fn save_runtime_settings_with_overrides(
                 format!("unable to verify current settings revision: {error}"),
             )
         })?;
-        if configuration_revision(&current) != update.expected_configuration_revision {
+        if !locked_revision_matches(
+            config_path,
+            &current,
+            &update.expected_configuration_revision,
+        ) {
             return Err(ControlCommandError::new(
                 proto::ErrorCode::Rejected,
                 409,
@@ -15527,6 +15533,137 @@ fn save_runtime_settings_with_overrides(
         config: sanitized_config(&saved, &storage, camera_count, &state.camera_entries()),
         restart_required: true,
     })
+}
+
+fn locked_revision_matches(config_path: &Path, current: &Config, expected: &str) -> bool {
+    expected == configuration_revision(current)
+        || configuration::snapshot_revision_for_table(config_path, &current.source)
+            .ok()
+            .as_deref()
+            == Some(expected)
+}
+
+fn validate_camera_events_with_secrets(
+    config_path: &Path,
+    ip: IpAddr,
+    events: &crate::cameras::events::EventConfig,
+) -> Result<(), ControlCommandError> {
+    let mut resolved = events.clone();
+    if let Some(url) = resolved.event_service_url.as_deref() {
+        resolved.event_service_url = Some(
+            config::resolve_secret_references(config_path, url).map_err(|error| {
+                ControlCommandError::new(
+                    proto::ErrorCode::InvalidRequest,
+                    400,
+                    format!("invalid camera events secret reference: {error}"),
+                )
+            })?,
+        );
+    }
+    resolved.validate(ip).map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::InvalidRequest,
+            400,
+            format!("invalid camera events configuration: {error}"),
+        )
+    })
+}
+
+pub(crate) fn merge_tapo_camera_config(
+    base: Option<crate::cameras::tapo::TapoCameraConfig>,
+    patch: crate::cameras::tapo::TapoCameraConfig,
+) -> crate::cameras::tapo::TapoCameraConfig {
+    let Some(mut merged) = base else {
+        return patch;
+    };
+    if patch.protocol.is_some() {
+        merged.protocol = patch.protocol;
+    }
+    if patch.control_port.is_some() {
+        merged.control_port = patch.control_port;
+    }
+    if patch.media_port.is_some() {
+        merged.media_port = patch.media_port;
+    }
+    if patch.media_backend.is_some() {
+        merged.media_backend = patch.media_backend;
+    }
+    if patch.account_username.is_some() {
+        merged.account_username = patch.account_username;
+    }
+    if patch.account_password.is_some() {
+        merged.account_password = patch.account_password;
+    }
+    if patch.cloud_email.is_some() {
+        merged.cloud_email = patch.cloud_email;
+    }
+    if patch.cloud_password.is_some() {
+        merged.cloud_password = patch.cloud_password;
+    }
+    if patch.tls_mode.is_some() {
+        merged.tls_mode = patch.tls_mode;
+    }
+    if patch.tls_sha256.is_some() {
+        merged.tls_sha256 = patch.tls_sha256;
+    }
+    if patch.child_device_id.is_some() {
+        merged.child_device_id = patch.child_device_id;
+    }
+    if patch.event_poll_interval_secs.is_some() {
+        merged.event_poll_interval_secs = patch.event_poll_interval_secs;
+    }
+    if patch.ptz_step_ms.is_some() {
+        merged.ptz_step_ms = patch.ptz_step_ms;
+    }
+    if patch.doorbell_listen_udp.is_some() {
+        merged.doorbell_listen_udp = patch.doorbell_listen_udp;
+    }
+    if patch.dual_lens.is_some() {
+        merged.dual_lens = patch.dual_lens;
+    }
+    if patch.media_channel.is_some() {
+        merged.media_channel = patch.media_channel;
+    }
+    merged
+}
+
+fn resolve_merged_tapo_update(
+    config_path: &Path,
+    existing: Option<crate::cameras::tapo::TapoCameraConfig>,
+    incoming: Option<Option<crate::cameras::tapo::TapoCameraConfig>>,
+) -> Result<Option<crate::cameras::tapo::TapoCameraConfig>, ControlCommandError> {
+    let Some(opt) = incoming else {
+        return Ok(existing);
+    };
+    let Some(patch) = opt else {
+        return Ok(None);
+    };
+    let mut merged = merge_tapo_camera_config(existing, patch);
+    merged.account_username = resolve_optional_setting_secret(
+        config_path,
+        "tapo.account_username",
+        merged.account_username.map(Some),
+    )?
+    .flatten();
+    merged.account_password = resolve_optional_setting_secret(
+        config_path,
+        "tapo.account_password",
+        merged.account_password.map(Some),
+    )?
+    .flatten();
+    merged.cloud_email = resolve_optional_setting_secret(
+        config_path,
+        "tapo.cloud_email",
+        merged.cloud_email.map(Some),
+    )?
+    .flatten();
+    merged.cloud_password = resolve_optional_setting_secret(
+        config_path,
+        "tapo.cloud_password",
+        merged.cloud_password.map(Some),
+    )?
+    .flatten();
+    Ok(Some(merged))
 }
 
 fn sync_catalog_volume_limits(
@@ -15720,9 +15857,20 @@ fn save_camera_connection_settings(
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let current_revision = camera_configuration_revision(state)?;
+    let current_cfg = config::load_config(config_path).map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            format!("unable to load camera configuration revision: {error}"),
+        )
+    })?;
+    let current_revision = configuration_revision(&current_cfg);
     if !update.expected_configuration_revision.is_empty()
-        && update.expected_configuration_revision != current_revision
+        && !locked_revision_matches(
+            config_path,
+            &current_cfg,
+            &update.expected_configuration_revision,
+        )
     {
         return Err(configuration::revision_conflict(
             &current_revision,
@@ -15847,16 +15995,10 @@ fn save_camera_connection_settings(
             .as_ref()
             .and_then(|camera| camera.sub_rtsp_url.clone()),
     };
-    let clear_events = matches!(update.events, Some(None));
+    let replace_events = update.events.is_some();
     let events = match update.events {
         Some(Some(next_events)) => {
-            next_events.validate(ip).map_err(|error| {
-                ControlCommandError::new(
-                    proto::ErrorCode::InvalidRequest,
-                    400,
-                    format!("invalid camera events configuration: {error}"),
-                )
-            })?;
+            validate_camera_events_with_secrets(config_path, ip, &next_events)?;
             next_events
         }
         Some(None) => crate::cameras::events::EventConfig::default(),
@@ -15865,52 +16007,38 @@ fn save_camera_connection_settings(
             .map(|camera| camera.events.clone())
             .unwrap_or_default(),
     };
-    let name = match update.name {
+    let rename_to = match update.name.as_ref() {
         Some(Some(raw_name)) => {
             let trimmed = raw_name.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                return Err(ControlCommandError::new(
+                    proto::ErrorCode::InvalidRequest,
+                    400,
+                    "camera name must contain printable text",
+                ));
             }
+            Some(trimmed.to_owned())
         }
-        Some(None) => None,
-        None => existing_config
+        Some(None) if existing_config.is_some() => {
+            return Err(ControlCommandError::new(
+                proto::ErrorCode::InvalidRequest,
+                400,
+                "cannot clear the storage key name of an existing camera",
+            ));
+        }
+        Some(None) | None => None,
+    };
+    let name = rename_to.clone().or_else(|| {
+        existing_config
             .as_ref()
-            .and_then(|camera| camera.name.clone()),
-    };
+            .and_then(|camera| camera.name.clone())
+    });
     let submitted_tapo = update.tapo.clone();
-    let resolved_tapo = match update.tapo {
-        Some(Some(mut tapo)) => {
-            tapo.account_username = resolve_optional_setting_secret(
-                config_path,
-                "tapo.account_username",
-                tapo.account_username.map(Some),
-            )?
-            .flatten();
-            tapo.account_password = resolve_optional_setting_secret(
-                config_path,
-                "tapo.account_password",
-                tapo.account_password.map(Some),
-            )?
-            .flatten();
-            tapo.cloud_email = resolve_optional_setting_secret(
-                config_path,
-                "tapo.cloud_email",
-                tapo.cloud_email.map(Some),
-            )?
-            .flatten();
-            tapo.cloud_password = resolve_optional_setting_secret(
-                config_path,
-                "tapo.cloud_password",
-                tapo.cloud_password.map(Some),
-            )?
-            .flatten();
-            Some(tapo)
-        }
-        Some(None) => None,
-        None => existing_config.as_ref().and_then(|c| c.tapo.clone()),
-    };
+    let resolved_tapo = resolve_merged_tapo_update(
+        config_path,
+        existing_config.as_ref().and_then(|c| c.tapo.clone()),
+        update.tapo,
+    )?;
     let mut config = CameraConfig {
         events,
         ip,
@@ -16051,23 +16179,19 @@ fn save_camera_connection_settings(
             }
         }
     }
-    let persisted_name =
-        config::upsert_camera(config_path, &persisted_config).map_err(|error| {
-            ControlCommandError::new(
-                proto::ErrorCode::Internal,
-                500,
-                format!("unable to save camera configuration: {error}"),
-            )
-        })?;
-    if clear_events {
-        config::clear_camera_events(config_path, ip).map_err(|error| {
-            ControlCommandError::new(
-                proto::ErrorCode::Internal,
-                500,
-                format!("unable to clear camera events configuration: {error}"),
-            )
-        })?;
-    }
+    let persisted_name = config::upsert_camera_with_options(
+        config_path,
+        &persisted_config,
+        replace_events,
+        rename_to.as_deref(),
+    )
+    .map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            format!("unable to save camera configuration: {error}"),
+        )
+    })?;
     sharing::refresh_sources(state, config_path)?;
     config.name = Some(persisted_name);
     let started_config = start_runtime_camera(state, &config, !is_new_camera, true);
@@ -16426,9 +16550,16 @@ fn delete_camera_settings(
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let current_revision = camera_configuration_revision(state)?;
+    let current_cfg = config::load_config(config_path).map_err(|error| {
+        ControlCommandError::new(
+            proto::ErrorCode::Internal,
+            500,
+            format!("unable to load camera configuration revision: {error}"),
+        )
+    })?;
+    let current_revision = configuration_revision(&current_cfg);
     if !expected_configuration_revision.is_empty()
-        && expected_configuration_revision != current_revision
+        && !locked_revision_matches(config_path, &current_cfg, expected_configuration_revision)
         && configured_camera_present(config_path, ip)?
     {
         return Err(configuration::revision_conflict(

@@ -1022,7 +1022,10 @@ fn validate_native_configuration_bundle<R: Read + Seek>(
         create::SECRETS_MEMBER_PATH,
         BackupSection::RuntimeConfig.maximum_document_bytes(),
     )?;
-    toml::from_str::<BTreeMap<String, String>>(std::str::from_utf8(&secrets)?)?;
+    let secrets_str =
+        std::str::from_utf8(&secrets).map_err(|_| anyhow::anyhow!("invalid secrets section"))?;
+    toml::from_str::<BTreeMap<String, String>>(secrets_str)
+        .map_err(|_| anyhow::anyhow!("invalid secrets section"))?;
     if manifest.snapshot_revision != native_configuration_revision(&config, &secrets) {
         anyhow::bail!("configuration backup revision does not match its files");
     }

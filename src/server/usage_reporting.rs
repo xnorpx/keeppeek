@@ -92,6 +92,27 @@ impl Runtime {
         self.current_config().any_enabled()
     }
 
+    pub(super) fn apply_live_config(
+        &self,
+        state: &ServerState,
+        router_tx: &FacadeSender<RouterMessage>,
+        config_path: &Path,
+        next: &UsageReportingConfig,
+    ) -> anyhow::Result<()> {
+        *self
+            .config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+        let controller = self
+            .controller(config_path)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let _ = controller
+            .apply_consent_transition(next)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        self.ensure_scheduler_if_enabled(state, router_tx);
+        Ok(())
+    }
+
     fn controller(&self, config_path: &Path) -> Result<Arc<UsageReportingController>, StateError> {
         let mut guard = self
             .controller

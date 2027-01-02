@@ -296,13 +296,16 @@ Save a webhook notification draft using a secret reference (`manage_notification
 
 ```json
 {
-  "action": "save_draft",
-  "definition": {
+  "action": "upsert_draft",
+  "expected_configuration_revision": "<configuration-revision>",
+  "rule_id": "front-door-person",
+  "rule": {
     "id": "front-door-person",
     "name": "Front Door Person",
     "enabled": true,
-    "revision": 0,
-    "triggers": ["event_created"],
+    "revision": 1,
+    "owner_id": "local-administrator",
+    "triggers": ["outage_started"],
     "schedule": {
       "timezone": "UTC",
       "active_windows": [],
@@ -321,7 +324,7 @@ Save a webhook notification draft using a secret reference (`manage_notification
         "channel": "webhook",
         "destination": "{secret:WEBHOOK_URL}",
         "template": {
-          "title": "Person detected",
+          "title": "Camera outage",
           "body": "Camera {{source.name}}"
         },
         "attachment": "never",
@@ -336,6 +339,8 @@ Save a webhook notification draft using a secret reference (`manage_notification
   }
 }
 ```
+
+For any other non-secret `config.toml` key, preview changes with `plan_config_patch` and commit with `apply_config_patch`. If a committed change returns `restart_required: true` on a supervised instance, request a clean restart with `restart_server` (`{ "confirm": true }`).
 
 ## 6. Troubleshoot a Running Recorder
 

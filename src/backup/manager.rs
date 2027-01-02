@@ -193,7 +193,8 @@ impl BackupManager {
         now_unix_ms: u64,
     ) -> anyhow::Result<wire::RestorePlan> {
         let secrets = crate::config::load_secrets(&self.config_path).unwrap_or_default();
-        let redactor = crate::mcp::redaction::SecretRedactor::new(&secrets, [], None);
+        let archive_secrets = extract_archive_secret_values(archive_path);
+        let redactor = crate::mcp::redaction::SecretRedactor::new(&secrets, archive_secrets, None);
         let manifest =
             super::inspect_bundle(std::fs::File::open(archive_path)?).map_err(|err| {
                 let reason = redactor.redact_str(&err.to_string());
@@ -394,6 +395,25 @@ fn remove_if_exists(path: &Path) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+fn extract_archive_secret_values(archive_path: &Path) -> Vec<String> {
+    let Ok(file) = std::fs::File::open(archive_path) else {
+        return Vec::new();
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    let Ok(entry) = zip.by_name(super::create::SECRETS_MEMBER_PATH) else {
+        return Vec::new();
+    };
+    let mut raw = String::new();
+    if entry.take(256 * 1024).read_to_string(&mut raw).is_err() {
+        return Vec::new();
+    }
+    toml::from_str::<std::collections::BTreeMap<String, String>>(&raw)
+        .map(|map| map.into_values().filter(|v| !v.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
