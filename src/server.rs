@@ -10829,10 +10829,12 @@ impl ServerState {
                     ),
                     ClientClassificationReason::DirectLocal,
                 );
+                self.webrtc.refresh_camera_capabilities(&camera.info.id);
             }
             if active {
                 self.camera_snapshots.evict(&camera.info.id);
                 if changed {
+                    camera_control::sync_tapo_privacy_mask(&camera, true);
                     self.webrtc.live().reset_camera(camera_ip);
                 }
                 cancel_privacy_exports(self, &camera.info.id);
@@ -10867,25 +10869,27 @@ impl ServerState {
                         ClientClassificationReason::DirectLocal,
                     );
                 }
-            } else if changed
-                && previous_epoch.is_some()
-                && schedule
+            } else if changed && previous_epoch.is_some() {
+                camera_control::sync_tapo_privacy_mask(&camera, false);
+                if schedule
                     .as_ref()
                     .is_some_and(|schedule| !schedule.keep_camera_connected)
-                && let Some(runtime) = &self.camera_runtime
-                && let Err(error) = self.update_scheduled_camera(&camera.info.id, false, runtime)
-            {
-                tracing::warn!(%camera_ip, %error, "privacy could not restart camera ingress");
-                record_access_audit(
-                    self,
-                    i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
-                    None,
-                    Some(AccessRole::Administrator),
-                    "privacy_camera_start_failed",
-                    Some(&camera.info.id),
-                    "policy_inactive",
-                    ClientClassificationReason::DirectLocal,
-                );
+                    && let Some(runtime) = &self.camera_runtime
+                    && let Err(error) =
+                        self.update_scheduled_camera(&camera.info.id, false, runtime)
+                {
+                    tracing::warn!(%camera_ip, %error, "privacy could not restart camera ingress");
+                    record_access_audit(
+                        self,
+                        i64::try_from(unix_time_ms()).unwrap_or(i64::MAX),
+                        None,
+                        Some(AccessRole::Administrator),
+                        "privacy_camera_start_failed",
+                        Some(&camera.info.id),
+                        "policy_inactive",
+                        ClientClassificationReason::DirectLocal,
+                    );
+                }
             }
         }
     }
