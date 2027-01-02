@@ -158,8 +158,10 @@ class FakePeer {
 		if (!valid) throw new Error('Invalid capacity.');
 		const transceiver = {
 			mid: `opaque-${this.transceivers.length}`,
+			direction: options.direction,
 			receiver: { track: { kind, stop: vi.fn() } },
-			sender: { replaceTrack: vi.fn(async () => undefined) }
+			sender: { replaceTrack: vi.fn(async () => undefined) },
+			setCodecPreferences: vi.fn()
 		} as unknown as RTCRtpTransceiver;
 		this.transceivers.push(transceiver);
 		return transceiver;
@@ -358,5 +360,33 @@ describe('Home Assistant direct WebRTC contract', () => {
 		await rejected;
 		await connection.close();
 		expect(http.deleteDirectSession).toHaveBeenCalledTimes(1);
+	});
+
+	it('prefers G.711 codecs on the sendonly talkback transceiver only', async () => {
+		const senderCapabilities = vi.fn().mockReturnValue({
+			codecs: [
+				{ mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
+				{ mimeType: 'audio/PCMU', clockRate: 8000, channels: 1 },
+				{ mimeType: 'audio/PCMA', clockRate: 8000, channels: 1 }
+			],
+			headerExtensions: []
+		});
+		vi.stubGlobal('RTCRtpSender', { getCapabilities: senderCapabilities });
+
+		const connection = peer();
+		await connection.open();
+		const rawPeer = FakePeer.instances[0];
+		const talkback = rawPeer.transceivers.at(-1)!;
+		const recvAudios = rawPeer.transceivers.slice(16, 20);
+		expect(senderCapabilities).toHaveBeenCalledWith('audio');
+		expect(talkback.setCodecPreferences).toHaveBeenCalledWith([
+			expect.objectContaining({ mimeType: 'audio/PCMA' }),
+			expect.objectContaining({ mimeType: 'audio/PCMU' }),
+			expect.objectContaining({ mimeType: 'audio/opus' })
+		]);
+		for (const recvAudio of recvAudios) {
+			expect(recvAudio.setCodecPreferences).not.toHaveBeenCalled();
+		}
+		await connection.close();
 	});
 });

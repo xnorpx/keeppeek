@@ -2504,9 +2504,8 @@ describe('LivePeer', () => {
 		userAgentSpy.mockReturnValue(edgeUa);
 		const edgePeer = new LivePeer();
 		await edgePeer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
-		for (const transceiver of FakePeerConnection.latest!.transceivers) {
-			expect(transceiver.setCodecPreferences).not.toHaveBeenCalled();
-		}
+		const edgeVideoTransceiver = FakePeerConnection.latest!.transceivers[1];
+		expect(edgeVideoTransceiver.setCodecPreferences).not.toHaveBeenCalled();
 		expect(capabilitiesSpy).not.toHaveBeenCalled();
 		await edgePeer.close();
 
@@ -2520,6 +2519,37 @@ describe('LivePeer', () => {
 			expect.objectContaining({ mimeType: 'video/H264' })
 		]);
 		await chromePeer.close();
+	});
+
+	it('prefers G.711 codecs on the sendonly talkback transceiver without restricting recvonly audio', async () => {
+		vi.stubGlobal('RTCPeerConnection', FakePeerConnection);
+		const senderCapabilities = vi.fn().mockReturnValue({
+			codecs: [
+				{ mimeType: 'audio/opus', clockRate: 48000, channels: 2 },
+				{ mimeType: 'audio/PCMU', clockRate: 8000, channels: 1 },
+				{ mimeType: 'audio/PCMA', clockRate: 8000, channels: 1 }
+			],
+			headerExtensions: []
+		});
+		vi.stubGlobal('RTCRtpSender', { getCapabilities: senderCapabilities });
+		api.createSession.mockResolvedValue({
+			session_id: 'talkback-codec-session',
+			answer: { type: 'answer', sdp: 'v=0' }
+		});
+		api.deleteSession.mockResolvedValue(undefined);
+
+		const peer = new LivePeer();
+		await peer.configure([{ cameraId: 'front-door', quality: 'auto' }]);
+		const [talkbackTransceiver, _videoTransceiver, recvAudioTransceiver] =
+			FakePeerConnection.latest!.transceivers;
+		expect(senderCapabilities).toHaveBeenCalledWith('audio');
+		expect(talkbackTransceiver.setCodecPreferences).toHaveBeenCalledWith([
+			expect.objectContaining({ mimeType: 'audio/PCMA' }),
+			expect.objectContaining({ mimeType: 'audio/PCMU' }),
+			expect.objectContaining({ mimeType: 'audio/opus' })
+		]);
+		expect(recvAudioTransceiver.setCodecPreferences).not.toHaveBeenCalled();
+		await peer.close();
 	});
 
 	it('suppresses unhighlighted overview audio, rejects multi-camera audio plans, and drops stray audio frames or tracks', async () => {

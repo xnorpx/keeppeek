@@ -1071,6 +1071,7 @@ export class LivePeer {
 		this.#reliableChannel = reliableChannel;
 		this.#unreliableChannel = unreliableChannel;
 		this.#talkbackTransceiver = peer.addTransceiver('audio', { direction: 'sendonly' });
+		preferG711(this.#talkbackTransceiver);
 		this.#topologyKey = topologyKey;
 		this.connectionState = peer.connectionState;
 		this.iceConnectionState = peer.iceConnectionState;
@@ -2223,6 +2224,25 @@ function preferH265(transceiver: RTCRtpTransceiver): void {
 	const h265 = codecs.filter((codec) => isHevc(codec.mimeType));
 	if (h265.length === 0) return;
 	transceiver.setCodecPreferences([...h265, ...codecs.filter((codec) => !isHevc(codec.mimeType))]);
+}
+
+function preferG711(transceiver: RTCRtpTransceiver): void {
+	const codecs = globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs;
+	if (!codecs || !transceiver.setCodecPreferences) return;
+	const isPcma = (mimeType: string) => mimeType.toLowerCase() === 'audio/pcma';
+	const isPcmu = (mimeType: string) => mimeType.toLowerCase() === 'audio/pcmu';
+	const pcma = codecs.filter((codec) => isPcma(codec.mimeType));
+	const pcmu = codecs.filter((codec) => isPcmu(codec.mimeType));
+	if (pcma.length === 0 && pcmu.length === 0) return;
+	try {
+		transceiver.setCodecPreferences([
+			...pcma,
+			...pcmu,
+			...codecs.filter((codec) => !isPcma(codec.mimeType) && !isPcmu(codec.mimeType))
+		]);
+	} catch {
+		// Fall back to default browser codec ordering if preferences are rejected.
+	}
 }
 
 function protoQuality(quality: LiveQuality): VideoQuality {
