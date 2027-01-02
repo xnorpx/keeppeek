@@ -175,6 +175,25 @@ function preferH265(transceiver: RTCRtpTransceiver): void {
 	}
 }
 
+function preferG711(transceiver: RTCRtpTransceiver): void {
+	const codecs = globalThis.RTCRtpSender?.getCapabilities?.('audio')?.codecs;
+	if (!codecs || !transceiver.setCodecPreferences) return;
+	const isPcma = (mimeType: string) => mimeType.toLowerCase() === 'audio/pcma';
+	const isPcmu = (mimeType: string) => mimeType.toLowerCase() === 'audio/pcmu';
+	const pcma = codecs.filter((codec) => isPcma(codec.mimeType));
+	const pcmu = codecs.filter((codec) => isPcmu(codec.mimeType));
+	if (pcma.length === 0 && pcmu.length === 0) return;
+	try {
+		transceiver.setCodecPreferences([
+			...pcma,
+			...pcmu,
+			...codecs.filter((codec) => !isPcma(codec.mimeType) && !isPcmu(codec.mimeType))
+		]);
+	} catch {
+		// Fall back to default browser codec ordering if preferences are rejected.
+	}
+}
+
 function encodeBase64(bytes: Uint8Array): string {
 	const chunkSize = 0x8000;
 	const parts: string[] = [];
@@ -259,6 +278,7 @@ export class DirectPeer {
 			peer.addTransceiver('audio', { direction: 'recvonly' })
 		);
 		const talkbackTransceiver = peer.addTransceiver('audio', { direction: 'sendonly' });
+		preferG711(talkbackTransceiver);
 		this.#talkback.attachTransceiver(talkbackTransceiver);
 		this.bindPeerEvents(peer);
 		const offer = await withDeadline(peer.createOffer(), 'WebRTC offer timed out.');

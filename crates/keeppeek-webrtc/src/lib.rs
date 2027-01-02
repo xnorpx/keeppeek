@@ -5703,6 +5703,7 @@ fn accept_api_session(
     mux: Arc<udp_mux::UdpMux>,
     external_addr: Option<SocketAddr>,
 ) -> anyhow::Result<(SessionIo, SessionChannels)> {
+    let offer = filter_talkback_offer_to_g711(offer);
     let port = mux.local_port();
     let mut rtc = rtc_config().set_ice_lite(true).build(Instant::now());
     let channels = configure_session_channels(&mut rtc);
@@ -5731,6 +5732,7 @@ fn accept_relayed_api_session(
     candidate_sink: interactive_ice::IceCandidateSink,
     allow_private_turn_for_tests: bool,
 ) -> anyhow::Result<(SessionIo, SessionChannels)> {
+    let offer = filter_talkback_offer_to_g711(offer);
     let port = mux.local_port();
     let now = Instant::now();
     let mut rtc = rtc_config()
@@ -5764,6 +5766,143 @@ fn accept_relayed_api_session(
         },
         channels,
     ))
+}
+
+// Restrict client `sendonly` audio m-lines to G.711 before str0m answers so talkback
+// negotiates PCMA/PCMU directly without server-side Opus transcoding, while `recvonly`
+// downstream camera audio m-lines retain Opus.
+fn filter_talkback_offer_to_g711(offer: SdpOffer) -> SdpOffer {
+    let raw = offer.to_sdp_string();
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    let mut index = 0usize;
+    while index < lines.len() {
+        if !lines[index].starts_with("m=") {
+            out.push(lines[index].to_owned());
+            index += 1;
+            continue;
+        }
+        let end = lines[index + 1..]
+            .iter()
+            .position(|line| line.starts_with("m="))
+            .map_or(lines.len(), |offset| index + 1 + offset);
+        let section = &lines[index..end];
+        if let Some(rewritten) = rewrite_talkback_audio_section(section) {
+            out.extend(rewritten);
+            changed = true;
+        } else {
+            out.extend(section.iter().map(|line| (*line).to_owned()));
+        }
+        index = end;
+    }
+    if !changed {
+        return offer;
+    }
+    let mut filtered = out.join("\r\n");
+    filtered.push_str("\r\n");
+    match SdpOffer::from_sdp_string(&filtered) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::warn!(%error, "failed to re-parse G.711-filtered talkback SDP offer");
+            offer
+        }
+    }
+}
+
+fn rewrite_talkback_audio_section(section: &[&str]) -> Option<Vec<String>> {
+    let media_line = *section.first()?;
+    if !media_line.starts_with("m=audio ") {
+        return None;
+    }
+    let attrs = &section[1..];
+    if !attrs.contains(&"a=sendonly") {
+        return None;
+    }
+    let parts: Vec<&str> = media_line.split_ascii_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let offered_pts = &parts[3..];
+    let kept_pts = collect_g711_payload_types(offered_pts, attrs);
+    if kept_pts.is_empty() || kept_pts.as_slice() == offered_pts {
+        return None;
+    }
+    let mut rewritten = Vec::with_capacity(section.len());
+    rewritten.push(format!(
+        "{} {} {} {}",
+        parts[0],
+        parts[1],
+        parts[2],
+        kept_pts.join(" ")
+    ));
+    for &line in attrs {
+        if let Some(pt) = payload_type_attribute_pt(line)
+            && pt != "*"
+            && !kept_pts.contains(&pt)
+        {
+            continue;
+        }
+        rewritten.push(line.to_owned());
+    }
+    Some(rewritten)
+}
+
+fn collect_g711_payload_types<'a>(offered_pts: &[&'a str], attrs: &[&str]) -> Vec<&'a str> {
+    let mut pcma = Vec::new();
+    let mut pcmu = Vec::new();
+    for &pt in offered_pts {
+        match classify_g711_payload_type(pt, attrs) {
+            Some(WebRtcAudioCodec::G711Alaw) => pcma.push(pt),
+            Some(WebRtcAudioCodec::G711Ulaw) => pcmu.push(pt),
+            _ => {}
+        }
+    }
+    pcma.extend(pcmu);
+    pcma
+}
+
+fn classify_g711_payload_type(pt: &str, attrs: &[&str]) -> Option<WebRtcAudioCodec> {
+    for &line in attrs {
+        let Some(rest) = line.strip_prefix("a=rtpmap:") else {
+            continue;
+        };
+        let mut tokens = rest.split_ascii_whitespace();
+        let Some(mapped_pt) = tokens.next() else {
+            continue;
+        };
+        if mapped_pt != pt {
+            continue;
+        }
+        let codec_spec = tokens.next()?;
+        let mut parts = codec_spec.split('/');
+        let encoding = parts.next()?;
+        let clock = parts.next()?;
+        let channels = parts.next();
+        if clock != "8000" || !matches!(channels, None | Some("1")) {
+            return None;
+        }
+        if encoding.eq_ignore_ascii_case("PCMA") {
+            return Some(WebRtcAudioCodec::G711Alaw);
+        }
+        if encoding.eq_ignore_ascii_case("PCMU") {
+            return Some(WebRtcAudioCodec::G711Ulaw);
+        }
+        return None;
+    }
+    match pt {
+        "8" => Some(WebRtcAudioCodec::G711Alaw),
+        "0" => Some(WebRtcAudioCodec::G711Ulaw),
+        _ => None,
+    }
+}
+
+fn payload_type_attribute_pt(line: &str) -> Option<&str> {
+    let rest = line
+        .strip_prefix("a=rtpmap:")
+        .or_else(|| line.strip_prefix("a=fmtp:"))
+        .or_else(|| line.strip_prefix("a=rtcp-fb:"))?;
+    rest.split_ascii_whitespace().next()
 }
 
 fn next_session_id(inner: &Inner) -> SessionId {
@@ -14747,6 +14886,87 @@ mod tests {
             .filter(|codec| codec.is_audio())
             .collect();
         assert_eq!(audio_codecs, vec![Codec::PCMA, Codec::PCMU, Codec::Opus]);
+    }
+
+    #[test]
+    fn api_offer_restricts_sendonly_talkback_to_g711_while_keeping_recvonly_opus() {
+        use str0m::media::Direction;
+
+        let now = Instant::now();
+        let mut client = rtc_config()
+            .clear_codecs()
+            .enable_opus(true, false)
+            .enable_pcmu(true, false)
+            .enable_pcma(true, false)
+            .build(now);
+        let mut changes = client.sdp_api();
+        for config in session_channel_configs() {
+            changes.add_channel_with_config(config);
+        }
+        let recv_audio_mid =
+            changes.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None);
+        let talkback_mid =
+            changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+        let (offer, pending) = changes.apply().unwrap();
+
+        let webrtc = WebRtc::new();
+        let session = webrtc.accept_api_offer(offer).unwrap();
+        client
+            .sdp_api()
+            .accept_answer(pending, session.answer)
+            .unwrap();
+
+        let talkback_answer_codecs: Vec<Codec> = client
+            .media(talkback_mid)
+            .expect("talkback media should exist")
+            .remote_pts()
+            .iter()
+            .filter_map(|pt| client.codec_config().find(|p| p.pt() == *pt))
+            .map(|params| params.spec().codec)
+            .collect();
+        assert_eq!(talkback_answer_codecs, vec![Codec::PCMA, Codec::PCMU]);
+
+        let talkback_writer_codecs: Vec<Codec> = client
+            .writer(talkback_mid)
+            .expect("talkback writer should exist")
+            .payload_params()
+            .map(|params| params.spec().codec)
+            .collect();
+        assert!(!talkback_writer_codecs.contains(&Codec::Opus));
+        assert_eq!(talkback_writer_codecs.len(), 2);
+
+        let recv_codecs: Vec<Codec> = client
+            .media(recv_audio_mid)
+            .expect("downstream audio media should exist")
+            .remote_pts()
+            .iter()
+            .filter_map(|pt| client.codec_config().find(|p| p.pt() == *pt))
+            .map(|params| params.spec().codec)
+            .collect();
+        assert!(recv_codecs.contains(&Codec::Opus));
+        assert!(recv_codecs.contains(&Codec::PCMA));
+        assert!(recv_codecs.contains(&Codec::PCMU));
+
+        assert!(webrtc.close_api_session(session.id));
+    }
+
+    #[test]
+    fn filter_talkback_offer_leaves_opus_only_sendonly_section_valid() {
+        use str0m::media::Direction;
+
+        let mut client = rtc_config()
+            .clear_codecs()
+            .enable_opus(true, false)
+            .build(Instant::now());
+        let mut changes = client.sdp_api();
+        for config in session_channel_configs() {
+            changes.add_channel_with_config(config);
+        }
+        changes.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+        let (offer, _) = changes.apply().unwrap();
+        let original = offer.to_sdp_string();
+        let filtered = filter_talkback_offer_to_g711(offer).to_sdp_string();
+        assert_eq!(filtered, original);
     }
 
     #[test]

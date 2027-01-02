@@ -42,6 +42,12 @@ const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const KEYFRAME_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const TALKBACK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const TALKBACK_FRAMES_PER_TICK_MAX: usize = 8;
+
+const _: () = {
+    assert!(TALKBACK_FRAMES_PER_TICK_MAX > 0);
+};
 const TCP_HANDSHAKE_READ_BUFFER_SIZE: usize = 16 * 1024;
 const TCP_PLAY_READ_BUFFER_SIZE: usize = 64 * 1024;
 const MAX_TCP_RECV_BATCH: usize = 8;
@@ -398,6 +404,15 @@ impl BlockingRtsp {
         shutdown: &Shutdown,
         deadline: Option<Instant>,
     ) -> anyhow::Result<Option<CodecItem>> {
+        self.next_item_with_poll(shutdown, deadline, || SOCKET_POLL_INTERVAL)
+    }
+
+    fn next_item_with_poll(
+        &mut self,
+        shutdown: &Shutdown,
+        deadline: Option<Instant>,
+        mut on_poll: impl FnMut() -> Duration,
+    ) -> anyhow::Result<Option<CodecItem>> {
         loop {
             if let Some(item) = self.items.pop_front() {
                 return Ok(Some(item));
@@ -408,7 +423,8 @@ impl BlockingRtsp {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 anyhow::bail!("RTSP video stream made no media progress before its deadline")
             }
-            self.pump_socket()?;
+            let poll_interval = on_poll().clamp(Duration::from_millis(1), SOCKET_POLL_INTERVAL);
+            self.pump_socket_with_interval(poll_interval)?;
         }
     }
 
@@ -634,6 +650,10 @@ impl BlockingRtsp {
     }
 
     fn pump_socket(&mut self) -> anyhow::Result<()> {
+        self.pump_socket_with_interval(SOCKET_POLL_INTERVAL)
+    }
+
+    fn pump_socket_with_interval(&mut self, poll_interval: Duration) -> anyhow::Result<()> {
         let now_monotonic = Instant::now();
         if self
             .deadline
@@ -653,8 +673,8 @@ impl BlockingRtsp {
         };
         let timeout = effective_deadline
             .map(|deadline| deadline.saturating_duration_since(now_monotonic))
-            .map(|timeout| timeout.min(SOCKET_POLL_INTERVAL))
-            .unwrap_or(SOCKET_POLL_INTERVAL);
+            .map(|timeout| timeout.min(poll_interval))
+            .unwrap_or(poll_interval);
         self.poll_events.clear();
         self.poller.wait(&mut self.poll_events, Some(timeout))?;
         if self.poll_events.is_empty() {
@@ -1269,8 +1289,9 @@ impl RtspLoop {
         let mut video_watchdog = VideoProgressWatchdog::new(Instant::now());
         let mut reported_unsupported_recording_audio = false;
         let mut talkback = VendorTalkbackState::default();
+        let talkback_source_id = self.camera_ip.to_string();
         let recording_identity = RecordingStreamIdentity::new(
-            self.camera_ip.to_string(),
+            talkback_source_id.clone(),
             self.stream.to_string(),
             &self.storage_label(),
         );
@@ -1280,8 +1301,14 @@ impl RtspLoop {
                 break Ok(());
             }
             self.drive_talkback(&mut talkback);
-            let item = match driver.next_item(&self.shutdown, Some(video_watchdog.next_deadline()))
-            {
+            let item = match driver.next_item_with_poll(
+                &self.shutdown,
+                Some(video_watchdog.next_deadline()),
+                || {
+                    self.drive_talkback(&mut talkback);
+                    self.talkback_poll_interval(&talkback_source_id)
+                },
+            ) {
                 Ok(Some(item)) => item,
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
@@ -1640,7 +1667,11 @@ impl VendorTalkbackState {
                     *self = Self::Hikvision(Box::default());
                 }
                 if let Self::Hikvision(state) = self {
-                    state.drive(rtsp, now);
+                    for _ in 0..TALKBACK_FRAMES_PER_TICK_MAX {
+                        if !state.drive(rtsp, now) {
+                            break;
+                        }
+                    }
                 }
             }
             Some(VendorTalkback::Dahua { .. }) => {
@@ -1649,7 +1680,11 @@ impl VendorTalkbackState {
                     *self = Self::Dahua(DahuaTalkback::default());
                 }
                 if let Self::Dahua(state) = self {
-                    state.drive(rtsp, now);
+                    for _ in 0..TALKBACK_FRAMES_PER_TICK_MAX {
+                        if !state.drive(rtsp, now) {
+                            break;
+                        }
+                    }
                 }
             }
             Some(VendorTalkback::Tapo(route)) => {
@@ -1659,7 +1694,11 @@ impl VendorTalkbackState {
                     *self = Self::Tapo(Box::default());
                 }
                 if let Self::Tapo(state) = self {
-                    state.drive(rtsp, &route, now);
+                    for _ in 0..TALKBACK_FRAMES_PER_TICK_MAX {
+                        if !state.drive(rtsp, &route, now) {
+                            break;
+                        }
+                    }
                 }
             }
             None => self.close(rtsp.camera_ip),
@@ -1726,9 +1765,9 @@ impl HikvisionTalkback {
         );
     }
 
-    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
+    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) -> bool {
         let Some(live) = &rtsp.live else {
-            return;
+            return false;
         };
         let source_id = rtsp.camera_ip.to_string();
         let active_route = self.route.clone();
@@ -1744,10 +1783,10 @@ impl HikvisionTalkback {
             },
             now,
         ) {
-            TalkbackStep::Noop => return,
+            TalkbackStep::Noop => return false,
             TalkbackStep::Close => {
                 self.close(rtsp.camera_ip);
-                return;
+                return false;
             }
             TalkbackStep::Send {
                 close_previous,
@@ -1764,14 +1803,15 @@ impl HikvisionTalkback {
             && !rtsp.open_hikvision_speaker(&mut self.session, &mut self.speaker)
         {
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.route = Some(route.clone());
         if !rtsp.send_hikvision_talkback_frame(&mut self.session, &mut self.speaker, &frame) {
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.reset_failure();
+        true
     }
 }
 
@@ -1832,9 +1872,9 @@ impl DahuaTalkback {
         );
     }
 
-    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) {
+    fn drive(&mut self, rtsp: &RtspLoop, now: Instant) -> bool {
         let Some(live) = &rtsp.live else {
-            return;
+            return false;
         };
         let source_id = rtsp.camera_ip.to_string();
         let active_route = self.route.clone();
@@ -1850,10 +1890,10 @@ impl DahuaTalkback {
             },
             now,
         ) {
-            TalkbackStep::Noop => return,
+            TalkbackStep::Noop => return false,
             TalkbackStep::Close => {
                 self.close(rtsp.camera_ip);
-                return;
+                return false;
             }
             TalkbackStep::Send {
                 close_previous,
@@ -1868,14 +1908,15 @@ impl DahuaTalkback {
         };
         if self.speaker.is_none() && !rtsp.open_dahua_speaker(&mut self.speaker) {
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.route = Some(route.clone());
         if !rtsp.send_dahua_talkback_frame(&mut self.speaker, &frame) {
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.reset_failure();
+        true
     }
 }
 
@@ -1936,9 +1977,9 @@ impl TapoTalkback {
         rtsp: &RtspLoop,
         tapo_route: &crate::tapo::talkback::TapoTalkbackRoute,
         now: Instant,
-    ) {
+    ) -> bool {
         let Some(live) = &rtsp.live else {
-            return;
+            return false;
         };
         let source_id = rtsp.camera_ip.to_string();
         let active_route = self.route.clone();
@@ -1954,10 +1995,10 @@ impl TapoTalkback {
             },
             now,
         ) {
-            TalkbackStep::Noop => return,
+            TalkbackStep::Noop => return false,
             TalkbackStep::Close => {
                 self.close(rtsp.camera_ip);
-                return;
+                return false;
             }
             TalkbackStep::Send {
                 close_previous,
@@ -1972,18 +2013,19 @@ impl TapoTalkback {
         };
         if self.session.is_none() && !self.open_session(rtsp, tapo_route) {
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.route = Some(route.clone());
         let Some(session) = self.session.as_mut() else {
-            return;
+            return false;
         };
         if let Err(err) = session.send_pcm_s16le_8k(&frame.data) {
             tracing::warn!(ip = %rtsp.camera_ip, error = %err, "Tapo talkback upload failed");
             self.record_failure(rtsp, live, &source_id, &route, now);
-            return;
+            return false;
         }
         self.reset_failure();
+        true
     }
 
     fn open_session(
@@ -2030,6 +2072,20 @@ impl TapoTalkback {
 impl RtspLoop {
     fn drive_talkback(&self, talkback: &mut VendorTalkbackState) {
         talkback.drive(self, Instant::now());
+    }
+
+    fn talkback_poll_interval(&self, source_id: &str) -> Duration {
+        if self.stream == StreamKind::Main
+            && self.talkback.is_some()
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.talkback_is_armed(source_id))
+        {
+            TALKBACK_POLL_INTERVAL
+        } else {
+            SOCKET_POLL_INTERVAL
+        }
     }
 
     fn open_hikvision_speaker(
@@ -3807,6 +3863,71 @@ mod tests {
         assert_eq!(uploads.len(), 2);
         assert!(uploads.iter().all(|upload| !upload.frames.is_empty()));
         assert!(!fake.is_talk_active());
+    }
+
+    #[test]
+    fn vendor_talkback_drains_queued_batch_and_shortens_poll_interval_when_armed() {
+        use crate::webrtc::{SessionId, WebRtc};
+
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::doorbell())
+            .media_credentials("admin", "secret123")
+            .start()
+            .unwrap();
+        let webrtc = WebRtc::new();
+        let publisher = webrtc.live();
+        let source_id = "127.0.0.1".to_owned();
+        let tapo_route = test_tapo_talkback_route(fake.media_address().port());
+        let mut rtsp = test_talkback_rtsp_loop(fake.legacy_address().port(), publisher.clone());
+        rtsp.camera_brand = Some("Tapo".to_owned());
+        rtsp.talkback = Some(super::VendorTalkback::Tapo(tapo_route));
+
+        assert_eq!(
+            rtsp.talkback_poll_interval(&source_id),
+            super::SOCKET_POLL_INTERVAL
+        );
+
+        let owner = SessionId::from_u64(301);
+        assert!(publisher.arm_talkback(owner, std::slice::from_ref(&source_id)));
+        assert_eq!(
+            rtsp.talkback_poll_interval(&source_id),
+            super::TALKBACK_POLL_INTERVAL
+        );
+
+        rtsp.stream = StreamKind::Sub;
+        assert_eq!(
+            rtsp.talkback_poll_interval(&source_id),
+            super::SOCKET_POLL_INTERVAL
+        );
+        rtsp.stream = StreamKind::Main;
+
+        for _ in 0..4 {
+            publisher.route_test_talkback_audio(owner, test_pcm_frame());
+        }
+
+        let mut talkback = super::VendorTalkbackState::default();
+        talkback.drive(&rtsp, Instant::now());
+        assert!(publisher.take_talkback_audio(&source_id).is_none());
+
+        publisher.disarm_talkback(owner);
+        talkback.drive(&rtsp, Instant::now() + Duration::from_millis(20));
+        assert_eq!(
+            rtsp.talkback_poll_interval(&source_id),
+            super::SOCKET_POLL_INTERVAL
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (fake.is_talk_active() || fake.talk_uploads().is_empty()) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let uploads = fake.talk_uploads();
+        assert_eq!(uploads.len(), 1);
+        assert!(
+            uploads[0].frames.len() >= 4,
+            "expected all 4 queued frames to drain in one tick, got {}",
+            uploads[0].frames.len()
+        );
     }
 
     #[test]
