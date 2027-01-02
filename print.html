@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-1a758a07.js";
+            window.path_to_searchindex_js = "searchindex-31cc08f3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -3390,19 +3390,19 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><th>Tool</th><th>Minimum role</th><th>Purpose</th></tr>
 </thead>
 <tbody>
-<tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a previously reviewed <code>plan_configuration_change</code> plan with revision guard.</td></tr>
-<tr><td><code>apply_config_patch</code></td><td>Administrator</td><td>Atomically apply a previously reviewed <code>plan_config_patch</code> plan when <code>expected_configuration_revision</code> still matches.</td></tr>
-<tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address (including <code>tapo</code>, <code>events</code>, audio, and <code>name</code>) using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
-<tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime host, port, or storage settings (<code>profile</code>, <code>short_term_max_bytes</code>, limits) and sync <code>named_volumes</code> and catalog volume bindings.</td></tr>
-<tr><td><code>manage_storage_volumes</code></td><td>Administrator</td><td>Configure <code>[[storage.named_volumes.volumes]]</code>, placement rules, and <code>[storage.archive]</code> with <code>{secret:KEY}</code> credential validation.</td></tr>
-<tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List, draft, publish, enable, disable, or delete <code>[[notifications.rules]]</code> with <code>{secret:KEY}</code> validation on non-browser destinations.</td></tr>
+<tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a reviewed <code>plan_configuration_change</code> plan with a revision guard.</td></tr>
+<tr><td><code>apply_config_patch</code></td><td>Administrator</td><td>Apply a reviewed <code>plan_config_patch</code> plan when <code>expected_configuration_revision</code> matches.</td></tr>
+<tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address (<code>tapo</code>, <code>events</code>, audio, <code>name</code>) with <code>{secret:KEY}</code> references only.</td></tr>
+<tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update host, port, or storage settings (<code>profile</code>, <code>short_term_max_bytes</code>, limits) and sync named volumes and catalog bindings.</td></tr>
+<tr><td><code>manage_storage_volumes</code></td><td>Administrator</td><td>Configure <code>[[storage.named_volumes.volumes]]</code>, placement rules, and <code>[storage.archive]</code>.</td></tr>
+<tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List, draft, publish, enable, disable, or delete <code>[[notifications.rules]]</code> with <code>{secret:KEY}</code> non-browser destinations.</td></tr>
 <tr><td><code>manage_mqtt_forwarder</code></td><td>Administrator</td><td>Configure <code>[event_forwarder.mqtt]</code> broker, topic, QoS, outbox, Home Assistant discovery, and <code>{secret:KEY}</code> password references.</td></tr>
-<tr><td><code>manage_camera_ingest</code></td><td>Administrator</td><td>Configure <code>[camera_ingest.ftp]</code>, <code>[camera_ingest.smtp]</code>, and <code>[[camera_ingest.sources]]</code> (<code>password</code> requires <code>{secret:KEY}</code>).</td></tr>
+<tr><td><code>manage_camera_ingest</code></td><td>Administrator</td><td>Configure <code>[camera_ingest.ftp]</code>, <code>[camera_ingest.smtp]</code>, and <code>[[camera_ingest.sources]]</code> with <code>{secret:KEY}</code> passwords.</td></tr>
 <tr><td><code>manage_privacy</code></td><td>Administrator</td><td>Configure <code>[privacy]</code> default and per-camera schedules and reload live privacy policy.</td></tr>
-<tr><td><code>manage_peek_layouts</code></td><td>Administrator</td><td>Read or replace <code>[peek_layouts]</code> shared and per-user dashboard layouts with revision checks.</td></tr>
-<tr><td><code>manage_configuration_template</code></td><td>Administrator</td><td>List, create, update, or delete reusable camera configuration templates.</td></tr>
-<tr><td><code>update_system_settings</code></td><td>Administrator</td><td>Update non-secret system sections (<code>[server]</code>, <code>[webrtc]</code>, <code>[analytics]</code>, <code>[battery_wake]</code>, <code>[cloud_notifications]</code> booleans, <code>[direct_card]</code>, <code>[logging].service</code>, <code>[operational_events]</code>, <code>[remote_relay]</code> <code>enabled</code>/<code>keepalive_secs</code>, <code>[sharing]</code>, <code>[updates]</code>, <code>[usage_reporting]</code>, <code>[access]</code> with loopback anti-lockout, and non-privilege <code>[mcp]</code> limits).</td></tr>
-<tr><td><code>restart_server</code></td><td>Administrator</td><td>Request a clean supervised restart (<code>confirm: true</code>) when <code>restart_required</code> is <code>true</code> and KeepPeek runs under <code>keeppeek-supervisor</code>.</td></tr>
+<tr><td><code>manage_peek_layouts</code></td><td>Administrator</td><td>Read or replace <code>[peek_layouts]</code> shared and per-user dashboard layouts with a revision guard.</td></tr>
+<tr><td><code>manage_configuration_template</code></td><td>Administrator</td><td>List, create, update, or delete reusable camera configuration templates with a revision guard.</td></tr>
+<tr><td><code>update_system_settings</code></td><td>Administrator</td><td>Update non-secret system sections (<code>server</code>, <code>webrtc</code>, <code>analytics</code>, <code>updates</code>, <code>sharing</code>, <code>mcp</code> limits, and related policies).</td></tr>
+<tr><td><code>restart_server</code></td><td>Administrator</td><td>Request a supervised restart (<code>confirm: true</code>) when <code>restart_required</code> is <code>true</code> under <code>keeppeek-supervisor</code>.</td></tr>
 <tr><td><code>manage_homekit</code></td><td>Administrator</td><td>Configure Apple HomeKit export (<code>expected_revision</code>) or reset a camera’s pairings (<code>confirm: true</code>) without returning setup codes or QR payloads.</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically (bounded to 512 bytes).</td></tr>
@@ -3478,9 +3478,9 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <li>Add missing passwords out-of-band via <code>keeppeek secret set &lt;KEY&gt;</code>, <code>request_secret_entry</code>, or <code>KEEPPEEK_SECRET_&lt;KEY&gt;</code>. Reference them as <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code>, and never paste raw passwords into chat.</li>
 <li>Run <code>discover_cameras</code> and <code>search_camera_catalog</code> for new cameras, test streams with <code>probe_camera_streams</code>, then run <code>plan_configuration_change</code>.</li>
 <li>Review the redacted diff, errors, revision, and live-apply versus restart summary.</li>
-<li>Approve the plan explicitly, then let the assistant call <code>apply_configuration_plan</code> or the approved <code>manage_camera</code> write.</li>
+<li>Approve the plan explicitly, then let the assistant call <code>apply_configuration_plan</code>, <code>apply_config_patch</code>, or the approved domain write tool (<code>manage_camera</code>, <code>update_system_settings</code>, <code>manage_storage_volumes</code>, and so on).</li>
 <li>For on-camera hardware edits, inspect with <code>get_camera_device_settings</code>, preview with <code>update_camera_device_settings</code> (<code>dry_run: true</code>), approve explicitly, and apply with <code>dry_run: false</code> (requires <code>[mcp].allow_camera_device_writes = true</code>).</li>
-<li>Inspect <code>get_server_health</code> and <code>search_logs</code> to confirm activation, or restart KeepPeek if the plan requires a restart.</li>
+<li>Inspect <code>get_server_health</code> and <code>search_logs</code> to confirm activation, or call <code>restart_server</code> (<code>confirm: true</code>) on a supervised server when <code>restart_required</code> is <code>true</code>.</li>
 </ol>
 <p>See <a href="#visual-configuration-management">Visual configuration management</a> for revision conflicts, inheritance, and template rules.</p>
 <h2 id="protocol-debugging-and-local-supervisor-development"><a class="header" href="#protocol-debugging-and-local-supervisor-development">Protocol debugging and local supervisor development</a></h2>
