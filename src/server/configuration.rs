@@ -4076,7 +4076,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
 
         let snapshot = configuration_snapshot(&state).unwrap();
 
@@ -4885,7 +4885,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
         std::fs::create_dir_all(&directory).unwrap();
         let config_path = directory.join("config.toml");
         std::fs::write(&config_path, "host = \"127.0.0.1\"\n").unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -4966,7 +4966,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             b"OLD_USERNAME = \"old-operator\"\nNEW_USERNAME = \"new-operator\"\n",
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -5022,7 +5022,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -5076,7 +5076,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -5161,7 +5161,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             }
         }
         persist_templates(&config_path, &templates).unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let snapshot = configuration_snapshot(&state).unwrap();
         let mut page_token = String::new();
         let mut camera_count = 0;
@@ -5345,7 +5345,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             .unwrap();
         }
         config::write_private_file(&config_path, source.as_bytes()).unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path.clone());
+        let state = ServerState::empty().with_camera_config_path(config_path);
         let revision = current_configuration_revision(&state).unwrap();
         let plan_request = || proto::PlanConfigurationChange {
             expected_configuration_revision: revision.clone(),
