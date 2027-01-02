@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-7f9192eb.js";
+            window.path_to_searchindex_js = "searchindex-1a758a07.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-1d0f53d9.js"></script>
@@ -3336,10 +3336,10 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <li><code>/mcp/secret-entry</code> accepts loopback peers only. KeepPeek rejects non-loopback connections, proxy-forwarded requests, non-loopback <code>Host</code> headers, and cross-origin <code>POST</code> calls with <code>403</code>. When <code>[mcp].enabled = false</code>, it returns <code>404</code>.</li>
 <li>Form responses enforce <code>Cache-Control: no-store</code>, <code>Referrer-Policy: same-origin</code>, <code>X-Frame-Options: DENY</code>, and a strict Content Security Policy.</li>
 </ul>
-<h2 id="available-mcp-tools-61-total-and-resources"><a class="header" href="#available-mcp-tools-61-total-and-resources">Available MCP tools (61 total) and resources</a></h2>
+<h2 id="available-mcp-tools-72-total-and-resources"><a class="header" href="#available-mcp-tools-72-total-and-resources">Available MCP tools (72 total) and resources</a></h2>
 <p>KeepPeek also exposes three read-only MCP resources via <code>resources/list</code> and <code>resources/read</code>: <code>keeppeek://health</code>, <code>keeppeek://config/summary</code> (Administrator), and <code>keeppeek://logs/recent</code> (Administrator). All pass through <code>SecretRedactor</code>.</p>
-<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-32"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-32">Read-only, dry-run, onboarding, and secret-handoff tools (32)</a></h3>
-<p>These tools never change persisted KeepPeek configuration or on-camera hardware settings. <code>plan_configuration_change</code> always runs as a dry-run preview and stays available when <code>allow_writes = false</code>.</p>
+<h3 id="read-only-dry-run-onboarding-and-secret-handoff-tools-33"><a class="header" href="#read-only-dry-run-onboarding-and-secret-handoff-tools-33">Read-only, dry-run, onboarding, and secret-handoff tools (33)</a></h3>
+<p>These tools never change persisted KeepPeek configuration or on-camera hardware settings. <code>plan_configuration_change</code> and <code>plan_config_patch</code> always run as dry-run previews and stay available when <code>allow_writes = false</code>.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -3358,7 +3358,8 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 <tr><td><code>get_logging_settings</code></td><td>Administrator</td><td>Inspect active logging destination and diagnostic filter settings.</td></tr>
 <tr><td><code>get_configuration</code></td><td>Administrator</td><td>Read current configuration with <code>{secret:KEY}</code> references preserved and raw secrets redacted.</td></tr>
 <tr><td><code>list_secret_keys</code></td><td>Administrator</td><td>Return sorted key names from <code>secrets.toml</code> without ever returning secret values.</td></tr>
-<tr><td><code>plan_configuration_change</code></td><td>Administrator</td><td>Test a proposed configuration change and return <code>plan_id</code>, revision, redacted diff, and impact.</td></tr>
+<tr><td><code>plan_configuration_change</code></td><td>Administrator</td><td>Test a proposed camera or default configuration change (including <code>tapo</code>, <code>events</code>, audio, and <code>name</code>) and return <code>plan_id</code>, revision, redacted diff, and impact.</td></tr>
+<tr><td><code>plan_config_patch</code></td><td>Administrator</td><td>Dry-run an RFC 6902 JSON Patch or RFC 7396 JSON Merge Patch against <code>config.toml</code> while enforcing protected fields, <code>{secret:KEY}</code> references, and loopback anti-lockout.</td></tr>
 <tr><td><code>get_storage_status</code></td><td>Administrator</td><td>Inspect storage configuration, disk pressure, named volumes, archive status, and maintenance state.</td></tr>
 <tr><td><code>get_notification_status</code></td><td>Administrator</td><td>Summarize notification rules, cloud push status, and MQTT delivery health without raw secrets.</td></tr>
 <tr><td><code>get_homekit_status</code></td><td>Administrator</td><td>Inspect sanitized Apple HomeKit export settings, revision, Bonjour mDNS health, and per-camera status (no PIN/QR).</td></tr>
@@ -3381,7 +3382,7 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </tbody>
 </table>
 </div>
-<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-8"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-8">Opt-in KeepPeek configuration and device control write tools (8)</a></h3>
+<h3 id="opt-in-keeppeek-configuration-and-device-control-write-tools-18"><a class="header" href="#opt-in-keeppeek-configuration-and-device-control-write-tools-18">Opt-in KeepPeek configuration and device control write tools (18)</a></h3>
 <p>Configuration and live camera control write tools require <code>[mcp].allow_writes = true</code>, an <strong>Administrator</strong> credential (or trusted-local Administrator access), and neither <code>--read-only</code> nor <code>X-KeepPeek-MCP-Read-Only: true</code>:</p>
 <div class="table-wrapper">
 <table>
@@ -3390,8 +3391,18 @@ keeppeek secret remove &lt;KEY&gt; [--config &lt;PATH&gt;]
 </thead>
 <tbody>
 <tr><td><code>apply_configuration_plan</code></td><td>Administrator</td><td>Apply a previously reviewed <code>plan_configuration_change</code> plan with revision guard.</td></tr>
-<tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
-<tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime storage, retention, or listener settings (always requires <code>expected_configuration_revision</code>).</td></tr>
+<tr><td><code>apply_config_patch</code></td><td>Administrator</td><td>Atomically apply a previously reviewed <code>plan_config_patch</code> plan when <code>expected_configuration_revision</code> still matches.</td></tr>
+<tr><td><code>manage_camera</code></td><td>Administrator</td><td>Add, update, or remove a camera by IP address (including <code>tapo</code>, <code>events</code>, audio, and <code>name</code>) using <code>{secret:KEY}</code> or <code>{secret:KEY|url}</code> references only.</td></tr>
+<tr><td><code>update_runtime_configuration</code></td><td>Administrator</td><td>Update runtime host, port, or storage settings (<code>profile</code>, <code>short_term_max_bytes</code>, limits) and sync <code>named_volumes</code> and catalog volume bindings.</td></tr>
+<tr><td><code>manage_storage_volumes</code></td><td>Administrator</td><td>Configure <code>[[storage.named_volumes.volumes]]</code>, placement rules, and <code>[storage.archive]</code> with <code>{secret:KEY}</code> credential validation.</td></tr>
+<tr><td><code>manage_notification_rule</code></td><td>Administrator</td><td>List, draft, publish, enable, disable, or delete <code>[[notifications.rules]]</code> with <code>{secret:KEY}</code> validation on non-browser destinations.</td></tr>
+<tr><td><code>manage_mqtt_forwarder</code></td><td>Administrator</td><td>Configure <code>[event_forwarder.mqtt]</code> broker, topic, QoS, outbox, Home Assistant discovery, and <code>{secret:KEY}</code> password references.</td></tr>
+<tr><td><code>manage_camera_ingest</code></td><td>Administrator</td><td>Configure <code>[camera_ingest.ftp]</code>, <code>[camera_ingest.smtp]</code>, and <code>[[camera_ingest.sources]]</code> (<code>password</code> requires <code>{secret:KEY}</code>).</td></tr>
+<tr><td><code>manage_privacy</code></td><td>Administrator</td><td>Configure <code>[privacy]</code> default and per-camera schedules and reload live privacy policy.</td></tr>
+<tr><td><code>manage_peek_layouts</code></td><td>Administrator</td><td>Read or replace <code>[peek_layouts]</code> shared and per-user dashboard layouts with revision checks.</td></tr>
+<tr><td><code>manage_configuration_template</code></td><td>Administrator</td><td>List, create, update, or delete reusable camera configuration templates.</td></tr>
+<tr><td><code>update_system_settings</code></td><td>Administrator</td><td>Update non-secret system sections (<code>[server]</code>, <code>[webrtc]</code>, <code>[analytics]</code>, <code>[battery_wake]</code>, <code>[cloud_notifications]</code> booleans, <code>[direct_card]</code>, <code>[logging].service</code>, <code>[operational_events]</code>, <code>[remote_relay]</code> <code>enabled</code>/<code>keepalive_secs</code>, <code>[sharing]</code>, <code>[updates]</code>, <code>[usage_reporting]</code>, <code>[access]</code> with loopback anti-lockout, and non-privilege <code>[mcp]</code> limits).</td></tr>
+<tr><td><code>restart_server</code></td><td>Administrator</td><td>Request a clean supervised restart (<code>confirm: true</code>) when <code>restart_required</code> is <code>true</code> and KeepPeek runs under <code>keeppeek-supervisor</code>.</td></tr>
 <tr><td><code>manage_homekit</code></td><td>Administrator</td><td>Configure Apple HomeKit export (<code>expected_revision</code>) or reset a camera’s pairings (<code>confirm: true</code>) without returning setup codes or QR payloads.</td></tr>
 <tr><td><code>set_runtime_profile</code></td><td>Administrator</td><td>Activate or update runtime profile selection.</td></tr>
 <tr><td><code>set_logging_filter</code></td><td>Administrator</td><td>Update the live diagnostic log filter atomically (bounded to 512 bytes).</td></tr>
