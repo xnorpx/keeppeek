@@ -39,6 +39,7 @@ pub(super) fn plan(
         plan: plan.clone(),
         candidate,
         target_ids: Vec::new(),
+        privacy_only: false,
     });
     Ok(plan)
 }

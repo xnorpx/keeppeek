@@ -30,6 +30,7 @@ struct StoredPlan {
     plan: proto::ConfigurationPlan,
     candidate: toml::Table,
     target_ids: Vec<String>,
+    privacy_only: bool,
 }
 
 #[derive(Clone)]
@@ -384,7 +385,12 @@ fn plan_camera_change(
         apply_semantics,
         requires_administrator_confirmation: false,
     };
-    retain_camera_plan(state, plan, candidate, &targets)
+    let privacy_only = matches!(
+        change,
+        proto::configuration_change::Change::Privacy(_)
+            | proto::configuration_change::Change::PrivacyDefaults(_)
+    );
+    retain_camera_plan(state, plan, candidate, &targets, privacy_only)
 }
 
 fn candidate_is_valid(
@@ -410,6 +416,7 @@ fn retain_camera_plan(
     plan: proto::ConfigurationPlan,
     candidate: toml::Table,
     targets: &[LoadedCameraConfiguration],
+    privacy_only: bool,
 ) -> Result<proto::ConfigurationPlan, ControlCommandError> {
     if configuration_response_bytes(proto::configuration_result::Result::Plan(plan.clone()))
         > MAXIMUM_CONFIGURATION_RESPONSE_BYTES
@@ -431,6 +438,7 @@ fn retain_camera_plan(
                 .iter()
                 .map(|camera| camera.config.ip.to_string())
                 .collect(),
+            privacy_only,
         });
     }
     Ok(plan)
@@ -519,10 +527,14 @@ fn apply_configuration_plan_as(
     } else {
         commit_preserving_plan(state, actor, &candidate)?;
     }
+    let enforce_privacy = stored.privacy_only;
     let result = activate_committed_plan(state, &stored, &candidate.path);
     drop(configuration_update);
     super::expire_api_sessions(state);
     if result.is_ok() {
+        if enforce_privacy {
+            state.enforce_privacy_transitions();
+        }
         state.bump_capabilities_revision();
     }
     result
@@ -640,6 +652,9 @@ fn activate_committed_plan(
                 proto::ConfigurationActivationStatus::Failed,
                 Some("The committed camera could not be loaded for activation.".to_owned()),
             ),
+            Some(_) if stored.privacy_only => {
+                (proto::ConfigurationActivationStatus::Applied, None)
+            }
             Some(_) if state.camera_runtime.is_none() => (
                 proto::ConfigurationActivationStatus::RestartRequired,
                 Some(
@@ -4061,7 +4076,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
 
         let snapshot = configuration_snapshot(&state).unwrap();
 
@@ -4170,6 +4185,97 @@ mod tests {
         assert_eq!(
             root["privacy"]["cameras"]["192.0.2.10"]["timezone"].as_str(),
             Some("UTC")
+        );
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn privacy_only_plan_with_disconnected_camera_skips_restart_and_session_grace() {
+        let directory = std::env::temp_dir().join(format!(
+            "keeppeek-privacy-only-activation-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+                [cameras.front]
+                ip = "192.0.2.10"
+            "#,
+        )
+        .unwrap();
+        let state = ServerState::empty().with_camera_config_path(config_path);
+        let revision = configuration_snapshot(&state)
+            .unwrap()
+            .configuration_revision;
+        let schedule = proto::PrivacySchedule {
+            enabled: true,
+            timezone: "UTC".to_owned(),
+            windows: vec![
+                proto::PrivacyWindow {
+                    weekdays: vec![1, 2, 3, 4, 5, 6, 7],
+                    start: "00:00".to_owned(),
+                    end: "12:00".to_owned(),
+                },
+                proto::PrivacyWindow {
+                    weekdays: vec![1, 2, 3, 4, 5, 6, 7],
+                    start: "12:00".to_owned(),
+                    end: "00:00".to_owned(),
+                },
+            ],
+            temporary_override: None,
+            keep_camera_connected: Some(false),
+        };
+        let plan = plan_configuration_change(
+            &state,
+            proto::PlanConfigurationChange {
+                expected_configuration_revision: revision.clone(),
+                targets: Some(proto::ConfigurationTargetSelector {
+                    selection: Some(proto::configuration_target_selector::Selection::CameraIds(
+                        proto::CameraIdList {
+                            camera_ids: vec!["192.0.2.10".to_owned()],
+                        },
+                    )),
+                }),
+                change: Some(proto::ConfigurationChange {
+                    change: Some(proto::configuration_change::Change::Privacy(
+                        proto::PrivacyConfigurationPatch {
+                            schedule: Some(proto::PrivacyScheduleUpdate {
+                                value: Some(proto::privacy_schedule_update::Value::Set(schedule)),
+                            }),
+                        },
+                    )),
+                }),
+            },
+        )
+        .unwrap();
+        assert!(plan.valid, "privacy plan issues: {:?}", plan.issues);
+
+        let applied = apply_configuration_plan(
+            &state,
+            proto::ApplyConfigurationPlan {
+                plan_id: plan.plan_id,
+                expected_configuration_revision: revision,
+                administrator_confirmation: None,
+            },
+        )
+        .unwrap();
+        assert!(applied.configuration_committed);
+        assert_eq!(applied.activations.len(), 1);
+        assert_eq!(
+            applied.activations[0].status,
+            proto::ConfigurationActivationStatus::Applied as i32
+        );
+        let ip: IpAddr = "192.0.2.10".parse().unwrap();
+        assert!(!state.health.in_session_grace(ip));
+        assert!(
+            state
+                .privacy
+                .decision("192.0.2.10", chrono::Utc::now())
+                .unwrap()
+                .0
         );
 
         std::fs::remove_dir_all(directory).unwrap();
@@ -4779,7 +4885,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
         std::fs::create_dir_all(&directory).unwrap();
         let config_path = directory.join("config.toml");
         std::fs::write(&config_path, "host = \"127.0.0.1\"\n").unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -4860,7 +4966,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             b"OLD_USERNAME = \"old-operator\"\nNEW_USERNAME = \"new-operator\"\n",
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -4916,7 +5022,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -4970,7 +5076,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             "#,
         )
         .unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let revision = current_configuration_revision(&state).unwrap();
 
         let plan = plan_configuration_change(
@@ -5055,7 +5161,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             }
         }
         persist_templates(&config_path, &templates).unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let snapshot = configuration_snapshot(&state).unwrap();
         let mut page_token = String::new();
         let mut camera_count = 0;
@@ -5239,7 +5345,7 @@ redirect_uri = "https://keeppeek.example/auth/callback"
             .unwrap();
         }
         config::write_private_file(&config_path, source.as_bytes()).unwrap();
-        let state = ServerState::empty().with_camera_config_path(config_path);
+        let state = ServerState::empty().with_camera_config_path(config_path.clone());
         let revision = current_configuration_revision(&state).unwrap();
         let plan_request = || proto::PlanConfigurationChange {
             expected_configuration_revision: revision.clone(),
