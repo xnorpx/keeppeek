@@ -53,6 +53,7 @@ struct TapoHoldState {
     angle_deg: u16,
     deadline: Instant,
     wakeup_seq: u64,
+    needs_stop_before_step: bool,
 }
 
 struct TapoHoldShared {
@@ -82,6 +83,7 @@ impl TapoPtzHold {
                 angle_deg,
                 deadline: Instant::now() + max_hold,
                 wakeup_seq: 0,
+                needs_stop_before_step: false,
             }),
         });
         let worker_shared = Arc::clone(&shared);
@@ -106,6 +108,7 @@ impl TapoPtzHold {
         state.deadline = Instant::now() + max_hold;
         if state.angle_deg != angle_deg {
             state.angle_deg = angle_deg;
+            state.needs_stop_before_step = true;
             state.wakeup_seq = state.wakeup_seq.wrapping_add(1);
             self.shared.cv.notify_all();
         }
@@ -150,7 +153,7 @@ fn run_tapo_hold_loop(
     let step_interval = Duration::from_millis(step_ms.clamp(50, 10_000));
     let mut seen_seq = 0u64;
     for _ in 0..TAPO_PTZ_STEPS_MAX {
-        let (angle_deg, remaining) = {
+        let (angle_deg, remaining, needs_stop) = {
             let mut guard = shared
                 .lock
                 .lock()
@@ -175,14 +178,20 @@ fn run_tapo_hold_loop(
                 return;
             }
             seen_seq = guard.wakeup_seq;
+            let needs_stop = guard.needs_stop_before_step;
+            guard.needs_stop_before_step = false;
             (
                 guard.angle_deg,
                 guard.deadline.saturating_duration_since(Instant::now()),
+                needs_stop,
             )
         };
         if remaining.is_zero() {
             let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
             return;
+        }
+        if needs_stop {
+            let _ = super::tapo_motor_stop(&camera, child_id.as_deref());
         }
         if let Err(err) = super::tapo_move_step(&camera, angle_deg, child_id.as_deref()) {
             if !err.message.contains("privacy mode") {
