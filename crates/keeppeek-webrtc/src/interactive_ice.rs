@@ -3,6 +3,7 @@
 //! Runs inside the existing per-session `polling::Poller` thread with zero extra threads.
 //! Direct HTTP sessions (`POST /create` / `POST /delete`) continue using ICE Lite untouched.
 
+use crate::{PolledSocket, udp_mux::MuxSession};
 use keeppeek_ice_client::{
     StunDiscoveryClient, TcpFrame, TcpFramer, TurnClient, TurnConfig, TurnInputResult, TurnState,
     TurnTransport, is_channel_data, is_stun_message,
@@ -10,7 +11,7 @@ use keeppeek_ice_client::{
 use polling::{Event as PollEvent, Poller};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use str0m::Candidate;
@@ -31,6 +32,14 @@ pub fn validate_turn_uri_ssrf(
     uri: &str,
     allow_private_for_tests: bool,
 ) -> anyhow::Result<SocketAddr> {
+    validate_ice_uri_ssrf(uri, allow_private_for_tests, false)
+}
+
+fn validate_ice_uri_ssrf(
+    uri: &str,
+    allow_private_for_tests: bool,
+    prefer_ipv4: bool,
+) -> anyhow::Result<SocketAddr> {
     let trimmed = uri.trim();
     let lower = trimmed.to_ascii_lowercase();
     let (scheme_len, default_port) = if lower.starts_with("turns:") {
@@ -46,19 +55,25 @@ pub fn validate_turn_uri_ssrf(
         SocketAddr::new(ip, default_port)
     } else if let Ok(sock) = host_port.parse::<SocketAddr>() {
         sock
-    } else if let Some((host, port_str)) = host_port.rsplit_once(':') {
-        let port = port_str.parse::<u16>().unwrap_or(default_port);
-        let host = host.trim_matches(|c| c == '[' || c == ']');
-        (host, port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
     } else {
-        let host = host_port.trim_matches(|c| c == '[' || c == ']');
-        (host, default_port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
+        let (host, port) = if let Some((h, p)) = host_port.rsplit_once(':')
+            && let Ok(parsed_port) = p.parse::<u16>()
+        {
+            (h.trim_matches(|c| c == '[' || c == ']'), parsed_port)
+        } else {
+            (
+                host_port.trim_matches(|c| c == '[' || c == ']'),
+                default_port,
+            )
+        };
+        let resolved: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+        let chosen = if prefer_ipv4 {
+            resolved.iter().copied().find(SocketAddr::is_ipv4)
+        } else {
+            None
+        }
+        .or_else(|| resolved.first().copied());
+        chosen.ok_or_else(|| anyhow::anyhow!("ICE server host did not resolve"))?
     };
     if !allow_private_for_tests && is_disallowed_relay_ip(addr.ip()) {
         anyhow::bail!("ICE server IP {} is blocked by SSRF guard", addr.ip());
@@ -96,6 +111,9 @@ fn is_disallowed_relay_ip(ip: IpAddr) -> bool {
 /// Poller key for the optional non-blocking TURN TCP socket.
 pub const TURN_TCP_EVENT_KEY: usize = 2;
 
+/// Poller key for the optional per-session non-blocking TURN UDP socket.
+pub const TURN_UDP_EVENT_KEY: usize = 3;
+
 /// Maximum buffered bytes in the TURN TCP write queue before dropping RTP packets.
 pub const TURN_TCP_TX_CAP_BYTES: usize = 256 * 1024;
 
@@ -103,6 +121,8 @@ pub const TURN_TCP_TX_CAP_BYTES: usize = 256 * 1024;
 pub const INTERACTIVE_ICE_MTU: usize = 1180;
 
 const TURN_TCP_READ_BUF_BYTES: usize = 8 * 1024;
+const TURN_UDP_READ_BUF_BYTES: usize = 2_048;
+const MAX_TURN_UDP_DATAGRAMS_PER_WAKE: usize = 256;
 const MAX_STUN_CLIENTS: usize = 4;
 
 /// Transport mode selected for an API WebRTC session.
@@ -223,11 +243,15 @@ fn is_droppable_turn_frame(frame: &[u8]) -> bool {
 /// Per-session state driving STUN discovery, TURN-UDP, and TURN-TCP allocations.
 pub struct InteractiveIceRuntime {
     local_base_addr: SocketAddr,
+    known_srflx: Option<SocketAddr>,
     sink: IceCandidateSink,
     stun_clients: Vec<StunDiscoveryClient>,
     turn_udp: Option<TurnClient>,
+    turn_udp_socket: Option<PolledSocket>,
+    turn_udp_read_buf: Vec<u8>,
     turn_tcp: Option<TurnClient>,
     turn_tcp_stream: Option<TcpStream>,
+    turn_tcp_poller: Arc<Poller>,
     turn_tcp_framer: TcpFramer,
     turn_tcp_tx: BoundedTcpTxRing,
     turn_tcp_read_buf: Vec<u8>,
@@ -238,33 +262,45 @@ pub struct InteractiveIceRuntime {
     started_at: Instant,
 }
 
+impl Drop for InteractiveIceRuntime {
+    fn drop(&mut self) {
+        if let Some(stream) = self.turn_tcp_stream.take() {
+            let _ = self.turn_tcp_poller.delete(&stream);
+        }
+        // `PolledSocket::drop` deregisters `turn_udp_socket` automatically.
+    }
+}
+
 impl InteractiveIceRuntime {
     /// Initializes STUN/TURN clients from `ice_servers` after SSRF validation.
     pub(crate) fn new(
         local_base_addr: SocketAddr,
+        known_srflx: Option<SocketAddr>,
         ice_servers: &[IceServerConfig],
         sink: IceCandidateSink,
         allow_private_for_tests: bool,
-        poller: &Poller,
+        poller: &Arc<Poller>,
         now: Instant,
     ) -> Self {
         let mut stun_clients = Vec::new();
         let mut turn_udp = None;
+        let mut turn_udp_socket = None;
         let mut turn_tcp = None;
         let mut turn_tcp_stream = None;
-        let mut seed_counter = 1u32;
 
         for server in ice_servers {
             for raw_url in &server.urls {
                 let lower = raw_url.trim().to_ascii_lowercase();
-                let Ok(addr) = validate_turn_uri_ssrf(raw_url, allow_private_for_tests) else {
+                let is_stun = lower.starts_with("stun:");
+                // UdpMux is IPv4-only, so resolve STUN discovery hosts to IPv4 when available.
+                let Ok(addr) = validate_ice_uri_ssrf(raw_url, allow_private_for_tests, is_stun)
+                else {
                     tracing::warn!(uri = %raw_url, "rejected ICE server URI by SSRF guard");
                     continue;
                 };
-                if lower.starts_with("stun:") && stun_clients.len() < MAX_STUN_CLIENTS {
+                if is_stun && addr.is_ipv4() && stun_clients.len() < MAX_STUN_CLIENTS {
                     let mut tx_id = [0u8; 12];
-                    tx_id[..4].copy_from_slice(&seed_counter.to_be_bytes());
-                    seed_counter = seed_counter.wrapping_add(1);
+                    rand::fill(&mut tx_id);
                     let mut client = StunDiscoveryClient::new(addr, tx_id);
                     client.start(now);
                     stun_clients.push(client);
@@ -275,8 +311,12 @@ impl InteractiveIceRuntime {
                     let wants_tcp = lower.contains("transport=tcp");
                     if wants_tcp && turn_tcp.is_none() {
                         if let Ok(stream) = connect_nonblocking_turn_tcp(addr) {
+                            // SAFETY: `InteractiveIceRuntime` owns `turn_tcp_stream` and deletes
+                            // it from `turn_tcp_poller` in `shutdown()` or `Drop` before drop.
                             let _ =
                                 unsafe { poller.add(&stream, PollEvent::all(TURN_TCP_EVENT_KEY)) };
+                            let mut seed = [0u8; 4];
+                            rand::fill(&mut seed);
                             let mut client = TurnClient::new(
                                 TurnConfig {
                                     server_addr: addr,
@@ -285,39 +325,54 @@ impl InteractiveIceRuntime {
                                     password: pass.clone(),
                                     allow_sha256: true,
                                 },
-                                seed_counter.to_be_bytes(),
+                                seed,
                             );
-                            seed_counter = seed_counter.wrapping_add(1);
                             client.start(now);
                             turn_tcp = Some(client);
                             turn_tcp_stream = Some(stream);
                         }
                     } else if !wants_tcp && turn_udp.is_none() {
-                        let mut client = TurnClient::new(
-                            TurnConfig {
-                                server_addr: addr,
-                                transport: TurnTransport::Udp,
-                                username: user.clone(),
-                                password: pass.clone(),
-                                allow_sha256: true,
-                            },
-                            seed_counter.to_be_bytes(),
-                        );
-                        seed_counter = seed_counter.wrapping_add(1);
-                        client.start(now);
-                        turn_udp = Some(client);
+                        // TURN allocates per client 5-tuple (RFC 8656), so each session needs
+                        // its own ephemeral UDP socket instead of sharing the muxed port.
+                        if let Ok(polled) = bind_turn_udp_socket(addr, Arc::clone(poller)) {
+                            let mut seed = [0u8; 4];
+                            rand::fill(&mut seed);
+                            let mut client = TurnClient::new(
+                                TurnConfig {
+                                    server_addr: addr,
+                                    transport: TurnTransport::Udp,
+                                    username: user.clone(),
+                                    password: pass.clone(),
+                                    allow_sha256: true,
+                                },
+                                seed,
+                            );
+                            client.start(now);
+                            turn_udp = Some(client);
+                            turn_udp_socket = Some(polled);
+                        }
                     }
                 }
             }
         }
 
+        let turn_udp_read_buf = if turn_udp_socket.is_some() {
+            vec![0u8; TURN_UDP_READ_BUF_BYTES]
+        } else {
+            Vec::new()
+        };
+
         Self {
             local_base_addr,
+            known_srflx,
             sink,
             stun_clients,
             turn_udp,
+            turn_udp_socket,
+            turn_udp_read_buf,
             turn_tcp,
             turn_tcp_stream,
+            turn_tcp_poller: Arc::clone(poller),
             turn_tcp_framer: TcpFramer::new(),
             turn_tcp_tx: BoundedTcpTxRing::new(TURN_TCP_TX_CAP_BYTES),
             turn_tcp_read_buf: vec![0u8; TURN_TCP_READ_BUF_BYTES],
@@ -330,15 +385,15 @@ impl InteractiveIceRuntime {
     }
 
     /// Emits queued STUN and TURN-UDP datagrams and flushes TURN-TCP frames.
-    pub(crate) fn flush_outputs(&mut self, udp: &UdpSocket, poller: &Poller) {
+    pub(crate) fn flush_outputs(&mut self, mux: &MuxSession, poller: &Poller) {
         for client in &mut self.stun_clients {
             while let Some(out) = client.poll_output() {
-                let _ = udp.send_to(&out.data, out.destination);
+                let _ = mux.send_stun_discovery(&out.data, out.destination);
             }
         }
-        if let Some(turn) = &mut self.turn_udp {
+        if let (Some(turn), Some(sock)) = (&mut self.turn_udp, &self.turn_udp_socket) {
             while let Some(out) = turn.poll_output() {
-                let _ = udp.send_to(&out.data, out.destination);
+                let _ = sock.socket().send_to(&out.data, out.destination);
             }
         }
         if let Some(turn) = &mut self.turn_tcp {
@@ -357,16 +412,15 @@ impl InteractiveIceRuntime {
         source: SocketAddr,
         destination: SocketAddr,
         payload: &[u8],
-        udp: &UdpSocket,
         poller: &Poller,
         now: Instant,
     ) -> bool {
-        if let Some(turn) = &mut self.turn_udp
+        if let (Some(turn), Some(sock)) = (&mut self.turn_udp, &self.turn_udp_socket)
             && turn.relay_addr() == Some(source)
         {
             if turn.send_to_peer(now, destination, payload).is_ok() {
                 while let Some(out) = turn.poll_output() {
-                    let _ = udp.send_to(&out.data, out.destination);
+                    let _ = sock.socket().send_to(&out.data, out.destination);
                 }
             }
             return true;
@@ -386,21 +440,12 @@ impl InteractiveIceRuntime {
         false
     }
 
-    /// Demuxes an inbound UDP datagram before `rtc.handle_input()`.
+    /// Handles STUN discovery responses arriving on the shared multiplexed UDP socket.
     ///
-    /// Returns `Ok(Some((peer_source, relay_destination, payload)))` when TURN unwrapped peer data,
-    /// `Ok(None)` when consumed as STUN/TURN control, or `Err(())` when it is not STUN/TURN client traffic.
-    pub(crate) fn handle_udp_packet(
-        &mut self,
-        packet: &[u8],
-        rtc: &mut str0m::Rtc,
-        now: Instant,
-    ) -> Result<Option<(SocketAddr, SocketAddr, Vec<u8>)>, ()> {
-        let Some(&first) = packet.first() else {
-            return Err(());
-        };
-        if !is_channel_data(first) && !is_stun_message(packet) {
-            return Err(());
+    /// Returns `true` when consumed by a STUN discovery client.
+    pub(crate) fn handle_stun_packet(&mut self, packet: &[u8], rtc: &mut str0m::Rtc) -> bool {
+        if !is_stun_message(packet) {
+            return false;
         }
         for stun in &mut self.stun_clients {
             if stun.handle_packet(packet) {
@@ -408,17 +453,47 @@ impl InteractiveIceRuntime {
                     && !self.emitted_srflx
                 {
                     self.emitted_srflx = true;
-                    if let Ok(cand) =
-                        Candidate::server_reflexive(mapped, self.local_base_addr, "udp")
+                    if self.known_srflx != Some(mapped)
+                        && let Ok(cand) =
+                            Candidate::server_reflexive(mapped, self.local_base_addr, "udp")
                     {
                         let _ = rtc.add_local_candidate(cand.clone());
                         (self.sink)(Some(cand));
                     }
                 }
-                return Ok(None);
+                return true;
             }
         }
-        if let Some(turn) = &mut self.turn_udp {
+        false
+    }
+
+    /// Drains readable datagrams from the per-session TURN UDP socket and returns peer packets.
+    pub(crate) fn handle_turn_udp_event(
+        &mut self,
+        rtc: &mut str0m::Rtc,
+        poller: &Poller,
+        now: Instant,
+    ) -> Vec<(SocketAddr, SocketAddr, Vec<u8>)> {
+        let mut peer_packets = Vec::new();
+        let (Some(turn), Some(sock)) = (&mut self.turn_udp, &self.turn_udp_socket) else {
+            return peer_packets;
+        };
+        assert_eq!(
+            self.turn_udp_read_buf.len(),
+            TURN_UDP_READ_BUF_BYTES,
+            "TURN UDP receive buffer length invariant violated"
+        );
+        for _ in 0..MAX_TURN_UDP_DATAGRAMS_PER_WAKE {
+            let len = match sock.socket().recv_from(&mut self.turn_udp_read_buf) {
+                Ok((len, _)) => len,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) if is_transient_turn_udp_error(&error) => continue,
+                Err(error) => {
+                    tracing::debug!(%error, "TURN UDP read failed");
+                    break;
+                }
+            };
+            let packet = &self.turn_udp_read_buf[..len];
             let relay_opt = turn.relay_addr();
             match turn.handle_packet(now, packet) {
                 TurnInputResult::Allocated { relay_addr, .. } => {
@@ -431,17 +506,22 @@ impl InteractiveIceRuntime {
                             (self.sink)(Some(cand));
                         }
                     }
-                    return Ok(None);
                 }
                 TurnInputResult::Data { peer, payload } => {
                     let dest = relay_opt.unwrap_or(self.local_base_addr);
-                    return Ok(Some((peer, dest, payload)));
+                    peer_packets.push((peer, dest, payload));
                 }
                 TurnInputResult::NotTurn => {}
-                _ => return Ok(None),
+                _ => {}
             }
         }
-        Err(())
+        while let Some(out) = turn.poll_output() {
+            let _ = sock.socket().send_to(&out.data, out.destination);
+        }
+        if !poller.supports_level() {
+            let _ = poller.modify(sock.socket(), PollEvent::readable(TURN_UDP_EVENT_KEY));
+        }
+        peer_packets
     }
 
     /// Drains readable bytes from the TURN TCP socket and returns unwrapped peer packets.
@@ -530,7 +610,7 @@ impl InteractiveIceRuntime {
     }
 
     /// Advances STUN/TURN timers and emits `ice_end` once gathering completes or times out.
-    pub(crate) fn handle_timeout(&mut self, udp: &UdpSocket, poller: &Poller, now: Instant) {
+    pub(crate) fn handle_timeout(&mut self, mux: &MuxSession, poller: &Poller, now: Instant) {
         for stun in &mut self.stun_clients {
             stun.handle_timeout(now);
         }
@@ -540,7 +620,7 @@ impl InteractiveIceRuntime {
         if let Some(turn) = &mut self.turn_tcp {
             turn.handle_timeout(now);
         }
-        self.flush_outputs(udp, poller);
+        self.flush_outputs(mux, poller);
         if !self.end_emitted && self.is_gathering_done(now) {
             self.end_emitted = true;
             (self.sink)(None);
@@ -573,12 +653,13 @@ impl InteractiveIceRuntime {
     }
 
     /// Sends `Refresh(0)` for active TURN allocations during session shutdown.
-    pub(crate) fn shutdown(&mut self, udp: &UdpSocket, poller: &Poller, now: Instant) {
-        if let Some(turn) = &mut self.turn_udp {
+    pub(crate) fn shutdown(&mut self, poller: &Poller, now: Instant) {
+        if let (Some(turn), Some(sock)) = (&mut self.turn_udp, self.turn_udp_socket.take()) {
             turn.close(now);
             while let Some(out) = turn.poll_output() {
-                let _ = udp.send_to(&out.data, out.destination);
+                let _ = sock.socket().send_to(&out.data, out.destination);
             }
+            let _ = sock.delete();
         }
         if let Some(turn) = &mut self.turn_tcp {
             turn.close(now);
@@ -627,6 +708,35 @@ impl InteractiveIceRuntime {
             let _ = poller.modify(stream, interest);
         }
     }
+}
+
+fn is_transient_turn_udp_error(error: &std::io::Error) -> bool {
+    let transient_kind = matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
+    );
+    #[cfg(windows)]
+    {
+        transient_kind || error.raw_os_error() == Some(10_040)
+    }
+    #[cfg(not(windows))]
+    {
+        transient_kind
+    }
+}
+
+fn bind_turn_udp_socket(
+    target_addr: SocketAddr,
+    poller: Arc<Poller>,
+) -> std::io::Result<PolledSocket> {
+    let bind_addr: SocketAddr = if target_addr.is_ipv6() {
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+    } else {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    };
+    let socket = UdpSocket::bind(bind_addr)?;
+    crate::configure_webrtc_udp_socket(&socket)?;
+    PolledSocket::register(socket, poller, TURN_UDP_EVENT_KEY)
 }
 
 fn connect_nonblocking_turn_tcp(addr: SocketAddr) -> std::io::Result<TcpStream> {

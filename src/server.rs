@@ -156,6 +156,9 @@ mod stored_read;
 mod worker_metrics;
 use stored_read::StoredReadRange;
 mod mcp_access;
+mod mcp_config_domains;
+mod mcp_config_patch;
+pub mod mcp_config_policy;
 mod runtime_configuration;
 mod saved_searches;
 mod session_lifecycle;
@@ -287,6 +290,7 @@ struct EventPageToken {
 struct CameraSettingsUpdate {
     #[serde(default)]
     expected_configuration_revision: String,
+    name: Option<Option<String>>,
     display_name: Option<Option<String>>,
     manufacturer: Option<Option<String>>,
     username: Option<String>,
@@ -300,6 +304,7 @@ struct CameraSettingsUpdate {
     uid: Option<Option<String>>,
     backend: Option<CameraBackend>,
     transport: Option<CameraTransport>,
+    events: Option<Option<crate::cameras::events::EventConfig>>,
     record_generic_motion_events: Option<bool>,
     recording_mode: Option<CameraRecordingMode>,
     event_recording_duration_secs: Option<u64>,
@@ -307,6 +312,7 @@ struct CameraSettingsUpdate {
     event_recording_stream: Option<crate::cameras::EventRecordingStream>,
     recorded_audio: Option<crate::cameras::RecordedAudioSettings>,
     live_audio: Option<crate::cameras::LiveAudioSettings>,
+    tapo: Option<Option<crate::cameras::tapo::TapoCameraConfig>>,
 }
 
 #[derive(Deserialize)]
@@ -433,6 +439,7 @@ struct CameraControl {
 struct RestartControl {
     shutdown: Shutdown,
     restart: Restart,
+    supervised: bool,
 }
 
 struct ServerControlHandler {
@@ -9375,6 +9382,7 @@ fn camera_settings_update_from_proto(
             .recorded_audio
             .map(recorded_audio_settings::from_proto)
             .transpose()?,
+        ..CameraSettingsUpdate::default()
     })
 }
 
@@ -11445,7 +11453,25 @@ impl ServerState {
     }
 
     pub fn with_restart_control(mut self, shutdown: Shutdown, restart: Restart) -> Self {
-        self.restart_control = Some(RestartControl { shutdown, restart });
+        self.restart_control = Some(RestartControl {
+            shutdown,
+            restart,
+            supervised: keeppeek_supervisor::is_supervised_process(),
+        });
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_supervised_restart_for_test(
+        mut self,
+        shutdown: Shutdown,
+        restart: Restart,
+    ) -> Self {
+        self.restart_control = Some(RestartControl {
+            shutdown,
+            restart,
+            supervised: true,
+        });
         self
     }
 
@@ -15183,9 +15209,19 @@ fn probe_storage_paths(next: &StorageConfig) -> Result<(), ControlCommandError> 
     Ok(())
 }
 
+#[cfg(test)]
 fn save_runtime_settings(
     update: RuntimeSettingsUpdate,
     state: &ServerState,
+) -> Result<RuntimeSettingsUpdateResponse, ControlCommandError> {
+    save_runtime_settings_with_overrides(update, state, None, None)
+}
+
+fn save_runtime_settings_with_overrides(
+    update: RuntimeSettingsUpdate,
+    state: &ServerState,
+    profile_override: Option<Option<config::StorageProfile>>,
+    short_term_max_bytes_override: Option<u64>,
 ) -> Result<RuntimeSettingsUpdateResponse, ControlCommandError> {
     let Some(config_path) = &state.camera_config_path else {
         return Err(ControlCommandError::new(
@@ -15329,8 +15365,14 @@ fn save_runtime_settings(
         || Path::new(&event_thumbnail_path) != state.storage_config.event_thumbnail_path)
         .then_some(event_thumbnail_path);
     let preserved = preserved_storage_settings(config_path)?;
-    let (profile, short_term_max_bytes) =
+    let (mut profile, mut short_term_max_bytes) =
         resolve_runtime_storage_profile(&preserved, &update.storage);
+    if let Some(explicit_profile) = profile_override {
+        profile = explicit_profile;
+    }
+    if let Some(explicit_max_bytes) = short_term_max_bytes_override {
+        short_term_max_bytes = explicit_max_bytes;
+    }
     let retention = match update.storage.retention {
         Some(Some(next)) => {
             next.validate().map_err(|error| {
@@ -15345,6 +15387,9 @@ fn save_runtime_settings(
         Some(None) => None,
         None => preserved.retention,
     };
+    let effective_named_volumes = preserved
+        .named_volumes
+        .or_else(|| state.storage_config.named_volumes.clone());
     let mut settings = Config {
         host,
         port: update.port,
@@ -15354,11 +15399,7 @@ fn save_runtime_settings(
             retention,
             medium_term_path: Some(medium_term_path),
             metadata: state.storage_config.metadata.clone(),
-            named_volumes: state
-                .storage_config
-                .metadata
-                .as_ref()
-                .and_then(|_| state.storage_config.named_volumes.clone()),
+            named_volumes: effective_named_volumes,
             long_term_path: Some(long_term_path),
             recording_catalog_path,
             event_thumbnail_path,
@@ -15477,6 +15518,7 @@ fn save_runtime_settings(
             ));
         }
     };
+    sync_catalog_volume_limits(state, saved.storage.named_volumes.as_ref());
     let camera_count = config::load_cameras(config_path)
         .map(|cameras| cameras.values().map(Vec::len).sum())
         .unwrap_or(state.config.camera_count);
@@ -15485,6 +15527,31 @@ fn save_runtime_settings(
         config: sanitized_config(&saved, &storage, camera_count, &state.camera_entries()),
         restart_required: true,
     })
+}
+
+fn sync_catalog_volume_limits(
+    state: &ServerState,
+    named_volumes: Option<&crate::storage::volumes::VolumeConfiguration>,
+) {
+    let (Some(catalog), Some(volumes)) = (state.catalog.as_ref(), named_volumes) else {
+        return;
+    };
+    for volume in &volumes.volumes {
+        let minimum_free_bytes = volume.minimum_free_bytes.max(volume.critical_free_bytes);
+        if let Err(error) =
+            catalog.volume_location(crate::storage::catalog::locations::Request::UpdateLimits {
+                volume: volume.id.to_string(),
+                limit_bytes: volume.capacity_bytes,
+                minimum_free_bytes,
+            })
+        {
+            tracing::warn!(
+                volume_id = %volume.id,
+                %error,
+                "failed to sync storage_volume_bindings limits in catalog"
+            );
+        }
+    }
 }
 
 fn sync_named_volumes_with_storage_limits(
@@ -15780,15 +15847,74 @@ fn save_camera_connection_settings(
             .as_ref()
             .and_then(|camera| camera.sub_rtsp_url.clone()),
     };
-    let mut config = CameraConfig {
-        events: existing_config
+    let clear_events = matches!(update.events, Some(None));
+    let events = match update.events {
+        Some(Some(next_events)) => {
+            next_events.validate(ip).map_err(|error| {
+                ControlCommandError::new(
+                    proto::ErrorCode::InvalidRequest,
+                    400,
+                    format!("invalid camera events configuration: {error}"),
+                )
+            })?;
+            next_events
+        }
+        Some(None) => crate::cameras::events::EventConfig::default(),
+        None => existing_config
             .as_ref()
             .map(|camera| camera.events.clone())
             .unwrap_or_default(),
-        ip,
-        name: existing_config
+    };
+    let name = match update.name {
+        Some(Some(raw_name)) => {
+            let trimmed = raw_name.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Some(None) => None,
+        None => existing_config
             .as_ref()
             .and_then(|camera| camera.name.clone()),
+    };
+    let submitted_tapo = update.tapo.clone();
+    let resolved_tapo = match update.tapo {
+        Some(Some(mut tapo)) => {
+            tapo.account_username = resolve_optional_setting_secret(
+                config_path,
+                "tapo.account_username",
+                tapo.account_username.map(Some),
+            )?
+            .flatten();
+            tapo.account_password = resolve_optional_setting_secret(
+                config_path,
+                "tapo.account_password",
+                tapo.account_password.map(Some),
+            )?
+            .flatten();
+            tapo.cloud_email = resolve_optional_setting_secret(
+                config_path,
+                "tapo.cloud_email",
+                tapo.cloud_email.map(Some),
+            )?
+            .flatten();
+            tapo.cloud_password = resolve_optional_setting_secret(
+                config_path,
+                "tapo.cloud_password",
+                tapo.cloud_password.map(Some),
+            )?
+            .flatten();
+            Some(tapo)
+        }
+        Some(None) => None,
+        None => existing_config.as_ref().and_then(|c| c.tapo.clone()),
+    };
+    let mut config = CameraConfig {
+        events,
+        ip,
+        name,
         display_name,
         manufacturer,
         username,
@@ -15867,7 +15993,7 @@ fn save_camera_connection_settings(
             update.recorded_audio,
             existing_config.as_ref(),
         )?,
-        tapo: existing_config.as_ref().and_then(|c| c.tapo.clone()),
+        tapo: resolved_tapo,
     };
     if config.event_pre_recording_duration_secs > 30 {
         return Err(ControlCommandError::new(
@@ -15903,6 +16029,28 @@ fn save_camera_connection_settings(
             *persisted = Some(reference);
         }
     }
+    if let Some(Some(raw_tapo)) = submitted_tapo
+        && let Some(persisted_tapo) = persisted_config.tapo.as_mut()
+    {
+        for (submitted, persisted) in [
+            (
+                raw_tapo.account_username,
+                &mut persisted_tapo.account_username,
+            ),
+            (
+                raw_tapo.account_password,
+                &mut persisted_tapo.account_password,
+            ),
+            (raw_tapo.cloud_email, &mut persisted_tapo.cloud_email),
+            (raw_tapo.cloud_password, &mut persisted_tapo.cloud_password),
+        ] {
+            if let Some(reference) =
+                submitted.filter(|value| config::contains_secret_reference(value))
+            {
+                *persisted = Some(reference);
+            }
+        }
+    }
     let persisted_name =
         config::upsert_camera(config_path, &persisted_config).map_err(|error| {
             ControlCommandError::new(
@@ -15911,6 +16059,15 @@ fn save_camera_connection_settings(
                 format!("unable to save camera configuration: {error}"),
             )
         })?;
+    if clear_events {
+        config::clear_camera_events(config_path, ip).map_err(|error| {
+            ControlCommandError::new(
+                proto::ErrorCode::Internal,
+                500,
+                format!("unable to clear camera events configuration: {error}"),
+            )
+        })?;
+    }
     sharing::refresh_sources(state, config_path)?;
     config.name = Some(persisted_name);
     let started_config = start_runtime_camera(state, &config, !is_new_camera, true);

@@ -49,6 +49,7 @@ pub(super) const fn only(update: &CameraSettingsUpdate) -> bool {
                 recorded_audio: _,
                 live_audio: _,
                 expected_configuration_revision: _,
+                name: None,
                 display_name: None,
                 manufacturer: None,
                 username: None,
@@ -60,11 +61,13 @@ pub(super) const fn only(update: &CameraSettingsUpdate) -> bool {
                 uid: None,
                 backend: None,
                 transport: None,
+                events: None,
                 record_generic_motion_events: None,
                 recording_mode: None,
                 event_recording_duration_secs: None,
                 event_pre_recording_duration_secs: None,
                 event_recording_stream: None,
+                tapo: None,
             }
         )
 }

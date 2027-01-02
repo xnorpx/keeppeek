@@ -1,7 +1,7 @@
 use super::{
     ControlCommandError, RuntimeSettingsUpdate, RuntimeSettingsUpdateResponse,
     RuntimeStorageSettingsUpdate, ServerState, current_config, normalize_storage_path,
-    proto_runtime_configuration_result, save_runtime_settings, storage_write_probe,
+    proto_runtime_configuration_result, save_runtime_settings_with_overrides, storage_write_probe,
 };
 use crate::{
     api::proto::{self, ok as control_ok, runtime_configuration_command},
@@ -40,6 +40,16 @@ pub(super) fn update_with_retention(
     state: &ServerState,
     update: proto::UpdateRuntimeConfiguration,
     retention: Option<Option<crate::storage::retention::settings::Settings>>,
+) -> Result<control_ok::Result, ControlCommandError> {
+    update_with_storage_overrides(state, update, retention, None, None)
+}
+
+pub(super) fn update_with_storage_overrides(
+    state: &ServerState,
+    update: proto::UpdateRuntimeConfiguration,
+    retention: Option<Option<crate::storage::retention::settings::Settings>>,
+    profile_override: Option<Option<config::StorageProfile>>,
+    short_term_max_bytes_override: Option<u64>,
 ) -> Result<control_ok::Result, ControlCommandError> {
     let port = u16::try_from(update.port).map_err(|_| {
         ControlCommandError::new(
@@ -115,7 +125,7 @@ pub(super) fn update_with_retention(
                 .map(Some)
         },
     )?;
-    let result = save_runtime_settings(
+    let result = save_runtime_settings_with_overrides(
         RuntimeSettingsUpdate {
             host: update.host,
             port,
@@ -157,6 +167,8 @@ pub(super) fn update_with_retention(
             move_existing_recordings: update.move_existing_recordings,
         },
         state,
+        profile_override,
+        short_term_max_bytes_override,
     )?;
     Ok(control_ok::Result::RuntimeConfigurationResult(
         proto_runtime_configuration_result(result),

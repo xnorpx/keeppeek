@@ -20,7 +20,11 @@
 	} from '$lib/grid-stream-scheduler';
 	import CameraPtzControl from '$lib/components/CameraPtzControl.svelte';
 	import LiveVideo from '$lib/components/LiveVideo.svelte';
-	import { presentCameraControl } from '$lib/camera-control';
+	import {
+		canToggleHardwareSleep,
+		hardwareSleepPrivacyPatch,
+		presentCameraControl
+	} from '$lib/camera-control';
 	import PeekCameraTile from '$lib/components/PeekCameraTile.svelte';
 	import PeekDashboardSwitcher from '$lib/components/PeekDashboardSwitcher.svelte';
 	import PeekWallSettings from '$lib/components/PeekWallSettings.svelte';
@@ -346,8 +350,15 @@
 			cameraHasAudioCapability(focusedCamera, cameraHealthById.get(focusedCamera.id) ?? null)
 	);
 	let focusAudioVisuallyMuted = $derived(focusedAudioMuted || focusedAudioAutoplayBlocked);
+	let togglingPrivacyCameraId = $state<string | null>(null);
 	let focusedPrivacyActive = $derived(
 		focusedCamera !== null && cameraHealthById.get(focusedCamera.id)?.privacy?.active === true
+	);
+	let focusedHardwareSleepAvailable = $derived(
+		administrator &&
+			focusedCamera !== null &&
+			!isBatteryCamera(focusedCamera.id) &&
+			canToggleHardwareSleep(focusedCamera, focusedPrivacyActive)
 	);
 	let focusedPtzControl = $derived(
 		focusedCamera
@@ -1291,6 +1302,38 @@
 		clearBatteryEventClip(cameraId, eventId);
 	}
 
+	async function toggleFocusedHardwareSleep(
+		targetCamera: CameraListItem,
+		sleep: boolean
+	): Promise<void> {
+		if (!administrator || togglingPrivacyCameraId !== null) return;
+		togglingPrivacyCameraId = targetCamera.id;
+		focusRuntimeNotice = null;
+		try {
+			const snapshot = await controlClient.getConfigurationSnapshot();
+			const plan = await controlClient.planConfigurationChange({
+				expected_configuration_revision: snapshot.configuration_revision,
+				targets: { mode: 'camera-ids', camera_ids: [targetCamera.id] },
+				change: { mode: 'privacy', patch: { schedule: hardwareSleepPrivacyPatch(sleep) } }
+			});
+			if (!plan.valid) {
+				throw new Error(
+					plan.issues
+						.map((issue) => issue.message)
+						.filter(Boolean)
+						.join(' ') || 'Privacy change is invalid.'
+				);
+			}
+			await controlClient.applyConfigurationPlan(plan.plan_id, plan.configuration_revision);
+			await refreshHealth();
+		} catch (cause) {
+			focusRuntimeNotice =
+				cause instanceof Error ? cause.message : 'Camera sleep state was not updated.';
+		} finally {
+			togglingPrivacyCameraId = null;
+		}
+	}
+
 	function toggleBatterySleep(cameraId: string): void {
 		if (!isBatteryCamera(cameraId)) return;
 		const nextPreference = isBatterySleepingOnWall(cameraId) ? 'live' : 'sleeping';
@@ -1754,13 +1797,50 @@
 						>
 							{#key focusedCamera.id}
 								{#if focusedPrivacyActive}
-									<div class="grid size-full place-items-center bg-surface px-6 text-center">
-										<div class="space-y-2">
-											<RadioIcon class="mx-auto size-6 text-primary-soft" />
-											<p class="text-lg font-semibold">Privacy active</p>
-											<p class="text-sm text-text-muted">
-												Server media delivery is blocked for this camera.
-											</p>
+									<div class="flex size-full flex-col overflow-hidden bg-surface">
+										<div class="z-20 flex shrink-0 flex-wrap items-center gap-2 p-2">
+											<button
+												type="button"
+												class="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+												onclick={closeFocus}
+											>
+												<ArrowLeftIcon class="size-3.5" />
+												Dashboard
+											</button>
+											<!-- eslint-disable svelte/no-navigation-without-resolve -->
+											<a
+												href={cameraHref(focusedCamera.id)}
+												class="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:h-8 md:min-h-0"
+											>
+												<CameraIcon class="size-3.5" />
+												Camera
+											</a>
+											<!-- eslint-enable svelte/no-navigation-without-resolve -->
+										</div>
+										<div class="grid min-h-0 flex-1 place-items-center px-6 pb-24 text-center">
+											<div class="space-y-3">
+												<div class="space-y-2">
+													<RadioIcon class="mx-auto size-6 text-primary-soft" />
+													<p class="text-lg font-semibold">Privacy active</p>
+													<p class="text-sm text-text-muted">
+														Server media delivery is blocked for this camera.
+													</p>
+												</div>
+												{#if focusedHardwareSleepAvailable}
+													<button
+														type="button"
+														data-peek-focus-privacy-sleep-toggle={focusedCamera.id}
+														disabled={togglingPrivacyCameraId === focusedCamera.id}
+														class="inline-flex min-h-9 items-center gap-1.5 rounded-sm bg-primary px-3.5 text-xs font-semibold text-on-primary hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+														onclick={() => void toggleFocusedHardwareSleep(focusedCamera, false)}
+													>
+														<PlayIcon class="size-3.5" />
+														{togglingPrivacyCameraId === focusedCamera.id
+															? 'Waking…'
+															: 'Wake camera'}
+													</button>
+												{/if}
+											</div>
 										</div>
 									</div>
 								{:else if isBatterySleepingOnWall(focusedCamera.id)}
@@ -1995,6 +2075,22 @@
 									>
 										<MoonIcon class="size-3.5" />
 										<span>Sleep</span>
+									</button>
+								{/if}
+								{#if focusedHardwareSleepAvailable && !focusedPrivacyActive}
+									<button
+										type="button"
+										data-peek-focus-privacy-sleep-toggle={focusedCamera.id}
+										disabled={togglingPrivacyCameraId === focusedCamera.id}
+										class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-sm border border-hairline-strong bg-surface/95 px-2.5 text-[11px] font-medium text-foreground shadow-sm hover:bg-raised focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-h-0"
+										aria-label={`Put ${cameraLabel(focusedCamera)} to sleep`}
+										title="Put camera to sleep"
+										onclick={() => void toggleFocusedHardwareSleep(focusedCamera, true)}
+									>
+										<MoonIcon class="size-3.5" />
+										<span
+											>{togglingPrivacyCameraId === focusedCamera.id ? 'Sleeping…' : 'Sleep'}</span
+										>
 									</button>
 								{/if}
 								{#if backgroundStreamRate === '1fps'}
