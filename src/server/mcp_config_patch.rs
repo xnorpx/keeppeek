@@ -1,22 +1,27 @@
-//! Generic dry-run `plan_config_patch` and revision-guarded `apply_config_patch` MCP tools.
+//! Generic `plan_config_patch` and `apply_config_patch` MCP tools.
 //!
 //! Accepts RFC 6902 JSON Patch operations or RFC 7396 JSON Merge Patch documents targeting
-//! `config.toml`, enforces `MCP_PROTECTED_FIELDS` and `{secret:KEY}` policies, validates through
-//! the real `Config` deserializer, and commits atomically on compare-and-set revision match.
+//! `config.toml`, enforces `MCP_PROTECTED_FIELDS`, strict `{secret:KEY}` rules, Tapo/notification
+//! policies, Bearer `[access]` restrictions, storage removal guards, and loopback anti-lockout.
 
 use super::{
     configuration_revision,
     mcp::{McpContext, ToolError, validate_rtsp_url_secret_policy},
+    mcp_config_domains::activate_live_sections,
     mcp_config_policy::{
-        is_protected_config_path, is_rtsp_url_config_path, is_secret_bearing_config_path,
-        load_config_table_and_revision, structured_field_error, validate_access_anti_lockout,
-        validate_secret_reference_exists, validate_tapo_mcp_config,
+        forbid_bearer_access_mutation, is_protected_config_segments, is_rtsp_url_config_segments,
+        is_secret_bearing_config_segments, load_config_table_and_revisions,
+        protected_descendant_of_segments, structured_field_error, validate_access_anti_lockout,
+        validate_secret_reference_exists, validate_tapo_mcp_config, verify_locked_revision,
     },
-    unix_time_ms,
+    storage_archive, storage_volumes, unix_time_ms,
 };
-use crate::{config, mcp::protocol::ToolCallResult};
+use crate::{
+    config::{self, Config},
+    mcp::protocol::ToolCallResult,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
@@ -24,54 +29,70 @@ use std::{
     time::Duration,
 };
 
-const MAX_CONFIG_PATCH_PLANS: usize = 64;
-const MAX_PATCH_OPERATIONS: usize = 128;
-const MAX_DIFF_ENTRIES: usize = 256;
+const MAX_RETAINED_CONFIG_PATCH_PLANS: usize = 64;
 const CONFIG_PATCH_PLAN_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_PATCH_OPERATIONS: usize = 128;
+const MAX_PATCH_DEPTH: usize = 16;
+const MAX_MERGE_NODES: usize = 256;
+const MAX_DIFF_ENTRIES: usize = 256;
+
+const _: () = {
+    assert!(MAX_RETAINED_CONFIG_PATCH_PLANS > 0);
+    assert!(MAX_PATCH_OPERATIONS > 0);
+    assert!(MAX_PATCH_DEPTH > 0);
+    assert!(MAX_MERGE_NODES > 0);
+    assert!(MAX_DIFF_ENTRIES > 0);
+};
 
 #[derive(Clone)]
-struct StoredConfigPatchPlan {
-    plan_id: String,
-    expected_revision: String,
-    candidate_table: toml::Table,
-    changed_paths: Vec<String>,
-    restart_required: bool,
-    expires_at_ms: i64,
+pub(super) struct StoredConfigPatchPlan {
+    pub(super) plan_id: String,
+    pub(super) expected_runtime_revision: String,
+    pub(super) candidate_table: toml::Table,
+    pub(super) changed_paths: Vec<Vec<String>>,
+    pub(super) restart_required: bool,
+    pub(super) expires_at_ms: i64,
 }
 
-/// Bounded in-memory registry of pending `plan_config_patch` dry-run plans.
 #[derive(Default)]
 pub(super) struct ConfigPatchPlanRegistry {
     plans: Mutex<HashMap<String, StoredConfigPatchPlan>>,
 }
 
 impl ConfigPatchPlanRegistry {
-    fn insert(&self, plan: StoredConfigPatchPlan) {
+    pub(super) fn insert(&self, plan: StoredConfigPatchPlan) {
         let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
         let mut guard = self
             .plans
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|_, entry| entry.expires_at_ms > now_ms);
-        if guard.len() >= MAX_CONFIG_PATCH_PLANS
+        guard.retain(|_, p| p.expires_at_ms > now_ms);
+        if guard.len() >= MAX_RETAINED_CONFIG_PATCH_PLANS
             && let Some(oldest) = guard
                 .iter()
-                .min_by_key(|(_, entry)| entry.expires_at_ms)
-                .map(|(id, _)| id.clone())
+                .min_by_key(|(_, p)| p.expires_at_ms)
+                .map(|(k, _)| k.clone())
         {
             guard.remove(&oldest);
         }
         guard.insert(plan.plan_id.clone(), plan);
     }
 
-    fn take(&self, plan_id: &str) -> Option<StoredConfigPatchPlan> {
+    pub(super) fn get(&self, plan_id: &str) -> Option<StoredConfigPatchPlan> {
         let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
         let mut guard = self
             .plans
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|id, entry| id == plan_id || entry.expires_at_ms > now_ms);
-        guard.remove(plan_id)
+        guard.retain(|id, p| id == plan_id || p.expires_at_ms > now_ms);
+        guard.get(plan_id).cloned()
+    }
+
+    pub(super) fn remove(&self, plan_id: &str) {
+        self.plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(plan_id);
     }
 }
 
@@ -80,14 +101,14 @@ impl ConfigPatchPlanRegistry {
 struct PlanConfigPatchArgs {
     expected_configuration_revision: String,
     #[serde(default)]
-    operations: Option<Vec<JsonPatchOperation>>,
+    operations: Option<Vec<JsonPatchOp>>,
     #[serde(default)]
     merge_patch: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct JsonPatchOperation {
+struct JsonPatchOp {
     op: String,
     path: String,
     #[serde(default)]
@@ -104,11 +125,13 @@ struct ApplyConfigPatchArgs {
 #[derive(Debug, Serialize)]
 struct DiffEntry {
     path: String,
+    #[serde(skip)]
+    segments: Vec<String>,
     before: Value,
     after: Value,
 }
 
-/// Validates a dry-run JSON Patch or Merge Patch against `config.toml` and returns a `plan_id`.
+/// Dry-runs a patch against `config.toml`, enforces security policy, and stores a short-lived plan.
 pub(super) fn tool_plan_config_patch(
     ctx: &McpContext<'_>,
     args: Value,
@@ -126,76 +149,30 @@ pub(super) fn tool_plan_config_patch(
     let Some(config_path) = ctx.state.camera_config_path.as_deref() else {
         return Err(ToolError::internal("configuration path is unavailable"));
     };
-    let (current_table, secrets, current_rev) = load_config_table_and_revision(config_path)?;
-    if !super::mcp_config_policy::revision_matches_current(ctx.state, expected, &current_rev) {
-        return Err(ToolError::invalid_params_with_data(
-            format!(
-                "configuration revision conflict: expected {expected}, current is {current_rev}"
-            ),
-            json!({
-                "expected_configuration_revision": expected,
-                "current_configuration_revision": current_rev,
-            }),
-        ));
-    }
+    let (current_table, secrets, runtime_rev, snapshot_rev) =
+        load_config_table_and_revisions(config_path)?;
+    verify_locked_revision(expected, &runtime_rev, snapshot_rev.as_deref())?;
 
     let before_json = serde_json::to_value(&current_table).map_err(|error| {
         ToolError::internal(format!("failed to convert config.toml to JSON: {error}"))
     })?;
-    let mut after_json = before_json.clone();
-    let mut touched_paths = BTreeSet::new();
-
-    match (args.operations, args.merge_patch) {
-        (Some(ops), None) => {
-            if ops.is_empty() || ops.len() > MAX_PATCH_OPERATIONS {
-                return Err(ToolError::invalid_params(format!(
-                    "operations must contain between 1 and {MAX_PATCH_OPERATIONS} entries"
-                )));
-            }
-            for op in ops {
-                apply_rfc6902_op(&mut after_json, op, &mut touched_paths)?;
-            }
-        }
-        (None, Some(merge)) => {
-            if !merge.is_object() {
-                return Err(ToolError::invalid_params(
-                    "merge_patch must be a JSON object",
-                ));
-            }
-            apply_merge_patch(&mut after_json, &merge, "", &mut touched_paths)?;
-        }
-        _ => {
-            return Err(ToolError::invalid_params(
-                "plan_config_patch requires exactly one of operations or merge_patch",
-            ));
-        }
-    }
-
-    let mut diffs = Vec::new();
-    collect_json_diffs(&before_json, &after_json, "", &mut diffs);
-    let mut checked_paths = touched_paths.clone();
-    for diff in &diffs {
-        // Recursively inspect both old and new subtrees so removing or replacing a parent
-        // section (e.g. `remove /mcp` or `remove /storage`) can never drop protected child keys.
-        record_nested_paths(&diff.path, &diff.before, &mut checked_paths)?;
-        record_nested_paths(&diff.path, &diff.after, &mut checked_paths)?;
-    }
-    for path in &checked_paths {
-        enforce_path_security_and_secrets(config_path, path, &after_json)?;
-    }
+    let (after_json, touched_paths) =
+        apply_patch_input(&before_json, args.operations, args.merge_patch)?;
+    let diffs =
+        collect_and_verify_diffs(ctx, config_path, &before_json, &after_json, &touched_paths)?;
     let candidate_table = json_to_toml_table(&after_json)?;
-    let validated = config::validate_config_table(&candidate_table, &secrets).map_err(|error| {
-        let redactor = crate::mcp::redaction::SecretRedactor::new(&secrets, [], None);
-        ToolError::invalid_params(format!(
-            "patched configuration failed validation: {}",
-            redactor.redact_str(&error.to_string())
-        ))
-    })?;
-    validate_access_anti_lockout(&validated.access)?;
-    validate_patched_tapo_sections(config_path, &candidate_table, &touched_paths)?;
-    validate_patched_notification_rules(config_path, &candidate_table, &touched_paths)?;
+    let validated = validate_patch_candidate(
+        ctx,
+        config_path,
+        &current_table,
+        &candidate_table,
+        &secrets,
+        &touched_paths,
+        &diffs,
+    )?;
 
-    let changed_paths: Vec<String> = diffs.iter().map(|d| d.path.clone()).collect();
+    let changed_paths: Vec<Vec<String>> = diffs.iter().map(|d| d.segments.clone()).collect();
+    let changed_display: Vec<String> = diffs.iter().map(|d| d.path.clone()).collect();
     let restart_required = patch_requires_restart(&changed_paths);
     let candidate_revision = configuration_revision(&validated);
     let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
@@ -208,18 +185,18 @@ pub(super) fn tool_plan_config_patch(
         .config_patch_plans
         .insert(StoredConfigPatchPlan {
             plan_id: plan_id.clone(),
-            expected_revision: current_rev.clone(),
+            expected_runtime_revision: runtime_rev.clone(),
             candidate_table,
-            changed_paths: changed_paths.clone(),
+            changed_paths,
             restart_required,
             expires_at_ms,
         });
     ctx.audit("mcp_plan_config_patch", Some(&plan_id), "success");
     Ok(ToolCallResult::json(json!({
         "plan_id": plan_id,
-        "expected_configuration_revision": current_rev,
+        "expected_configuration_revision": runtime_rev,
         "candidate_configuration_revision": candidate_revision,
-        "changed_paths": changed_paths,
+        "changed_paths": changed_display,
         "diff": diffs,
         "restart_required": restart_required,
         "expires_at_ms": expires_at_ms,
@@ -238,24 +215,25 @@ pub(super) fn tool_apply_config_patch(
     let Some(config_path) = ctx.state.camera_config_path.as_deref() else {
         return Err(ToolError::internal("configuration path is unavailable"));
     };
-    let Some(plan) = ctx.state.mcp.config_patch_plans.take(args.plan_id.trim()) else {
+    let plan_id = args.plan_id.trim();
+    let Some(plan) = ctx.state.mcp.config_patch_plans.get(plan_id) else {
         return Err(ToolError::invalid_params(
             "config patch plan_id was not found or expired",
         ));
     };
     let now_ms = i64::try_from(unix_time_ms()).unwrap_or(i64::MAX);
     if plan.expires_at_ms <= now_ms {
+        ctx.state.mcp.config_patch_plans.remove(plan_id);
         return Err(ToolError::invalid_params(
             "config patch plan_id has expired",
         ));
     }
-    let expected = args.expected_configuration_revision.trim();
-    if expected != plan.expected_revision
-        && super::configuration::current_snapshot_revision(ctx.state).as_deref() != Some(expected)
+    if plan
+        .changed_paths
+        .iter()
+        .any(|segs| segs.first().map(String::as_str) == Some("access"))
     {
-        return Err(ToolError::invalid_params(
-            "expected_configuration_revision does not match the planned revision",
-        ));
+        forbid_bearer_access_mutation(ctx)?;
     }
 
     let _guard = ctx
@@ -263,73 +241,244 @@ pub(super) fn tool_apply_config_patch(
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (_, secrets, current_rev) = load_config_table_and_revision(config_path)?;
-    if !super::mcp_config_policy::revision_matches_current(ctx.state, expected, &current_rev)
-        || plan.expected_revision != current_rev
-    {
+    let (current_table, secrets, runtime_rev, snapshot_rev) =
+        load_config_table_and_revisions(config_path)?;
+    verify_locked_revision(
+        args.expected_configuration_revision.trim(),
+        &runtime_rev,
+        snapshot_rev.as_deref(),
+    )?;
+    if plan.expected_runtime_revision != runtime_rev {
         return Err(ToolError::invalid_params_with_data(
             format!(
-                "configuration revision conflict: expected {expected}, current is {current_rev}"
+                "configuration revision conflict: planned against {}, current is {runtime_rev}",
+                plan.expected_runtime_revision
             ),
             json!({
-                "expected_configuration_revision": expected,
-                "current_configuration_revision": current_rev,
+                "expected_configuration_revision": plan.expected_runtime_revision,
+                "current_configuration_revision": runtime_rev,
             }),
         ));
     }
+
+    let validated = revalidate_and_commit_patch(
+        ctx,
+        config_path,
+        &current_table,
+        &plan.candidate_table,
+        &secrets,
+    )?;
+    ctx.state.mcp.config_patch_plans.remove(plan_id);
+    let changed_sections: BTreeSet<&str> = plan
+        .changed_paths
+        .iter()
+        .filter_map(|segs| segs.first().map(String::as_str))
+        .collect();
+    let restart_required = activate_live_sections(ctx, config_path, &validated, &changed_sections)
+        || plan.restart_required;
+    let next_revision = configuration_revision(&validated);
+    let changed_display: Vec<String> = plan
+        .changed_paths
+        .iter()
+        .map(|segs| format_segments(segs))
+        .collect();
+    ctx.audit("mcp_apply_config_patch", Some(&plan.plan_id), "success");
+    Ok(ToolCallResult::json(json!({
+        "applied": true,
+        "plan_id": plan.plan_id,
+        "configuration_revision": next_revision,
+        "changed_paths": changed_display,
+        "restart_required": restart_required,
+    })))
+}
+
+fn apply_patch_input(
+    before_json: &Value,
+    operations: Option<Vec<JsonPatchOp>>,
+    merge_patch: Option<Value>,
+) -> Result<(Value, BTreeSet<Vec<String>>), ToolError> {
+    let mut after_json = before_json.clone();
+    let mut touched_paths = BTreeSet::new();
+    match (operations, merge_patch) {
+        (Some(ops), None) => {
+            if ops.is_empty() || ops.len() > MAX_PATCH_OPERATIONS {
+                return Err(ToolError::invalid_params(format!(
+                    "operations must contain between 1 and {MAX_PATCH_OPERATIONS} entries"
+                )));
+            }
+            for op in ops {
+                apply_rfc6902_op(&mut after_json, &op, &mut touched_paths)?;
+            }
+        }
+        (None, Some(patch)) => {
+            if !patch.is_object() {
+                return Err(structured_field_error(
+                    "merge_patch",
+                    "merge_patch must be a JSON object",
+                ));
+            }
+            let mut visited = 0usize;
+            apply_merge_patch(
+                &mut after_json,
+                &patch,
+                &mut Vec::new(),
+                0,
+                &mut visited,
+                &mut touched_paths,
+            )?;
+        }
+        _ => {
+            return Err(ToolError::invalid_params(
+                "plan_config_patch requires exactly one of operations or merge_patch",
+            ));
+        }
+    }
+    Ok((after_json, touched_paths))
+}
+
+fn collect_and_verify_diffs(
+    ctx: &McpContext<'_>,
+    config_path: &Path,
+    before_json: &Value,
+    after_json: &Value,
+    touched_paths: &BTreeSet<Vec<String>>,
+) -> Result<Vec<DiffEntry>, ToolError> {
+    let mut diffs = Vec::new();
+    collect_json_diffs(before_json, after_json, &mut Vec::new(), &mut diffs)?;
+    let mut checked_paths = touched_paths.clone();
+    for diff in &diffs {
+        record_nested_segments(&diff.segments, &diff.before, 0, &mut checked_paths)?;
+        record_nested_segments(&diff.segments, &diff.after, 0, &mut checked_paths)?;
+    }
+    for segs in &checked_paths {
+        if segs.first().map(String::as_str) == Some("access") {
+            forbid_bearer_access_mutation(ctx)?;
+        }
+        enforce_segments_security_and_secrets(config_path, segs, after_json)?;
+    }
+    Ok(diffs)
+}
+
+fn validate_patch_candidate(
+    ctx: &McpContext<'_>,
+    config_path: &Path,
+    current_table: &toml::Table,
+    candidate_table: &toml::Table,
+    secrets: &config::Secrets,
+    touched_paths: &BTreeSet<Vec<String>>,
+    diffs: &[DiffEntry],
+) -> Result<Config, ToolError> {
     let validated =
-        config::validate_config_table(&plan.candidate_table, &secrets).map_err(|error| {
-            let redactor = crate::mcp::redaction::SecretRedactor::new(&secrets, [], None);
+        config::validated_configuration_table_with_secrets(config_path, candidate_table, secrets)
+            .map_err(|error| {
+            let redactor = crate::mcp::redaction::SecretRedactor::new(secrets, [], None);
+            ToolError::invalid_params(format!(
+                "patched configuration failed validation: {}",
+                redactor.redact_str(&error.to_string())
+            ))
+        })?;
+    validate_access_anti_lockout(&validated.access)?;
+    let all_segs: BTreeSet<Vec<String>> = touched_paths
+        .iter()
+        .cloned()
+        .chain(diffs.iter().map(|d| d.segments.clone()))
+        .collect();
+    validate_patched_tapo_sections(config_path, candidate_table, &all_segs)?;
+    validate_patched_notification_rules(config_path, candidate_table, &all_segs)?;
+    validate_storage_safety_guards(ctx, config_path, current_table, &validated, secrets)?;
+    Ok(validated)
+}
+
+fn revalidate_and_commit_patch(
+    ctx: &McpContext<'_>,
+    config_path: &Path,
+    current_table: &toml::Table,
+    candidate_table: &toml::Table,
+    secrets: &config::Secrets,
+) -> Result<Config, ToolError> {
+    let validated =
+        config::validated_configuration_table_with_secrets(config_path, candidate_table, secrets)
+            .map_err(|error| {
+            let redactor = crate::mcp::redaction::SecretRedactor::new(secrets, [], None);
             ToolError::invalid_params(format!(
                 "configuration validation failed on apply: {}",
                 redactor.redact_str(&error.to_string())
             ))
         })?;
     validate_access_anti_lockout(&validated.access)?;
-    let serialized = toml::to_string_pretty(&plan.candidate_table).map_err(|error| {
+    validate_storage_safety_guards(ctx, config_path, current_table, &validated, secrets)?;
+    let serialized = toml::to_string_pretty(candidate_table).map_err(|error| {
         ToolError::internal(format!("failed to serialize config.toml: {error}"))
     })?;
     config::write_private_file_atomically(config_path, serialized.as_bytes()).map_err(|error| {
         ToolError::internal(format!("failed to persist config.toml atomically: {error}"))
     })?;
-    ctx.state.mcp.refresh_secrets(config_path, secrets);
-    if plan.changed_paths.iter().any(|p| p.starts_with("privacy"))
-        && ctx
-            .state
-            .reload_privacy_from_configuration(&validated.source)
-            .is_ok()
-    {
-        ctx.state.enforce_privacy_transitions();
-    }
-    if plan.changed_paths.iter().any(|p| p.starts_with("storage")) {
-        super::sync_catalog_volume_limits(ctx.state, validated.storage.named_volumes.as_ref());
-    }
-    let next_revision = configuration_revision(&validated);
-    ctx.audit("mcp_apply_config_patch", Some(&plan.plan_id), "success");
-    Ok(ToolCallResult::json(json!({
-        "applied": true,
-        "plan_id": plan.plan_id,
-        "configuration_revision": next_revision,
-        "changed_paths": plan.changed_paths,
-        "restart_required": plan.restart_required,
-    })))
+    ctx.state.mcp.refresh_secrets(config_path, secrets.clone());
+    Ok(validated)
 }
 
-fn parse_json_pointer(pointer: &str) -> Result<Vec<String>, ToolError> {
-    if !pointer.starts_with('/') {
+pub(super) fn validate_storage_safety_guards(
+    ctx: &McpContext<'_>,
+    config_path: &Path,
+    current_table: &toml::Table,
+    next: &Config,
+    secrets: &config::Secrets,
+) -> Result<(), ToolError> {
+    let before =
+        config::validated_configuration_table_with_secrets(config_path, current_table, secrets)
+            .map_err(|error| ToolError::internal(format!("current config invalid: {error}")))?;
+    if before.storage.archive != next.storage.archive {
+        storage_archive::validate_saved_binding_change(
+            ctx.state,
+            before.storage.archive.as_ref(),
+            next.storage.archive.as_ref(),
+        )
+        .map_err(ToolError::from_control)?;
+        if let Some(archive) = next.storage.archive.as_ref() {
+            let resolved = config::validate_archive_configuration(config_path, archive)
+                .map_err(|e| structured_field_error("storage.archive", &e.to_string()))?;
+            storage_archive::validate_claim_recovery(ctx.state, Some(&resolved))
+                .map_err(ToolError::from_control)?;
+        }
+    }
+    if before.storage.named_volumes != next.storage.named_volumes {
+        let draft_volumes: Option<crate::storage::volumes::VolumeConfiguration<String>> = next
+            .storage
+            .named_volumes
+            .as_ref()
+            .and_then(|v| toml::Value::try_from(v).ok())
+            .and_then(|v| v.try_into().ok());
+        storage_volumes::settings::validate_removals(
+            ctx.state,
+            config_path,
+            draft_volumes.as_ref(),
+        )
+        .map_err(ToolError::from_control)?;
+    }
+    Ok(())
+}
+
+fn decode_pointer_segments(pointer: &str) -> Result<Vec<String>, ToolError> {
+    if !pointer.starts_with('/') || pointer == "/" {
         return Err(structured_field_error(
             "path",
-            "JSON Pointer path must start with '/'",
+            "JSON Pointer path must start with '/' and name a field",
         ));
     }
-    let segments = pointer[1..]
+    let segments: Vec<String> = pointer[1..]
         .split('/')
-        .map(|seg| seg.replace("~1", "/").replace("~0", "~"))
-        .collect::<Vec<_>>();
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    if segments.len() > MAX_PATCH_DEPTH {
+        return Err(structured_field_error(
+            "path",
+            &format!("path exceeds maximum nesting depth of {MAX_PATCH_DEPTH}"),
+        ));
+    }
     if segments.iter().any(String::is_empty) {
         return Err(structured_field_error(
             "path",
-            "JSON Pointer path must not contain empty segments",
+            "JSON Pointer path contains an empty segment",
         ));
     }
     Ok(segments)
@@ -337,136 +486,81 @@ fn parse_json_pointer(pointer: &str) -> Result<Vec<String>, ToolError> {
 
 fn apply_rfc6902_op(
     root: &mut Value,
-    op: JsonPatchOperation,
-    touched: &mut BTreeSet<String>,
+    op: &JsonPatchOp,
+    touched: &mut BTreeSet<Vec<String>>,
 ) -> Result<(), ToolError> {
-    let segments = parse_json_pointer(&op.path)?;
-    let dot_path = segments.join(".");
-    check_not_protected(&dot_path)?;
-    touched.insert(dot_path.clone());
-
+    let segments = decode_pointer_segments(&op.path)?;
+    check_segments_not_protected(&segments)?;
     let (parent_segs, leaf) = segments.split_at(segments.len() - 1);
     let leaf_key = &leaf[0];
-    let create_missing = op.op == "add";
-    let parent = navigate_mut(root, parent_segs, create_missing)?;
 
     match op.op.as_str() {
         "add" | "replace" => {
-            let val = op.value.ok_or_else(|| {
-                structured_field_error(&dot_path, "add/replace operation requires a value")
+            let value = op.value.clone().ok_or_else(|| {
+                structured_field_error("value", &format!("op '{}' requires value", op.op))
             })?;
-            if is_clear_sentinel(&val) {
-                remove_key_or_index(parent, leaf_key, &dot_path)?;
+            if is_clear_sentinel(&value) {
+                remove_key_or_index(root, parent_segs, leaf_key, &segments, touched)?;
                 return Ok(());
             }
-            record_nested_paths(&dot_path, &val, touched)?;
-            match parent {
-                Value::Object(map) => {
-                    if op.op == "replace" && !map.contains_key(leaf_key) {
-                        return Err(structured_field_error(
-                            &dot_path,
-                            "replace target does not exist",
-                        ));
-                    }
-                    map.insert(leaf_key.clone(), val);
-                }
-                Value::Array(arr) => {
-                    if leaf_key == "-" && op.op == "add" {
-                        arr.push(val);
-                    } else {
-                        let idx: usize = leaf_key.parse().map_err(|_| {
-                            structured_field_error(&dot_path, "invalid array index")
-                        })?;
-                        if op.op == "add" {
-                            if idx > arr.len() {
-                                return Err(structured_field_error(
-                                    &dot_path,
-                                    "array index out of bounds",
-                                ));
-                            }
-                            arr.insert(idx, val);
-                        } else {
-                            let slot = arr.get_mut(idx).ok_or_else(|| {
-                                structured_field_error(&dot_path, "array index out of bounds")
-                            })?;
-                            *slot = val;
-                        }
-                    }
-                }
-                _ => {
+            if op.op == "replace" {
+                let existing = navigate_mut(root, parent_segs, false)?;
+                let has_key = match existing {
+                    Value::Object(map) => map.contains_key(leaf_key),
+                    Value::Array(arr) => leaf_key.parse::<usize>().is_ok_and(|i| i < arr.len()),
+                    _ => false,
+                };
+                if !has_key {
                     return Err(structured_field_error(
-                        &dot_path,
-                        "parent container is not an object or array",
+                        &op.path,
+                        "replace target path does not exist",
                     ));
                 }
             }
+            let parent = navigate_mut(root, parent_segs, op.op == "add")?;
+            set_key_or_index(parent, leaf_key, value.clone(), op.op == "add")?;
+            record_nested_segments(&segments, &value, 0, touched)?;
         }
         "remove" => {
-            remove_key_or_index(parent, leaf_key, &dot_path)?;
+            remove_key_or_index(root, parent_segs, leaf_key, &segments, touched)?;
         }
         other => {
             return Err(structured_field_error(
                 "op",
-                &format!("unsupported JSON Patch op '{other}'; expected add, replace, or remove"),
+                &format!("unsupported JSON Patch op '{other}'. Expected add, replace, or remove"),
             ));
         }
     }
     Ok(())
 }
 
-fn remove_key_or_index(
-    parent: &mut Value,
-    leaf_key: &str,
-    dot_path: &str,
-) -> Result<(), ToolError> {
-    match parent {
-        Value::Object(map) => {
-            map.remove(leaf_key);
-            Ok(())
-        }
-        Value::Array(arr) => {
-            let idx: usize = leaf_key
-                .parse()
-                .map_err(|_| structured_field_error(dot_path, "invalid array index"))?;
-            if idx >= arr.len() {
-                return Err(structured_field_error(
-                    dot_path,
-                    "array index out of bounds",
-                ));
-            }
-            arr.remove(idx);
-            Ok(())
-        }
-        _ => Err(structured_field_error(
-            dot_path,
-            "cannot remove from non-container parent",
-        )),
-    }
-}
-
 fn navigate_mut<'a>(
-    mut cur: &'a mut Value,
+    root: &'a mut Value,
     segments: &[String],
-    create_missing: bool,
+    create_objects: bool,
 ) -> Result<&'a mut Value, ToolError> {
+    let mut cur = root;
     for seg in segments {
         match cur {
             Value::Object(map) => {
                 if !map.contains_key(seg) {
-                    if create_missing {
-                        map.insert(seg.clone(), Value::Object(Map::new()));
+                    if create_objects {
+                        map.insert(seg.clone(), Value::Object(serde_json::Map::new()));
                     } else {
-                        return Err(structured_field_error(seg, "parent path does not exist"));
+                        return Err(structured_field_error(
+                            seg,
+                            "parent path segment does not exist",
+                        ));
                     }
                 }
                 cur = map
                     .get_mut(seg)
-                    .expect("inserted or existing key must be present");
+                    .ok_or_else(|| ToolError::internal("missing inserted object key"))?;
             }
             Value::Array(arr) => {
-                let idx: usize = seg
-                    .parse()
-                    .map_err(|_| structured_field_error(seg, "invalid array index in path"))?;
+                let idx: usize = seg.parse().map_err(|_| {
+                    structured_field_error(seg, "array path segment must be a non-negative index")
+                })?;
                 cur = arr
                     .get_mut(idx)
                     .ok_or_else(|| structured_field_error(seg, "array index out of bounds"))?;
@@ -474,7 +568,7 @@ fn navigate_mut<'a>(
             _ => {
                 return Err(structured_field_error(
                     seg,
-                    "cannot traverse through scalar value",
+                    "cannot traverse through scalar configuration value",
                 ));
             }
         }
@@ -482,74 +576,182 @@ fn navigate_mut<'a>(
     Ok(cur)
 }
 
+fn set_key_or_index(
+    parent: &mut Value,
+    leaf: &str,
+    value: Value,
+    is_add: bool,
+) -> Result<(), ToolError> {
+    match parent {
+        Value::Object(map) => {
+            map.insert(leaf.to_owned(), value);
+            Ok(())
+        }
+        Value::Array(arr) => {
+            if is_add && leaf == "-" {
+                arr.push(value);
+                return Ok(());
+            }
+            let idx: usize = leaf.parse().map_err(|_| {
+                structured_field_error(leaf, "array index must be a non-negative integer or '-'")
+            })?;
+            if is_add && idx == arr.len() {
+                arr.push(value);
+            } else if idx < arr.len() {
+                arr[idx] = value;
+            } else {
+                return Err(structured_field_error(leaf, "array index out of bounds"));
+            }
+            Ok(())
+        }
+        _ => Err(structured_field_error(
+            leaf,
+            "parent target is neither an object nor an array",
+        )),
+    }
+}
+
+fn remove_key_or_index(
+    root: &mut Value,
+    parent_segs: &[String],
+    leaf: &str,
+    full_segments: &[String],
+    touched: &mut BTreeSet<Vec<String>>,
+) -> Result<(), ToolError> {
+    check_segments_not_protected_descendant(full_segments)?;
+    let parent = navigate_mut(root, parent_segs, false)?;
+    let removed = match parent {
+        Value::Object(map) => map.remove(leaf),
+        Value::Array(arr) => {
+            let idx: usize = leaf
+                .parse()
+                .map_err(|_| structured_field_error(leaf, "array index must be numeric"))?;
+            if idx >= arr.len() {
+                return Err(structured_field_error(leaf, "array index out of bounds"));
+            }
+            Some(arr.remove(idx))
+        }
+        _ => None,
+    };
+    touched.insert(full_segments.to_vec());
+    if let Some(old_val) = removed {
+        record_nested_segments(full_segments, &old_val, 0, touched)?;
+    }
+    Ok(())
+}
+
 fn apply_merge_patch(
     target: &mut Value,
     patch: &Value,
-    prefix: &str,
-    touched: &mut BTreeSet<String>,
+    prefix: &mut Vec<String>,
+    depth: usize,
+    visited: &mut usize,
+    touched: &mut BTreeSet<Vec<String>>,
 ) -> Result<(), ToolError> {
-    let Some(patch_obj) = patch.as_object() else {
+    if depth > MAX_PATCH_DEPTH {
+        return Err(structured_field_error(
+            "merge_patch",
+            &format!("merge_patch exceeds maximum depth of {MAX_PATCH_DEPTH}"),
+        ));
+    }
+    let Value::Object(patch_map) = patch else {
+        *target = patch.clone();
         return Ok(());
     };
     if !target.is_object() {
-        *target = Value::Object(Map::new());
+        *target = Value::Object(serde_json::Map::new());
     }
-    let target_obj = target
-        .as_object_mut()
-        .expect("target initialized as object");
-    for (key, value) in patch_obj {
-        let dot_path = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        check_not_protected(&dot_path)?;
-        touched.insert(dot_path.clone());
-        if value.is_null() || is_clear_sentinel(value) {
-            target_obj.remove(key);
-        } else if value.is_object() {
-            let entry = target_obj
-                .entry(key.clone())
-                .or_insert_with(|| Value::Object(Map::new()));
-            apply_merge_patch(entry, value, &dot_path, touched)?;
-        } else {
-            record_nested_paths(&dot_path, value, touched)?;
-            target_obj.insert(key.clone(), value.clone());
+    let Some(target_map) = target.as_object_mut() else {
+        return Ok(());
+    };
+    for (key, value) in patch_map {
+        *visited = visited.saturating_add(1);
+        if *visited > MAX_MERGE_NODES {
+            return Err(structured_field_error(
+                "merge_patch",
+                &format!("merge_patch exceeds maximum of {MAX_MERGE_NODES} fields"),
+            ));
         }
+        prefix.push(key.clone());
+        check_segments_not_protected(prefix)?;
+        if value.is_null() || is_clear_sentinel(value) {
+            check_segments_not_protected_descendant(prefix)?;
+            touched.insert(prefix.clone());
+            if let Some(old_val) = target_map.remove(key) {
+                record_nested_segments(prefix, &old_val, depth + 1, touched)?;
+            }
+        } else if value.is_object() {
+            let entry = target_map
+                .entry(key.clone())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            apply_merge_patch(entry, value, prefix, depth + 1, visited, touched)?;
+        } else {
+            target_map.insert(key.clone(), value.clone());
+            record_nested_segments(prefix, value, depth + 1, touched)?;
+        }
+        prefix.pop();
     }
     Ok(())
 }
 
-fn is_clear_sentinel(val: &Value) -> bool {
-    val.as_object()
-        .is_some_and(|map| map.len() == 1 && map.get("clear") == Some(&Value::Bool(true)))
+fn is_clear_sentinel(value: &Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.len() == 1 && map.get("clear").and_then(Value::as_bool) == Some(true)
+    })
 }
 
-fn check_not_protected(dot_path: &str) -> Result<(), ToolError> {
-    if let Some(spec) = is_protected_config_path(dot_path) {
-        return Err(structured_field_error(dot_path, spec.reason));
+fn check_segments_not_protected(segments: &[String]) -> Result<(), ToolError> {
+    let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    if let Some(spec) = is_protected_config_segments(&refs) {
+        return Err(ToolError::forbidden(format!(
+            "field '{}' is protected from MCP modification: {}",
+            format_segments(segments),
+            spec.reason
+        )));
     }
     Ok(())
 }
 
-fn record_nested_paths(
-    prefix: &str,
+fn check_segments_not_protected_descendant(segments: &[String]) -> Result<(), ToolError> {
+    let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    if let Some(spec) = protected_descendant_of_segments(&refs) {
+        return Err(ToolError::forbidden(format!(
+            "removing '{}' would affect protected field '{}': {}",
+            format_segments(segments),
+            spec.path,
+            spec.reason
+        )));
+    }
+    Ok(())
+}
+
+fn record_nested_segments(
+    prefix: &[String],
     value: &Value,
-    touched: &mut BTreeSet<String>,
+    depth: usize,
+    touched: &mut BTreeSet<Vec<String>>,
 ) -> Result<(), ToolError> {
-    check_not_protected(prefix)?;
-    touched.insert(prefix.to_owned());
+    if depth > MAX_PATCH_DEPTH {
+        return Err(structured_field_error(
+            &format_segments(prefix),
+            &format!("configuration nesting exceeds {MAX_PATCH_DEPTH} levels"),
+        ));
+    }
+    check_segments_not_protected(prefix)?;
+    touched.insert(prefix.to_vec());
     match value {
         Value::Object(map) => {
             for (k, v) in map {
-                let child = format!("{prefix}.{k}");
-                record_nested_paths(&child, v, touched)?;
+                let mut child = prefix.to_vec();
+                child.push(k.clone());
+                record_nested_segments(&child, v, depth + 1, touched)?;
             }
         }
         Value::Array(items) => {
             for (idx, item) in items.iter().enumerate() {
-                let child = format!("{prefix}.{idx}");
-                record_nested_paths(&child, item, touched)?;
+                let mut child = prefix.to_vec();
+                child.push(idx.to_string());
+                record_nested_segments(&child, item, depth + 1, touched)?;
             }
         }
         _ => {}
@@ -557,9 +759,9 @@ fn record_nested_paths(
     Ok(())
 }
 
-fn lookup_dot_path<'a>(root: &'a Value, dot_path: &str) -> Option<&'a Value> {
+fn lookup_path<'a>(root: &'a Value, segments: &[String]) -> Option<&'a Value> {
     let mut cur = root;
-    for seg in dot_path.split('.') {
+    for seg in segments {
         cur = match cur {
             Value::Object(map) => map.get(seg)?,
             Value::Array(arr) => arr.get(seg.parse::<usize>().ok()?)?,
@@ -569,26 +771,28 @@ fn lookup_dot_path<'a>(root: &'a Value, dot_path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
-fn enforce_path_security_and_secrets(
+fn enforce_segments_security_and_secrets(
     config_path: &Path,
-    dot_path: &str,
+    segments: &[String],
     after_json: &Value,
 ) -> Result<(), ToolError> {
-    check_not_protected(dot_path)?;
-    let Some(val) = lookup_dot_path(after_json, dot_path) else {
+    check_segments_not_protected(segments)?;
+    let Some(val) = lookup_path(after_json, segments) else {
         return Ok(());
     };
-    if is_secret_bearing_config_path(dot_path) {
+    let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+    let display = format_segments(segments);
+    if is_secret_bearing_config_segments(&refs) {
         if let Some(s) = val.as_str()
-            && !s.trim().is_empty()
+            && !s.is_empty()
         {
-            validate_secret_reference_exists(config_path, s, dot_path)?;
+            validate_secret_reference_exists(config_path, s, &display)?;
         }
-    } else if is_rtsp_url_config_path(dot_path)
+    } else if is_rtsp_url_config_segments(&refs)
         && let Some(url) = val.as_str()
         && !url.trim().is_empty()
     {
-        validate_rtsp_url_secret_policy(url, dot_path)?;
+        validate_rtsp_url_secret_policy(url, &display)?;
     }
     Ok(())
 }
@@ -596,24 +800,23 @@ fn enforce_path_security_and_secrets(
 fn validate_patched_tapo_sections(
     config_path: &Path,
     candidate: &toml::Table,
-    touched: &BTreeSet<String>,
+    touched: &BTreeSet<Vec<String>>,
 ) -> Result<(), ToolError> {
-    for path in touched {
-        let segs: Vec<&str> = path.split('.').collect();
-        if segs.len() >= 3 && !config::is_reserved_section(segs[0]) && segs[2] == "tapo" {
-            let Some(tapo_val) = candidate
-                .get(segs[0])
+    for segs in touched {
+        if segs.len() >= 3
+            && !config::is_reserved_section(&segs[0])
+            && segs[2] == "tapo"
+            && let Some(tapo_val) = candidate
+                .get(&segs[0])
                 .and_then(toml::Value::as_table)
-                .and_then(|ns| ns.get(segs[1]))
+                .and_then(|ns| ns.get(&segs[1]))
                 .and_then(toml::Value::as_table)
                 .and_then(|cam| cam.get("tapo"))
-            else {
-                continue;
-            };
-            let tapo: crate::cameras::tapo::TapoCameraConfig = tapo_val
-                .clone()
-                .try_into()
-                .map_err(|error| structured_field_error(path, &error.to_string()))?;
+        {
+            let tapo: crate::cameras::tapo::TapoCameraConfig =
+                tapo_val.clone().try_into().map_err(|error| {
+                    structured_field_error(&format_segments(segs), &error.to_string())
+                })?;
             validate_tapo_mcp_config(config_path, &tapo)?;
         }
     }
@@ -623,9 +826,12 @@ fn validate_patched_tapo_sections(
 fn validate_patched_notification_rules(
     config_path: &Path,
     candidate: &toml::Table,
-    touched: &BTreeSet<String>,
+    touched: &BTreeSet<Vec<String>>,
 ) -> Result<(), ToolError> {
-    if !touched.iter().any(|p| p.starts_with("notifications")) {
+    if !touched
+        .iter()
+        .any(|segs| segs.first().map(String::as_str) == Some("notifications"))
+    {
         return Ok(());
     }
     let Some(rules) = candidate
@@ -660,8 +866,7 @@ fn validate_patched_notification_rules(
                 let dest = act_tbl
                     .get("destination")
                     .and_then(toml::Value::as_str)
-                    .unwrap_or_default()
-                    .trim();
+                    .unwrap_or_default();
                 if !dest.is_empty() && !channel.eq_ignore_ascii_case("browser") {
                     validate_secret_reference_exists(
                         config_path,
@@ -699,7 +904,7 @@ fn json_to_toml_value(value: &Value, path: &str) -> Result<Option<toml::Value>, 
                 Ok(Some(toml::Value::Integer(i)))
             } else if let Some(u) = n.as_u64() {
                 let i = i64::try_from(u).map_err(|_| {
-                    structured_field_error(path, "integer exceeds TOML signed 64-bit limit")
+                    structured_field_error(path, "integer exceeds TOML 64-bit signed range")
                 })?;
                 Ok(Some(toml::Value::Integer(i)))
             } else if let Some(f) = n.as_f64() {
@@ -709,26 +914,20 @@ fn json_to_toml_value(value: &Value, path: &str) -> Result<Option<toml::Value>, 
             }
         }
         Value::String(s) => Ok(Some(toml::Value::String(s.clone()))),
-        Value::Array(arr) => {
-            let mut out = Vec::with_capacity(arr.len());
-            for (idx, item) in arr.iter().enumerate() {
-                let child = format!("{path}.{idx}");
-                let Some(val) = json_to_toml_value(item, &child)? else {
-                    return Err(structured_field_error(
-                        &child,
-                        "TOML arrays cannot contain null elements",
-                    ));
-                };
-                out.push(val);
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(converted) = json_to_toml_value(item, &format!("{path}.{idx}"))? {
+                    out.push(converted);
+                }
             }
             Ok(Some(toml::Value::Array(out)))
         }
         Value::Object(map) => {
             let mut tbl = toml::Table::new();
             for (k, v) in map {
-                let child = format!("{path}.{k}");
-                if let Some(val) = json_to_toml_value(v, &child)? {
-                    tbl.insert(k.clone(), val);
+                if let Some(converted) = json_to_toml_value(v, &format!("{path}.{k}"))? {
+                    tbl.insert(k.clone(), converted);
                 }
             }
             Ok(Some(toml::Value::Table(tbl)))
@@ -736,49 +935,63 @@ fn json_to_toml_value(value: &Value, path: &str) -> Result<Option<toml::Value>, 
     }
 }
 
-fn collect_json_diffs(before: &Value, after: &Value, prefix: &str, out: &mut Vec<DiffEntry>) {
-    if before == after || out.len() >= MAX_DIFF_ENTRIES {
-        return;
+fn collect_json_diffs(
+    before: &Value,
+    after: &Value,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<DiffEntry>,
+) -> Result<(), ToolError> {
+    if before == after {
+        return Ok(());
     }
     if let (Value::Object(b_map), Value::Object(a_map)) = (before, after) {
         let mut keys: BTreeSet<&str> = BTreeSet::new();
         keys.extend(b_map.keys().map(String::as_str));
         keys.extend(a_map.keys().map(String::as_str));
         for key in keys {
-            if out.len() >= MAX_DIFF_ENTRIES {
-                break;
-            }
-            let child = if prefix.is_empty() {
-                key.to_owned()
-            } else {
-                format!("{prefix}.{key}")
-            };
+            prefix.push(key.to_owned());
             let bv = b_map.get(key).unwrap_or(&Value::Null);
             let av = a_map.get(key).unwrap_or(&Value::Null);
-            collect_json_diffs(bv, av, &child, out);
+            collect_json_diffs(bv, av, prefix, out)?;
+            prefix.pop();
         }
-        return;
+        return Ok(());
+    }
+    if out.len() >= MAX_DIFF_ENTRIES {
+        return Err(ToolError::invalid_params(format!(
+            "patch exceeds maximum of {MAX_DIFF_ENTRIES} distinct changes"
+        )));
     }
     out.push(DiffEntry {
-        path: prefix.to_owned(),
+        path: format_segments(prefix),
+        segments: prefix.clone(),
         before: before.clone(),
         after: after.clone(),
     });
+    Ok(())
 }
 
-fn patch_requires_restart(changed_paths: &[String]) -> bool {
+fn format_segments(segments: &[String]) -> String {
+    segments.join(".")
+}
+
+fn patch_requires_restart(changed_paths: &[Vec<String>]) -> bool {
     const LIVE_TOP_LEVEL_SECTIONS: &[&str] = &[
         "direct_card",
         "updates",
         "privacy",
         "peek_layouts",
-        "notifications",
         "homekit",
         "configuration_templates",
         "saved_event_searches",
+        "cloud_notifications",
+        "event_forwarder",
+        "sharing",
+        "usage_reporting",
+        "mcp",
     ];
-    changed_paths.iter().any(|path| {
-        let top = path.split('.').next().unwrap_or("");
+    changed_paths.iter().any(|segs| {
+        let top = segs.first().map(String::as_str).unwrap_or("");
         !LIVE_TOP_LEVEL_SECTIONS.contains(&top)
     })
 }

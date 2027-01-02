@@ -1011,7 +1011,7 @@ fn admin_config_write_tool_definitions() -> Vec<ToolDefinition> {
         ),
         tool_def(
             "update_runtime_configuration",
-            "Update runtime host, port, or storage settings (including profile and short_term_max_bytes); syncs named_volumes and catalog volume limits and requires expected_configuration_revision.",
+            "Update host, port, or storage settings with expected_configuration_revision. Syncs named volumes and catalog volume bindings.",
             update_runtime_configuration_schema(),
             ToolAnnotations::write(true, false),
         ),
@@ -1059,7 +1059,7 @@ fn admin_config_write_tool_definitions() -> Vec<ToolDefinition> {
         ),
         tool_def(
             "update_system_settings",
-            "Update non-secret system sections ([server], [webrtc], [analytics], [battery_wake], [cloud_notifications] booleans, [direct_card], [logging].service, [operational_events], [remote_relay] enabled/keepalive, [sharing], [updates], [usage_reporting], [access] with loopback anti-lockout, and non-privilege [mcp] limits).",
+            "Update non-secret system sections in config.toml. Protects secrets, privilege flags, and Bearer access changes.",
             update_system_settings_schema(),
             ToolAnnotations::write(true, false),
         ),
@@ -1268,15 +1268,15 @@ fn camera_patch_schema() -> Value {
             "uid": tristate_schema(secret_ref_string_schema()),
             "backend": tristate_schema(backend_enum),
             "transport": tristate_schema(transport_enum),
-            "events": { "type": ["object", "null"], "description": "Camera events configuration or { clear: true }." },
+            "events": clearable_object_schema(camera_events_config_schema()),
             "record_generic_motion_events": tristate_schema(json!({ "type": "boolean" })),
             "recording_mode": tristate_schema(mode_enum),
             "event_recording_duration_secs": tristate_schema(json!({ "type": "integer", "minimum": 1 })),
             "event_pre_recording_duration_secs": tristate_schema(json!({ "type": "integer", "minimum": 0 })),
             "event_recording_stream": tristate_schema(stream_enum),
-            "recorded_audio": { "type": ["object", "null"], "description": "Recorded audio settings or { clear: true }." },
-            "live_audio": { "type": ["object", "null"], "description": "Live audio settings or { clear: true }." },
-            "tapo": { "type": ["object", "null"], "description": "TP-Link Tapo camera control settings (secret refs only) or { clear: true }." }
+            "recorded_audio": clearable_object_schema(audio_offset_schema()),
+            "live_audio": clearable_object_schema(audio_offset_schema()),
+            "tapo": clearable_object_schema(tapo_camera_config_schema())
         },
         "additionalProperties": false
     })
@@ -1321,7 +1321,10 @@ fn update_runtime_configuration_schema() -> Value {
             "storage": {
                 "type": "object",
                 "properties": {
-                    "profile": { "type": "string", "enum": ["balanced", "low_memory", "high_throughput", "custom"] },
+                    "profile": {
+                        "type": "string",
+                        "enum": ["low-memory", "balanced", "low-disk-writes", "high-durability", "custom"]
+                    },
                     "clear_profile": { "type": "boolean" },
                     "short_term_max_bytes": { "type": "integer", "minimum": 1 },
                     "medium_term_path": { "type": "string" },
@@ -1696,7 +1699,7 @@ fn update_system_settings_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "enabled": { "type": "boolean" },
-                    "keepalive_secs": { "type": "integer", "minimum": 10, "maximum": 120 }
+                    "keepalive_secs": { "type": "integer", "minimum": 30, "maximum": 45 }
                 },
                 "additionalProperties": false
             },
@@ -1706,7 +1709,7 @@ fn update_system_settings_schema() -> Value {
             "access": { "type": "object" },
             "mcp": {
                 "type": "object",
-                "description": "Non-privilege MCP limits and timers only; privilege flags and scope allowlists are forbidden.",
+                "description": "Non-privilege MCP limits and timers only. Privilege flags and scope allowlists are forbidden.",
                 "properties": {
                     "max_concurrent_requests": { "type": "integer", "minimum": 1, "maximum": 32 },
                     "max_response_bytes": { "type": "integer", "minimum": 4096, "maximum": 262144 },
@@ -1714,7 +1717,6 @@ fn update_system_settings_schema() -> Value {
                     "max_snapshot_bytes": { "type": "integer", "minimum": 16384, "maximum": 1048576 },
                     "max_snapshot_dimension": { "type": "integer", "minimum": 160, "maximum": 1920 },
                     "snapshot_min_interval_seconds": { "type": "integer", "minimum": 1, "maximum": 300 },
-                    "max_timeline_sample_frames": { "type": "integer", "minimum": 1, "maximum": 16 },
                     "max_debug_capture_bytes": { "type": "integer", "minimum": 1048576, "maximum": 268435456 },
                     "max_debug_storage_bytes": { "type": "integer", "minimum": 16777216, "maximum": 4294967296_u64 }
                 },

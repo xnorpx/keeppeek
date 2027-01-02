@@ -6,13 +6,12 @@
 
 use super::{
     AuthenticatedApiRequest, CameraSettingsUpdate, ControlCommandError, ServerState, api_status,
-    authenticate_api_bearer, authenticated_api_request, camera_access,
-    camera_configuration_revision, camera_control, configuration, current_config,
-    delete_camera_settings, get_logging_settings, mcp_camera_debug, mcp_catalog_probe,
-    mcp_device_settings, mcp_diagnostics, mcp_schemas, mcp_secret_handoff, mcp_snapshot,
-    privacy_status, record_access_audit, render_prometheus_metrics, runtime_configuration,
-    save_camera_settings, server_health, server_health_status, start_runtime_camera, state_store,
-    unix_time_ms,
+    authenticate_api_bearer, authenticated_api_request, camera_access, camera_control,
+    configuration, current_config, delete_camera_settings, get_logging_settings, mcp_camera_debug,
+    mcp_catalog_probe, mcp_device_settings, mcp_diagnostics, mcp_schemas, mcp_secret_handoff,
+    mcp_snapshot, privacy_status, record_access_audit, render_prometheus_metrics,
+    runtime_configuration, save_camera_settings, server_health, server_health_status,
+    start_runtime_camera, state_store, unix_time_ms,
 };
 use crate::{
     access::AccessRole,
@@ -409,6 +408,10 @@ impl ToolError {
         }
     }
 
+    pub(super) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(super) fn forbidden(message: impl Into<String>) -> Self {
         Self {
             code: ERROR_FORBIDDEN,
@@ -780,6 +783,9 @@ fn build_redactor(state: &ServerState) -> SecretRedactor {
         }
         if let Some(url) = &camera.configuration.sub_rtsp_url {
             extra.push(url.clone());
+        }
+        if let Some(tapo) = &camera.configuration.tapo {
+            extra.extend(tapo.redaction_values());
         }
     }
     let hub = state
@@ -3021,34 +3027,17 @@ struct ManageCameraArgs {
     tapo: Option<Value>,
 }
 
-/// Translates a current `get_configuration` revision to the camera settings revision.
-///
-/// KeepPeek computes separate revision hashes for full configuration snapshots
-/// (`get_configuration`) and camera/runtime settings (`get_runtime_configuration`).
-/// Translating only an exact match of the current full revision lets callers pass
-/// either revision while still rejecting stale revisions with compare-and-set.
-fn resolve_camera_mutation_revision(
-    ctx: &McpContext<'_>,
-    expected: &str,
-) -> Result<String, ToolError> {
-    if current_configuration_revision(ctx).as_deref() == Some(expected) {
-        return camera_configuration_revision(ctx.state).map_err(ToolError::from_control);
-    }
-    Ok(expected.to_owned())
-}
-
 fn tool_manage_camera(ctx: &McpContext<'_>, args: Value) -> Result<ToolCallResult, ToolError> {
     ctx.require_write()?;
     let mut args: ManageCameraArgs = serde_json::from_value(args).map_err(|error| {
         ToolError::invalid_params(format!("invalid manage_camera params: {error}"))
     })?;
-    if args.expected_configuration_revision.trim().is_empty() {
+    args.expected_configuration_revision = args.expected_configuration_revision.trim().to_owned();
+    if args.expected_configuration_revision.is_empty() {
         return Err(ToolError::invalid_params(
             "manage_camera requires expected_configuration_revision",
         ));
     }
-    args.expected_configuration_revision =
-        resolve_camera_mutation_revision(ctx, args.expected_configuration_revision.trim())?;
     let camera_id = args
         .ip
         .trim()
@@ -3283,8 +3272,20 @@ fn build_camera_settings_update(
     args: ManageCameraArgs,
 ) -> Result<CameraSettingsUpdate, ToolError> {
     let tapo = parse_clearable_json::<crate::cameras::tapo::TapoCameraConfig>(args.tapo, "tapo")?;
-    if let (Some(path), Some(Some(tapo_cfg))) = (config_path, tapo.as_ref()) {
-        super::mcp_config_policy::validate_tapo_mcp_config(path, tapo_cfg)?;
+    if let Some(Some(tapo_cfg)) = tapo.as_ref() {
+        let path = config_path.ok_or_else(|| {
+            ToolError::internal("configuration path is unavailable to validate tapo settings")
+        })?;
+        let existing_tapo = args.ip.trim().parse::<IpAddr>().ok().and_then(|ip| {
+            config::load_cameras(path).ok().and_then(|cams| {
+                cams.into_values()
+                    .flatten()
+                    .find(|c| c.ip == ip)
+                    .and_then(|c| c.tapo)
+            })
+        });
+        let merged = super::merge_tapo_camera_config(existing_tapo, tapo_cfg.clone());
+        super::mcp_config_policy::validate_tapo_mcp_config(path, &merged)?;
     }
     let events =
         parse_clearable_json::<crate::cameras::events::EventConfig>(args.events, "events")?;
@@ -3522,8 +3523,26 @@ fn build_camera_patch(
         })
         .transpose()?;
     let tapo = parse_clearable_json::<crate::cameras::tapo::TapoCameraConfig>(input.tapo, "tapo")?;
-    if let (Some(path), Some(Some(tapo_cfg))) = (config_path, tapo.as_ref()) {
-        super::mcp_config_policy::validate_tapo_mcp_config(path, tapo_cfg)?;
+    if let Some(Some(tapo_cfg)) = tapo.as_ref() {
+        let path = config_path.ok_or_else(|| {
+            ToolError::internal("configuration path is unavailable to validate tapo settings")
+        })?;
+        for (field, val) in [
+            (
+                "tapo.account_username",
+                tapo_cfg.account_username.as_deref(),
+            ),
+            (
+                "tapo.account_password",
+                tapo_cfg.account_password.as_deref(),
+            ),
+            ("tapo.cloud_email", tapo_cfg.cloud_email.as_deref()),
+            ("tapo.cloud_password", tapo_cfg.cloud_password.as_deref()),
+        ] {
+            if let Some(raw) = val {
+                super::mcp_config_policy::validate_secret_reference_exists(path, raw, field)?;
+            }
+        }
     }
     let events =
         parse_clearable_json::<crate::cameras::events::EventConfig>(input.events, "events")?;

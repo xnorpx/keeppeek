@@ -2748,7 +2748,7 @@ pub(crate) fn validated_configuration_table(
     validated_configuration_table_with_secrets(path, root, &secrets)
 }
 
-fn validated_configuration_table_with_secrets(
+pub(crate) fn validated_configuration_table_with_secrets(
     path: &Path,
     root: &toml::Table,
     secrets: &Secrets,
@@ -2887,14 +2887,6 @@ pub(crate) fn secret_key_exists(config_path: &Path, key: &str) -> anyhow::Result
     }
     let secrets = load_secrets(config_path)?;
     Ok(secrets.0.contains_key(key))
-}
-
-/// Validates a complete `config.toml` candidate table (root config, cameras, and profile identities).
-pub fn validate_config_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Config> {
-    let cfg = config_from_table(root, secrets)?;
-    let _ = cameras_from_table(root, secrets)?;
-    let _ = camera_profile_identities_from_table(root, secrets)?;
-    Ok(cfg)
 }
 
 #[cfg(test)]
@@ -3720,6 +3712,15 @@ pub fn set_camera_manufacturer(
 }
 
 pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<String> {
+    upsert_camera_with_options(path, config, false, None)
+}
+
+pub(crate) fn upsert_camera_with_options(
+    path: &Path,
+    config: &CameraConfig,
+    replace_events: bool,
+    rename_to: Option<&str>,
+) -> anyhow::Result<String> {
     validate_event_recording_policy(
         config.recording_mode,
         config.event_pre_recording_duration_secs,
@@ -3730,8 +3731,27 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
     let secrets = load_secrets(path)?;
     let defaults = camera_defaults_from_table(&root, &secrets)?;
     let existing = camera_locations(&root, config.ip)?;
-    let (namespace, name) = if let Some((namespace, name)) = existing {
-        (namespace, name)
+    let (namespace, name) = if let Some((namespace, old_name)) = existing {
+        if let Some(requested) = rename_to.map(str::trim).filter(|v| !v.is_empty())
+            && requested != old_name
+        {
+            if requested.chars().any(char::is_control) {
+                anyhow::bail!("camera name must contain printable text");
+            }
+            let cameras = root
+                .get_mut(&namespace)
+                .and_then(toml::Value::as_table_mut)
+                .ok_or_else(|| anyhow::anyhow!("{namespace} is not a configuration table"))?;
+            if cameras.contains_key(requested) {
+                anyhow::bail!("camera name '{requested}' already exists in [{namespace}]");
+            }
+            if let Some(table) = cameras.remove(&old_name) {
+                cameras.insert(requested.to_owned(), table);
+            }
+            (namespace, requested.to_owned())
+        } else {
+            (namespace, old_name)
+        }
     } else {
         let cameras = root
             .entry("cameras".to_owned())
@@ -3757,6 +3777,9 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
     for key in MANAGED_CAMERA_KEYS {
         camera.remove(*key);
     }
+    if replace_events {
+        camera.remove("events");
+    }
     set_camera_credential(
         camera,
         &original,
@@ -3773,7 +3796,14 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
         &defaults.password,
         &secrets,
     )?;
-    merge_camera_fields(camera, &original, config, &defaults, &secrets)?;
+    merge_camera_fields(
+        camera,
+        &original,
+        config,
+        &defaults,
+        &secrets,
+        replace_events,
+    )?;
 
     camera.insert(
         CAMERA_PROFILE_IDENTITY.to_owned(),
@@ -3785,31 +3815,13 @@ pub fn upsert_camera(path: &Path, config: &CameraConfig) -> anyhow::Result<Strin
     Ok(name)
 }
 
-/// Removes an explicit `[cameras.<id>.events]` override for `ip` when cleared via settings API.
-pub fn clear_camera_events(path: &Path, ip: IpAddr) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    let mut root: toml::Table = toml::from_str(&text)?;
-    let Some((namespace, name)) = camera_locations(&root, ip)? else {
-        return Ok(());
-    };
-    if let Some(camera) = root
-        .get_mut(&namespace)
-        .and_then(toml::Value::as_table_mut)
-        .and_then(|cameras| cameras.get_mut(&name))
-        .and_then(toml::Value::as_table_mut)
-        && camera.remove("events").is_some()
-    {
-        write_private_file_atomically(path, toml::to_string_pretty(&root)?.as_bytes())?;
-    }
-    Ok(())
-}
-
 fn merge_camera_fields(
     camera: &mut toml::Table,
     original: &toml::Table,
     config: &CameraConfig,
     defaults: &CameraCredentialDefaults,
     secrets: &Secrets,
+    replace_events: bool,
 ) -> anyhow::Result<()> {
     let serialized: toml::Table = toml::Value::try_from(config)?
         .as_table()
@@ -3824,7 +3836,7 @@ fn merge_camera_fields(
             // This numeric table is a replacement. Omitted stream keys restore inheritance.
             let value = if matches!(key.as_str(), "recorded_audio" | "live_audio") {
                 value
-            } else if key == "tapo" {
+            } else if key == "tapo" || (key == "events" && replace_events) {
                 preserve_tapo_secret_references(original.get(&key), value, secrets)?
             } else {
                 preserve_secret_reference(original.get(&key), value, secrets)?
@@ -4031,7 +4043,9 @@ fn camera_locations(
 
 fn unique_camera_key(cameras: &toml::Table, config: &CameraConfig) -> String {
     let base = config
-        .display_name()
+        .name
+        .as_deref()
+        .or_else(|| config.display_name())
         .map(sanitize_camera_key)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| format!("camera_{}", config.ip.to_string().replace(['.', ':'], "_")));

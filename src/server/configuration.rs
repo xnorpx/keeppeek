@@ -276,7 +276,11 @@ fn plan_configuration_change_as(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (config_path, root, templates, current_revision) = load_revision_state(state)?;
-    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    require_revision_for_table(
+        &root,
+        &request.expected_configuration_revision,
+        &current_revision,
+    )?;
     let change = request
         .change
         .and_then(|change| change.change)
@@ -339,8 +343,38 @@ impl ExtendedCameraPatch {
     }
 }
 
-pub(super) fn current_snapshot_revision(state: &ServerState) -> Option<String> {
-    current_configuration_revision(state).ok()
+pub(super) fn snapshot_revision_for_table(
+    config_path: &Path,
+    root: &toml::Table,
+) -> anyhow::Result<String> {
+    let templates = load_templates(config_path)?;
+    configuration_revision(root, &templates)
+}
+
+fn runtime_revision_for_table(root: &toml::Table) -> String {
+    let serialized = toml::to_string(root).unwrap_or_default();
+    Sha256::digest(serialized.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn require_revision_for_table(
+    root: &toml::Table,
+    expected: &str,
+    snapshot_rev: &str,
+) -> Result<(), ControlCommandError> {
+    if expected == snapshot_rev || expected == runtime_revision_for_table(root) {
+        Ok(())
+    } else {
+        Err(configuration_error(
+            proto::ConfigurationErrorCode::Conflict,
+            proto::ErrorCode::Rejected,
+            "configuration changed after this editor was opened",
+            snapshot_rev,
+            Vec::new(),
+        ))
+    }
 }
 
 pub(super) fn plan_configuration_change_with_extras(
@@ -358,7 +392,11 @@ pub(super) fn plan_configuration_change_with_extras(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (config_path, root, templates, current_revision) = load_revision_state(state)?;
-    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    require_revision_for_table(
+        &root,
+        &request.expected_configuration_revision,
+        &current_revision,
+    )?;
     let change = request
         .change
         .and_then(|change| change.change)
@@ -405,7 +443,10 @@ fn plan_camera_change(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Camera planning threads revision state, target selector, change, and optional extended patch through one helper."
+)]
 fn plan_camera_change_with_extras(
     state: &ServerState,
     config_path: &Path,
@@ -459,8 +500,13 @@ fn plan_camera_change_with_extras(
     };
     if let Some(extras) = extras {
         let mut extra_issues = Vec::new();
-        let extra_fields =
-            apply_extended_camera_patch(&mut candidate, &targets, extras, &mut extra_issues);
+        let extra_fields = apply_extended_camera_patch(
+            config_path,
+            &mut candidate,
+            &targets,
+            extras,
+            &mut extra_issues,
+        );
         if !extra_issues.is_empty() {
             return Err(configuration_validation_error(
                 &current_revision,
@@ -617,7 +663,7 @@ fn apply_configuration_plan_as(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (config_path, root, _templates, current_revision) = load_revision_state(state)?;
-    validate_apply_plan(state, &stored, &request, &current_revision)?;
+    validate_apply_plan(state, &root, &stored, &request, &current_revision)?;
     let before = config::validated_configuration_table(&config_path, &root).map_err(|error| {
         configuration_internal_error("validate current configuration before commit", error)
     })?;
@@ -721,11 +767,16 @@ fn commit_preserving_plan(
 
 fn validate_apply_plan(
     state: &ServerState,
+    root: &toml::Table,
     stored: &StoredPlan,
     request: &proto::ApplyConfigurationPlan,
     current_revision: &str,
 ) -> Result<(), ControlCommandError> {
-    require_revision(&request.expected_configuration_revision, current_revision)?;
+    require_revision_for_table(
+        root,
+        &request.expected_configuration_revision,
+        current_revision,
+    )?;
     if stored.plan.configuration_revision != current_revision {
         return Err(configuration_error(
             proto::ConfigurationErrorCode::TargetChanged,
@@ -1383,17 +1434,63 @@ fn patch_camera_privacy(
 }
 
 fn apply_extended_camera_patch(
+    config_path: &Path,
     root: &mut toml::Table,
     targets: &[LoadedCameraConfiguration],
     extras: &ExtendedCameraPatch,
     issues: &mut Vec<proto::ConfigurationIssue>,
 ) -> Vec<String> {
     let mut fields = Vec::new();
-    if let Some(tapo) = &extras.tapo {
-        fields.push("tapo".to_owned());
-        for target in targets {
-            apply_to_camera_tables(root, target.config.ip, |table| match tapo {
-                Some(cfg) => match toml::Value::try_from(cfg) {
+    apply_extended_tapo(
+        config_path,
+        root,
+        targets,
+        extras.tapo.as_ref(),
+        &mut fields,
+        issues,
+    );
+    apply_extended_events(
+        config_path,
+        root,
+        targets,
+        extras.events.as_ref(),
+        &mut fields,
+        issues,
+    );
+    apply_extended_audio(root, targets, extras, &mut fields);
+    apply_extended_name(root, targets, extras.name.as_ref(), &mut fields, issues);
+    fields
+}
+
+fn apply_extended_tapo(
+    config_path: &Path,
+    root: &mut toml::Table,
+    targets: &[LoadedCameraConfiguration],
+    tapo: Option<&Option<crate::cameras::tapo::TapoCameraConfig>>,
+    fields: &mut Vec<String>,
+    issues: &mut Vec<proto::ConfigurationIssue>,
+) {
+    let Some(tapo) = tapo else { return };
+    fields.push("tapo".to_owned());
+    for target in targets {
+        apply_to_camera_tables(root, target.config.ip, |table| match tapo {
+            Some(patch) => {
+                let existing = table
+                    .get("tapo")
+                    .cloned()
+                    .and_then(|v| v.try_into::<crate::cameras::tapo::TapoCameraConfig>().ok());
+                let merged = super::merge_tapo_camera_config(existing, patch.clone());
+                if let Err(error) =
+                    super::mcp_config_policy::validate_tapo_mcp_config(config_path, &merged)
+                {
+                    issues.push(configuration_issue(
+                        "tapo",
+                        "tapo_invalid",
+                        error.message().to_owned(),
+                    ));
+                    return;
+                }
+                match toml::Value::try_from(&merged) {
                     Ok(value) => {
                         table.insert("tapo".to_owned(), value);
                     }
@@ -1402,43 +1499,61 @@ fn apply_extended_camera_patch(
                         "tapo_invalid",
                         error.to_string(),
                     )),
-                },
-                None => {
-                    table.remove("tapo");
                 }
-            });
-        }
+            }
+            None => {
+                table.remove("tapo");
+            }
+        });
     }
-    if let Some(events) = &extras.events {
-        fields.push("events".to_owned());
-        for target in targets {
-            if let Some(cfg) = events
-                && let Err(error) = cfg.validate(target.config.ip)
-            {
-                issues.push(configuration_issue(
+}
+
+fn apply_extended_events(
+    config_path: &Path,
+    root: &mut toml::Table,
+    targets: &[LoadedCameraConfiguration],
+    events: Option<&Option<crate::cameras::events::EventConfig>>,
+    fields: &mut Vec<String>,
+    issues: &mut Vec<proto::ConfigurationIssue>,
+) {
+    let Some(events) = events else { return };
+    fields.push("events".to_owned());
+    for target in targets {
+        if let Some(cfg) = events
+            && let Err(error) =
+                super::validate_camera_events_with_secrets(config_path, target.config.ip, cfg)
+        {
+            issues.push(configuration_issue(
+                "events",
+                "events_invalid",
+                error.message,
+            ));
+            continue;
+        }
+        apply_to_camera_tables(root, target.config.ip, |table| match events {
+            Some(cfg) => match toml::Value::try_from(cfg) {
+                Ok(value) => {
+                    table.insert("events".to_owned(), value);
+                }
+                Err(error) => issues.push(configuration_issue(
                     "events",
                     "events_invalid",
                     error.to_string(),
-                ));
-                continue;
+                )),
+            },
+            None => {
+                table.remove("events");
             }
-            apply_to_camera_tables(root, target.config.ip, |table| match events {
-                Some(cfg) => match toml::Value::try_from(cfg) {
-                    Ok(value) => {
-                        table.insert("events".to_owned(), value);
-                    }
-                    Err(error) => issues.push(configuration_issue(
-                        "events",
-                        "events_invalid",
-                        error.to_string(),
-                    )),
-                },
-                None => {
-                    table.remove("events");
-                }
-            });
-        }
+        });
     }
+}
+
+fn apply_extended_audio(
+    root: &mut toml::Table,
+    targets: &[LoadedCameraConfiguration],
+    extras: &ExtendedCameraPatch,
+    fields: &mut Vec<String>,
+) {
     if let Some(recorded_audio) = &extras.recorded_audio {
         fields.push("recorded_audio".to_owned());
         for target in targets {
@@ -1469,29 +1584,79 @@ fn apply_extended_camera_patch(
             });
         }
     }
-    if let Some(name_update) = &extras.name {
-        fields.push("name".to_owned());
-        for target in targets {
-            apply_to_camera_tables(root, target.config.ip, |table| match name_update {
-                Some(value) => {
-                    let trimmed = value.trim();
-                    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-                        issues.push(configuration_issue(
-                            "name",
-                            "name_invalid",
-                            "Camera name must contain printable text.".to_owned(),
-                        ));
-                    } else {
-                        table.insert("name".to_owned(), toml::Value::String(trimmed.to_owned()));
-                    }
-                }
-                None => {
-                    table.remove("name");
-                }
-            });
+}
+
+fn apply_extended_name(
+    root: &mut toml::Table,
+    targets: &[LoadedCameraConfiguration],
+    name_update: Option<&Option<String>>,
+    fields: &mut Vec<String>,
+    issues: &mut Vec<proto::ConfigurationIssue>,
+) {
+    let Some(name_update) = name_update else {
+        return;
+    };
+    fields.push("name".to_owned());
+    let Some(raw) = name_update.as_deref() else {
+        issues.push(configuration_issue(
+            "name",
+            "name_clear_forbidden",
+            "Cannot clear the storage key name of an existing camera.".to_owned(),
+        ));
+        return;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        issues.push(configuration_issue(
+            "name",
+            "name_invalid",
+            "Camera name must contain printable text.".to_owned(),
+        ));
+        return;
+    }
+    if targets.len() != 1 {
+        issues.push(configuration_issue(
+            "name",
+            "name_multi_target",
+            "Renaming a camera requires targeting exactly one camera.".to_owned(),
+        ));
+        return;
+    }
+    let ip = targets[0].config.ip;
+    for (ns, ns_val) in root.iter_mut() {
+        if config::is_reserved_section(ns) {
+            continue;
+        }
+        let Some(ns_tbl) = ns_val.as_table_mut() else {
+            continue;
+        };
+        let old_key = ns_tbl
+            .iter()
+            .find(|(_, v)| {
+                v.as_table()
+                    .and_then(|t| t.get("ip"))
+                    .and_then(toml::Value::as_str)
+                    .and_then(|s| s.parse::<IpAddr>().ok())
+                    == Some(ip)
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(old_key) = old_key
+            && old_key != trimmed
+        {
+            if ns_tbl.contains_key(trimmed) {
+                issues.push(configuration_issue(
+                    "name",
+                    "name_conflict",
+                    format!("Camera name '{trimmed}' already exists in [{ns}]."),
+                ));
+                return;
+            }
+            if let Some(cam_val) = ns_tbl.remove(&old_key) {
+                ns_tbl.insert(trimmed.to_owned(), cam_val);
+            }
+            return;
         }
     }
-    fields
 }
 
 fn patch_camera_targets(
@@ -2531,7 +2696,13 @@ fn effective_field_value(config: &CameraConfig, field: &str, secret: bool) -> St
                 "not configured".to_owned()
             }
         }
-        "events" => "configured".to_owned(),
+        "events" => {
+            if config.events.is_default() {
+                "default".to_owned()
+            } else {
+                "configured".to_owned()
+            }
+        }
         "recorded_audio" => format!("{:?}", config.recorded_audio),
         "live_audio" => format!("{:?}", config.live_audio),
         "display_name" => config
@@ -2610,7 +2781,11 @@ fn save_template(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (config_path, root, mut document, current_revision) = load_revision_state(state)?;
-    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    require_revision_for_table(
+        &root,
+        &request.expected_configuration_revision,
+        &current_revision,
+    )?;
     let template = request.template.ok_or_else(|| {
         configuration_validation_error(
             &current_revision,
@@ -2725,8 +2900,12 @@ fn duplicate_template(
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (config_path, _root, mut document, current_revision) = load_revision_state(state)?;
-    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    let (config_path, root, mut document, current_revision) = load_revision_state(state)?;
+    require_revision_for_table(
+        &root,
+        &request.expected_configuration_revision,
+        &current_revision,
+    )?;
     if document.templates.len() >= MAXIMUM_TEMPLATES {
         return Err(configuration_validation_error(
             &current_revision,
@@ -2794,8 +2973,12 @@ fn delete_template(
         .config_update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (config_path, _root, mut document, current_revision) = load_revision_state(state)?;
-    require_revision(&request.expected_configuration_revision, &current_revision)?;
+    let (config_path, root, mut document, current_revision) = load_revision_state(state)?;
+    require_revision_for_table(
+        &root,
+        &request.expected_configuration_revision,
+        &current_revision,
+    )?;
     let original_len = document.templates.len();
     document
         .templates

@@ -216,7 +216,7 @@ impl SupervisorRuntime {
         updates_config_from_live_policy(live_status.update_policy)
     }
 
-    fn set_policy(&self, config: UpdatesConfig, updated_at_unix_ms: u64) {
+    pub(super) fn set_policy(&self, config: UpdatesConfig, updated_at_unix_ms: u64) {
         let mut guard = self
             .policy
             .lock()
@@ -578,7 +578,7 @@ impl SupervisorRuntime {
         })
     }
 
-    fn signal_reload_policy(&self) {
+    pub(super) fn signal_reload_policy(&self) {
         if !self.supervised {
             return;
         }
