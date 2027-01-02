@@ -40,6 +40,40 @@ const mockState = vi.hoisted(() => ({
 		estimatedBitrateBps: number | null;
 	},
 	configure: vi.fn(async () => undefined),
+	planConfigurationChange: vi.fn(async (_request: unknown) => ({
+		plan_id: 'plan-sleep-1',
+		configuration_revision: 'rev-1',
+		expires_at_ms: Date.now() + 60_000,
+		authoritative_target_count: 1,
+		targets: [],
+		changes: [],
+		issues: [],
+		impact: 'reconnect_camera',
+		valid: true,
+		apply_semantics: 'Privacy policy changes are applied immediately.'
+	})),
+	applyConfigurationPlan: vi.fn(async (_planId: string, _expectedRevision: string) => ({
+		plan_id: 'plan-sleep-1',
+		configuration_committed: true,
+		activations: [],
+		impact: 'reconnect_camera',
+		snapshot: {
+			contract_version: 1,
+			configuration_revision: 'rev-2',
+			defaults: {},
+			cameras: [],
+			templates: [],
+			limits: {
+				maximum_templates: 10,
+				maximum_template_name_bytes: 64,
+				maximum_template_description_bytes: 256,
+				maximum_plan_targets: 50,
+				maximum_import_bytes: 65536
+			},
+			domains: [],
+			privacy_default: null
+		}
+	})),
 	setMotionDetection: vi.fn(
 		async (_sourceId: string, enabled: boolean, detectionType?: string) => ({
 			supported: true,
@@ -142,6 +176,9 @@ vi.mock('$lib/control-context', () => ({
 		})),
 		searchCameraCatalog: vi.fn(async () => []),
 		searchEventMetadata: vi.fn(async () => ({ hits: [] })),
+		getPtzPresets: vi.fn(async () => []),
+		planConfigurationChange: mockState.planConfigurationChange,
+		applyConfigurationPlan: mockState.applyConfigurationPlan,
 		setMotionDetection: mockState.setMotionDetection
 	})
 }));
@@ -883,5 +920,138 @@ describe('/camera battery sleep, UI link, preview stream, and audio detection', 
 
 		await page.getByRole('button', { name: 'Close discussion export dialog' }).click();
 		await view.unmount();
+	});
+
+	it('gates the hardware sleep button on Tapo imaging support or active privacy', async () => {
+		await page.viewport(1440, 900);
+		mockState.accessRole = 'administrator';
+		mockState.planConfigurationChange.mockClear();
+		mockState.applyConfigurationPlan.mockClear();
+		const baseTapo = (imaging: boolean, privacyActive: boolean): CameraDetailsResponse => ({
+			camera: {
+				id: '192.0.2.44',
+				ip: '192.0.2.44',
+				name: 'Tapo C225',
+				manufacturer: 'TP-Link',
+				model: 'Tapo C225',
+				firmware_version: '1.3.2',
+				is_reolink: false,
+				capabilities: {
+					ptz: true,
+					audio: true,
+					events: true,
+					recording: true,
+					analytics: false,
+					imaging,
+					two_way_audio: false
+				},
+				profiles: [
+					{
+						name: 'mainStream',
+						stream: 'main',
+						encoding: 'h264',
+						resolution: '2688x1520',
+						framerate: 25,
+						bitrate_kbps: 2048,
+						gop: 25,
+						h264_profile: 'Main',
+						audio: null
+					}
+				]
+			},
+			health: {
+				id: '192.0.2.44',
+				ip: '192.0.2.44',
+				name: 'Tapo C225',
+				manufacturer: 'TP-Link',
+				model: 'Tapo C225',
+				firmware_version: '1.3.2',
+				backend: 'retina',
+				transport: 'tcp',
+				lifecycle: 'connected',
+				state: 'healthy',
+				reason: 'healthy',
+				detail: 'Connected',
+				last_error: null,
+				configured_profiles: [
+					{
+						name: 'mainStream',
+						stream: 'main',
+						encoding: 'h264',
+						resolution: '2688x1520',
+						framerate: 25,
+						bitrate_kbps: 2048,
+						gop: 25,
+						h264_profile: 'Main',
+						audio: null
+					}
+				],
+				streams: [],
+				privacy: {
+					configured: privacyActive,
+					active: privacyActive,
+					enabled: privacyActive,
+					timezone: 'UTC',
+					next_transition_at_ms: null,
+					configured_source: privacyActive ? 'camera' : 'none',
+					effective_source: privacyActive ? 'camera' : 'none',
+					override_expires_at_ms: null,
+					override_actor: null,
+					override_reason: null,
+					blocked_capabilities: privacyActive ? ['live'] : [],
+					error: null,
+					revision: 1
+				}
+			},
+			motion_detection: { supported: false, controllable: false, enabled: null, error: null }
+		});
+
+		// 1. ONVIF-only Tapo (no imaging capability, awake) hides Sleep button.
+		mockState.details = baseTapo(false, false);
+		mockState.settings = [];
+		setMockCameraId('192.0.2.44');
+		const hiddenView = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Tapo C225' })).toBeVisible();
+		expect(document.querySelector('[data-camera-privacy-sleep-toggle]')).toBeNull();
+		await hiddenView.unmount();
+
+		// 2. Tapo with verified imaging capability shows Sleep button and applies privacy plan.
+		mockState.details = baseTapo(true, false);
+		const sleepView = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Tapo C225' })).toBeVisible();
+		const sleepButton = page.getByRole('button', { name: 'Sleep camera', exact: true });
+		await expect.element(sleepButton).toBeVisible();
+		await sleepButton.click();
+		await expect.poll(() => mockState.planConfigurationChange.mock.calls.length).toBe(1);
+		expect(mockState.planConfigurationChange).toHaveBeenCalledWith(
+			expect.objectContaining({
+				expected_configuration_revision: 'rev-1',
+				targets: { mode: 'camera-ids', camera_ids: ['192.0.2.44'] },
+				change: {
+					mode: 'privacy',
+					patch: {
+						schedule: expect.objectContaining({
+							operation: 'set',
+							value: expect.objectContaining({
+								enabled: true,
+								keep_camera_connected: false
+							})
+						})
+					}
+				}
+			})
+		);
+		await expect.poll(() => mockState.applyConfigurationPlan.mock.calls.length).toBe(1);
+		await sleepView.unmount();
+
+		// 3. Camera stuck in privacy mode without imaging still shows Wake buttons.
+		mockState.details = baseTapo(false, true);
+		const wakeView = await render(CameraPage);
+		await expect.element(page.getByRole('heading', { name: 'Tapo C225' })).toBeVisible();
+		expect(
+			document.querySelector('[data-camera-privacy-sleep-toggle="192.0.2.44"]')
+		).not.toBeNull();
+		expect(document.querySelector('[data-camera-privacy-wake="192.0.2.44"]')).not.toBeNull();
+		await wakeView.unmount();
 	});
 });
