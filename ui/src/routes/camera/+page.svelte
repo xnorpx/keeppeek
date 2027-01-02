@@ -19,6 +19,7 @@
 		type MobileCameraMode,
 		type MobileRecentEvent
 	} from '$lib/components/MobileCameraPage.svelte';
+	import { canToggleHardwareSleep, hardwareSleepPrivacyPatch } from '$lib/camera-control';
 	import { recoverRemoveCameraError } from '$lib/camera-inventory';
 	import { bestCatalogCameraMatch, firstHttpCameraCatalogSource } from '$lib/camera-wizard';
 	import { alignCameraDetections, detectionLabel } from '$lib/detections';
@@ -132,8 +133,12 @@
 	let privacyStatus = $derived(
 		liveHealth?.privacy ?? effectiveConfiguration?.privacy_status ?? null
 	);
+	let privacyActive = $derived(privacyStatus?.active === true);
 	let playbackPreferences = $state.raw(defaultPlaybackPreferences());
 	let isBatteryCamera = $derived(isBatteryCameraHealth(liveHealth));
+	let canToggleHardwarePrivacySleep = $derived(
+		administrator && !isBatteryCamera && canToggleHardwareSleep(camera, privacyActive)
+	);
 	let batterySleeping = $derived(
 		isBatteryCamera && dashboardBatteryPreference(playbackPreferences, cameraId) === 'sleeping'
 	);
@@ -659,6 +664,25 @@
 		}
 	}
 
+	async function toggleHardwareSleep(): Promise<void> {
+		const targetCamera = camera;
+		const id = cameraId;
+		if (!targetCamera || savingPrivacy) return;
+		if (!configurationSnapshot) {
+			try {
+				configurationSnapshot = await controlClient.getConfigurationSnapshot();
+			} catch (cause) {
+				if (cameraId === id) {
+					privacyError =
+						cause instanceof Error ? cause.message : 'Configuration snapshot is unavailable.';
+				}
+				return;
+			}
+			if (cameraId !== id) return;
+		}
+		await savePrivacy(hardwareSleepPrivacyPatch(!privacyActive));
+	}
+
 	async function savePrivacy(patch: PrivacySchedulePatch): Promise<void> {
 		const targetCamera = camera;
 		const snapshot = configurationSnapshot;
@@ -1040,6 +1064,25 @@
 					{/if}
 				</button>
 			{/if}
+			{#if canToggleHardwarePrivacySleep}
+				<button
+					type="button"
+					data-camera-privacy-sleep-toggle={camera.id}
+					disabled={savingPrivacy}
+					class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 {privacyActive
+						? 'border-primary bg-primary text-on-primary hover:bg-primary/90'
+						: 'text-foreground hover:bg-muted'}"
+					onclick={() => void toggleHardwareSleep()}
+				>
+					{#if privacyActive}
+						<PlayIcon class="size-3.5" />
+						{savingPrivacy ? 'Waking…' : 'Wake camera'}
+					{:else}
+						<MoonIcon class="size-3.5" />
+						{savingPrivacy ? 'Sleeping…' : 'Sleep camera'}
+					{/if}
+				</button>
+			{/if}
 			{#if cameraUiHref}
 				<p>The camera UI link works only from a device on the same network as the camera.</p>
 			{/if}
@@ -1238,6 +1281,34 @@
 						</button>
 					</div>
 				{/if}
+				{#if canToggleHardwarePrivacySleep && mobileMode === 'live'}
+					<div
+						data-mobile-camera-privacy-sleep
+						class="mx-3 mt-2 flex items-center justify-between gap-3 rounded-sm border border-hairline bg-surface px-3 py-2 text-xs md:hidden"
+					>
+						<div class="flex items-center gap-2 text-text-muted">
+							<MoonIcon class="size-3.5 shrink-0" />
+							<span>{privacyActive ? 'Camera is asleep' : 'Hardware sleep available'}</span>
+						</div>
+						<button
+							type="button"
+							data-camera-privacy-sleep-toggle={camera.id}
+							disabled={savingPrivacy}
+							class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-sm px-3 text-xs font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 {privacyActive
+								? 'bg-primary text-on-primary'
+								: 'border border-hairline-strong bg-raised text-foreground'}"
+							onclick={() => void toggleHardwareSleep()}
+						>
+							{#if privacyActive}
+								<PlayIcon class="size-3.5" />
+								{savingPrivacy ? 'Waking…' : 'Wake'}
+							{:else}
+								<MoonIcon class="size-3.5" />
+								{savingPrivacy ? 'Sleeping…' : 'Sleep'}
+							{/if}
+						</button>
+					</div>
+				{/if}
 				<MobileCameraPage
 					{camera}
 					health={liveHealth}
@@ -1327,7 +1398,10 @@
 							health={liveHealth}
 							stream={activePreviewStream}
 							{previewAvailable}
-							privacyActive={privacyStatus?.active === true}
+							{privacyActive}
+							canWakePrivacy={canToggleHardwarePrivacySleep}
+							wakingPrivacy={savingPrivacy}
+							onwakeprivacy={() => void toggleHardwareSleep()}
 							{listenMuted}
 							commandTransportAvailable
 						/>

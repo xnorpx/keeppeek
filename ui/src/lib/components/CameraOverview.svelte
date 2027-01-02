@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { presentCameraControl } from '$lib/camera-control';
 	import type { CameraHealth, CameraListItem } from '$lib/types';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import RadioIcon from '@lucide/svelte/icons/radio';
 	import CameraPtzControl from './CameraPtzControl.svelte';
 	import LiveVideo from './LiveVideo.svelte';
@@ -11,6 +12,9 @@
 		stream: 'main' | 'sub';
 		previewAvailable: boolean;
 		privacyActive?: boolean;
+		canWakePrivacy?: boolean;
+		wakingPrivacy?: boolean;
+		onwakeprivacy?: () => void;
 		listenMuted?: boolean;
 		commandTransportAvailable?: boolean;
 		paperFrame?: boolean;
@@ -22,6 +26,9 @@
 		stream,
 		previewAvailable,
 		privacyActive = false,
+		canWakePrivacy = false,
+		wakingPrivacy = false,
+		onwakeprivacy,
 		listenMuted = false,
 		commandTransportAvailable = false,
 		paperFrame = false
@@ -111,12 +118,26 @@
 				</div>
 			{:else if privacyActive}
 				<div class="absolute inset-0 grid place-items-center px-6 text-center">
-					<div class="space-y-2">
-						<RadioIcon class="mx-auto size-5 text-primary-soft" />
-						<p class="text-sm font-medium text-white">Privacy active</p>
-						<p class="text-xs text-text-muted">
-							Server media delivery is blocked until the schedule ends.
-						</p>
+					<div class="space-y-3">
+						<div class="space-y-2">
+							<RadioIcon class="mx-auto size-5 text-primary-soft" />
+							<p class="text-sm font-medium text-white">Privacy active</p>
+							<p class="text-xs text-text-muted">
+								Server media delivery is blocked until the schedule ends.
+							</p>
+						</div>
+						{#if canWakePrivacy && onwakeprivacy}
+							<button
+								type="button"
+								data-camera-privacy-wake={camera.id}
+								disabled={wakingPrivacy}
+								class="inline-flex min-h-9 items-center gap-1.5 rounded-sm bg-primary px-3 text-xs font-semibold text-on-primary hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+								onclick={onwakeprivacy}
+							>
+								<PlayIcon class="size-3.5" />
+								{wakingPrivacy ? 'Waking camera…' : 'Wake camera'}
+							</button>
+						{/if}
 					</div>
 				</div>
 			{:else if previewAvailable}
