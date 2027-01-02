@@ -34,6 +34,22 @@ export interface DoorbellCapabilities {
 	hardwired_chime: boolean;
 }
 
+export type TalkbackStatus = 'pending' | 'supported' | 'unsupported';
+
+export type TalkbackMethod =
+	'hikvision_isapi' | 'dahua_cgi' | 'tapo_8800' | 'tapo_hub_8800' | 'reolink_baichuan';
+
+export type TalkbackDuplexMode = 'unknown' | 'half_duplex' | 'full_duplex';
+
+export interface TalkbackCapability {
+	status: TalkbackStatus;
+	method?: TalkbackMethod | null;
+	duplex: TalkbackDuplexMode;
+	codec?: string | null;
+	label: string;
+	reason: string;
+}
+
 export interface CameraCapabilities {
 	ptz: boolean;
 	audio: boolean;
@@ -42,6 +58,8 @@ export interface CameraCapabilities {
 	analytics: boolean;
 	imaging: boolean;
 	two_way_audio: boolean;
+	talkback_duplex?: TalkbackDuplexMode;
+	talkback?: TalkbackCapability;
 	doorbell?: DoorbellCapabilities;
 }
 

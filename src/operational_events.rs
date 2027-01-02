@@ -1191,6 +1191,7 @@ mod tests {
             lifecycle: Some("degraded".to_owned()),
             last_error: None,
             configured_profiles: Vec::new(),
+            talkback: crate::cameras::TalkbackCapability::default(),
             streams,
         }
     }

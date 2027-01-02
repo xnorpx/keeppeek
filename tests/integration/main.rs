@@ -30,6 +30,7 @@ mod runtime_profiles;
 mod runtime_profiles_capacity;
 mod server_client;
 mod state_store_contract;
+mod talkback_e2e;
 mod tapo_controls;
 mod tapo_events;
 mod tapo_hardware;

@@ -1166,15 +1166,23 @@ fn onvif_goto_preset(camera: &CameraEntry, info: &OnvifPtzInfo, preset: u32) -> 
     Ok(())
 }
 
-fn hikvision_route(camera: &CameraEntry) -> Option<crate::isapi::Route> {
+pub(super) fn hikvision_route(camera: &CameraEntry) -> Option<crate::isapi::Route> {
     if camera.info.is_reolink {
         return None;
     }
-    crate::isapi::Route::for_control(
-        &camera.configuration,
-        camera.info.ports.http,
-        camera.info.manufacturer.as_deref(),
-    )
+    let manufacturer = camera
+        .info
+        .manufacturer
+        .as_deref()
+        .or(camera.reported_manufacturer.as_deref());
+    crate::isapi::Route::for_control(&camera.configuration, camera.info.ports.http, manufacturer)
+        .or_else(|| {
+            camera
+                .runtime_camera
+                .as_ref()
+                .filter(|_| camera.configuration.manufacturer_override().is_none())
+                .and_then(crate::isapi::Route::for_camera)
+        })
 }
 
 pub(super) fn dahua_route(camera: &CameraEntry) -> Option<crate::dahua::Route> {

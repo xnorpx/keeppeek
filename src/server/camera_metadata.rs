@@ -3,6 +3,8 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 mod speaker;
 
+pub(in crate::server) use speaker::{TapoTalkbackOutcome, evaluate_camera_talkback};
+
 use crate::cameras::reolink::ReolinkDoorbellCapabilities;
 
 use super::{CameraConfig, CameraEntry, MAX_CAMERA_METADATA_WORKERS, ServerState};
@@ -12,12 +14,8 @@ const REPROBE_COOLDOWN: Duration = Duration::from_secs(60);
 const REPROBE_HISTORY_MAX: usize = 1024;
 
 impl CameraEntry {
-    pub(super) const fn speaker_available(&self) -> bool {
-        if self.info.is_reolink {
-            self.reolink_talk_permitted && self.reolink_profile_verified
-        } else {
-            self.info.capabilities.two_way_audio
-        }
+    pub(super) fn speaker_available(&self) -> bool {
+        evaluate_camera_talkback(self).status == crate::cameras::TalkbackStatus::Supported
     }
 
     fn may_read_audio_outputs(
@@ -179,6 +177,9 @@ fn run(state: &ServerState) {
         if current(state, &entry) {
             state.probe_tapo_speaker(&entry, identified.ports.media);
         }
+        if current(state, &entry) {
+            state.mark_talkback_probed(&entry);
+        }
     }
 }
 
@@ -224,15 +225,20 @@ pub(super) fn forget_removed_audio(state: &ServerState, source_id: &str) {
         return;
     };
     camera.control_revision = std::sync::Arc::new(());
+    camera.talkback_probed = false;
+    camera.tapo_talkback = None;
     camera.info.capabilities.two_way_audio = false;
     camera.info.capabilities.talkback_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
     if let Some(report) = &mut camera.dahua {
         report.talkback = None;
     }
     if camera.info.is_reolink {
+        camera.reolink_talk_probed = false;
+        camera.reolink_speaker_probed = false;
         camera.reolink_talk_permitted = false;
         camera.reolink_profile_verified = false;
         camera.reolink_talk_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
+        camera.reolink_talk_sample_rate_hz = None;
         camera.info.capabilities.quick_replies.clear();
         camera.info.capabilities.chimes.clear();
         camera.info.capabilities.doorbell = Default::default();
@@ -258,6 +264,7 @@ fn apply_audio_capabilities(
         let before = camera.speaker_available();
         let before_audio = camera.info.capabilities.audio;
         let before_doorbell = camera.info.capabilities.doorbell;
+        let before_talkback = evaluate_camera_talkback(camera);
         let different_assets = |previous: &[crate::cameras::CameraAudioAsset],
                                 next: &[(String, String)]| {
             !previous
@@ -271,19 +278,25 @@ fn apply_audio_capabilities(
                 &capabilities.quick_reply_assets,
             ) || different_assets(&camera.info.capabilities.chimes, &capabilities.chime_assets);
         camera.info.capabilities.audio |= capabilities.audio;
+        camera.reolink_talk_probed = true;
         camera.reolink_talk_permitted = capabilities.talkback;
         if !camera.reolink_talk_permitted {
+            camera.reolink_speaker_probed = false;
             camera.reolink_profile_verified = false;
             camera.reolink_talk_duplex = crate::cameras::TalkbackDuplexMode::Unknown;
+            camera.reolink_talk_sample_rate_hz = None;
+            camera.talkback_probed = true;
         }
         capabilities.apply_audio_assets(&mut camera.info.capabilities);
+        let after_talkback = evaluate_camera_talkback(camera);
         if before && !camera.speaker_available() {
             state.talkback.retire_source(&camera.info.id, &state.webrtc);
         }
         let changed = assets_changed
             || before != camera.speaker_available()
             || before_audio != camera.info.capabilities.audio
-            || before_doorbell != camera.info.capabilities.doorbell;
+            || before_doorbell != camera.info.capabilities.doorbell
+            || before_talkback != after_talkback;
         drop(cameras);
         if changed {
             state.webrtc.refresh_camera_capabilities(&previous.info.id);

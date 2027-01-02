@@ -38,6 +38,7 @@
 	} from '$lib/playback-preferences';
 	import { useControlClient } from '$lib/control-context';
 	import { ConfigurationRequestError } from '$lib/configuration-error';
+	import { presentCameraTalkback } from '$lib/talkback';
 	import { useLivePeer } from '$lib/stream-peer-context';
 	import type {
 		CameraCatalogCamera,
@@ -195,6 +196,9 @@
 			(livePeer.cameraAudioAssets?.[cameraId]?.twoWayAudio === true ||
 				camera?.capabilities?.two_way_audio === true)
 	);
+	let talkbackEvaluation = $derived(
+		presentCameraTalkback(camera?.capabilities, livePeer.cameraAudioAssets?.[cameraId])
+	);
 	let talkbackActive = $derived(
 		typeof livePeer.isTalkbackActiveFor === 'function'
 			? livePeer.isTalkbackActiveFor(cameraId)
@@ -321,17 +325,43 @@
 	let capabilityItems = $derived.by(() => {
 		const capabilities = camera?.capabilities;
 		if (!capabilities) return [];
-		const items: [string, boolean][] = [
-			['PTZ', capabilities.ptz],
-			['Audio', capabilities.audio],
-			['Events', capabilities.events],
-			['On-camera recording', capabilities.recording],
-			['Analytics', capabilities.analytics],
-			['Imaging', capabilities.imaging],
-			['Two-way audio', capabilities.two_way_audio]
+		const items: { label: string; value: string; supported: boolean; title?: string }[] = [
+			{ label: 'PTZ', value: capabilities.ptz ? 'yes' : 'no', supported: capabilities.ptz },
+			{ label: 'Audio', value: capabilities.audio ? 'yes' : 'no', supported: capabilities.audio },
+			{
+				label: 'Events',
+				value: capabilities.events ? 'yes' : 'no',
+				supported: capabilities.events
+			},
+			{
+				label: 'On-camera recording',
+				value: capabilities.recording ? 'yes' : 'no',
+				supported: capabilities.recording
+			},
+			{
+				label: 'Analytics',
+				value: capabilities.analytics ? 'yes' : 'no',
+				supported: capabilities.analytics
+			},
+			{
+				label: 'Imaging',
+				value: capabilities.imaging ? 'yes' : 'no',
+				supported: capabilities.imaging
+			},
+			{
+				label: 'Talkback',
+				value: talkbackEvaluation.label,
+				supported: talkbackEvaluation.status === 'supported',
+				title: talkbackEvaluation.reason
+			}
 		];
 		if (liveHealth?.dimensions?.recording_requested) {
-			items.push(['Server recording', recordingDiagnostics.state === 'recording']);
+			const recording = recordingDiagnostics.state === 'recording';
+			items.push({
+				label: 'Server recording',
+				value: recording ? 'yes' : 'no',
+				supported: recording
+			});
 		}
 		return items;
 	});
@@ -1927,6 +1957,29 @@
 						<p class="text-xs text-text-muted">No audio profile was reported.</p>
 					{/if}
 				</div>
+				<div
+					data-camera-talkback-card
+					class="mt-3 rounded-sm border border-hairline bg-raised p-3 text-xs"
+				>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<p class="font-medium">Talkback</p>
+						<span
+							class="font-mono text-2xs tracking-caps {talkbackEvaluation.status === 'supported'
+								? 'text-healthy'
+								: talkbackEvaluation.status === 'pending'
+									? 'text-activity'
+									: 'text-text-faint'}"
+						>
+							{talkbackEvaluation.status === 'supported'
+								? 'SUPPORTED'
+								: talkbackEvaluation.status === 'pending'
+									? 'CHECKING'
+									: 'NOT SUPPORTED'}
+						</span>
+					</div>
+					<p class="mt-1 font-medium text-foreground">{talkbackEvaluation.label}</p>
+					<p class="mt-0.5 font-mono text-2xs text-text-muted">{talkbackEvaluation.reason}</p>
+				</div>
 				{#if hasAudio && cameraSettings}
 					<div class="mt-4 space-y-4">
 						{#key cameraSettings.id}
@@ -1980,11 +2033,12 @@
 				</h2>
 				{#if capabilityItems.length}
 					<div class="flex flex-wrap gap-2">
-						{#each capabilityItems as [label, supported] (label)}
+						{#each capabilityItems as item (item.label)}
 							<span
-								class="border px-2 py-1 text-xs {supported
+								title={item.title}
+								class="border px-2 py-1 text-xs {item.supported
 									? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
-									: 'text-muted-foreground'}">{label}: {supported ? 'yes' : 'no'}</span
+									: 'text-muted-foreground'}">{item.label}: {item.value}</span
 							>
 						{/each}
 					</div>

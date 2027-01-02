@@ -475,6 +475,52 @@ pub enum TalkbackDuplexMode {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkbackStatus {
+    #[default]
+    Pending,
+    Supported,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkbackMethod {
+    HikvisionIsapi,
+    DahuaCgi,
+    Tapo8800,
+    TapoHub8800,
+    ReolinkBaichuan,
+}
+
+/// Canonical talkback capability evaluation for a camera.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TalkbackCapability {
+    pub status: TalkbackStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<TalkbackMethod>,
+    #[serde(default)]
+    pub duplex: TalkbackDuplexMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+    pub label: String,
+    pub reason: String,
+}
+
+impl Default for TalkbackCapability {
+    fn default() -> Self {
+        Self {
+            status: TalkbackStatus::Pending,
+            method: None,
+            duplex: TalkbackDuplexMode::Unknown,
+            codec: None,
+            label: "Checking talkback".to_owned(),
+            reason: "Talkback probe has not finished".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct DoorbellCapabilities {
     #[serde(default)]
     pub auto_reply: bool,
@@ -516,6 +562,8 @@ pub struct CameraCapabilities {
     pub talkback_duplex: TalkbackDuplexMode,
     #[serde(default)]
     pub doorbell: DoorbellCapabilities,
+    #[serde(default)]
+    pub talkback: TalkbackCapability,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

@@ -976,6 +976,7 @@ fn reolink_loop_sleep_when_idle_defers_connections_until_demand_or_wake() {
 
     let camera_loop = ReolinkLoop {
         camera_ip: cam_ip,
+        baichuan_port: crate::cameras::BAICHUAN_PORT,
         camera_name: Some("argus_sleep".to_owned()),
         camera_brand: Some("Reolink".to_owned()),
         camera_uid: Some("95270001TESTUID1".to_owned()),

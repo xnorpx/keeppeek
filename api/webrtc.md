@@ -2133,9 +2133,12 @@ every ~10 minutes.
 ### Duplex capability and Administrator force-stop
 
 - `CameraDeviceCapabilities` exposes `talkback_duplex` (`TalkbackDuplexMode`: unspecified,
-  `HALF_DUPLEX`, `FULL_DUPLEX`) and optional `doorbell` (`DoorbellCapabilities`) flags reporting
+  `HALF_DUPLEX`, `FULL_DUPLEX`), optional `doorbell` (`DoorbellCapabilities`) flags reporting
   read-only support for `auto_reply`, `doorbell_volumes`, `button_sound`, `doorbell_led`,
-  `chime_settings`, and `hardwired_chime`.
+  `chime_settings`, and `hardwired_chime`, and optional `talkback` (`TalkbackCapability`, tag `11`)
+  reporting the canonical server-evaluated talkback status (`SUPPORTED`, `UNSUPPORTED`, `PENDING`),
+  protocol method (`HIKVISION_ISAPI`, `DAHUA_CGI`, `TAPO_8800`, `TAPO_HUB_8800`,
+  `REOLINK_BAICHUAN`), duplex mode, codec, display `label`, and evaluation `reason`.
 - `TalkbackCommand.force_stop` (`tag 3`, `ForceStopTalkback`) lets an `AccessRole::Administrator`
   session clear any active talkback route for recovery (notifying an evicted owner with an updated
   `TalkbackState` carrying empty `active_source_ids`), returning idempotently if idle.

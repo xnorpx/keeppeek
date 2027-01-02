@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { CameraFleetPresentation } from '$lib/camera-fleet';
+	import { presentCameraTalkback } from '$lib/talkback';
 	import type { CameraListItem } from '$lib/types';
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
@@ -37,6 +38,19 @@
 	let label = $derived(camera.name ?? camera.id);
 	let detail = $derived([camera.ip, camera.model].filter(Boolean).join(' · '));
 	let cameraHref = $derived(`${resolve('/camera')}?camera=${encodeURIComponent(camera.id)}`);
+	let talkback = $derived(presentCameraTalkback(camera.capabilities));
+
+	function talkbackDotColor(): string {
+		if (talkback.status === 'supported') return 'bg-healthy';
+		if (talkback.status === 'pending') return 'bg-activity';
+		return 'bg-text-faint';
+	}
+
+	function talkbackBadgeTone(): string {
+		if (talkback.status === 'supported') return 'border-healthy/30 bg-healthy/10 text-healthy';
+		if (talkback.status === 'pending') return 'border-activity/30 bg-activity/10 text-activity';
+		return 'border-hairline bg-raised text-text-faint';
+	}
 
 	function stateColor(): string {
 		if (presentation.state === 'healthy') return 'bg-healthy';
@@ -111,7 +125,18 @@
 				{onfocus}
 				{onkeydown}
 			>
-				<span class="truncate text-sm font-medium">{label}</span>
+				<div class="flex items-center gap-1.5">
+					<span class="truncate text-sm font-medium">{label}</span>
+					{#if !paperFrame}
+						<span
+							data-fleet-talkback={camera.id}
+							title={`${talkback.label} — ${talkback.reason}`}
+							class="shrink-0 rounded-xs border px-1 py-0.5 font-mono text-[10px] leading-none {talkbackBadgeTone()}"
+						>
+							{talkback.badgeLabel}
+						</span>
+					{/if}
+				</div>
 				<span class="truncate font-mono text-2xs {stateTextColor()}">
 					{presentation.state === 'healthy' ? detail : presentation.statusDetail}
 				</span>
@@ -140,7 +165,7 @@
 	<div
 		class="hidden h-full items-center md:grid {paperFrame
 			? 'grid-cols-[32px_20px_270px_140px_230px_150px_140px_120px_152px_80px]'
-			: 'grid-cols-[32px_20px_246px_136px_242px_144px_130px_114px_158px_92px]'}"
+			: 'grid-cols-[32px_20px_216px_120px_184px_196px_112px_94px_80px_158px_88px]'}"
 	>
 		<div>
 			<input
@@ -177,6 +202,25 @@
 				{presentation.transportDetail}
 			</p>
 		</div>
+		{#if !paperFrame}
+			<div
+				data-fleet-talkback={camera.id}
+				title={`${talkback.label} — ${talkback.reason}`}
+				class="min-w-0 pr-3"
+			>
+				<p class="flex items-center gap-1.5 truncate text-xs font-medium">
+					<span class="size-1.5 shrink-0 rounded-full {talkbackDotColor()}"></span>
+					<span class="truncate {talkback.status === 'unsupported' ? 'text-text-muted' : ''}"
+						>{talkback.badgeLabel}</span
+					>
+				</p>
+				{#if talkback.detail}
+					<p class="truncate font-mono text-2xs text-text-faint">
+						{talkback.detail}
+					</p>
+				{/if}
+			</div>
+		{/if}
 		<div
 			class="flex min-w-0 pr-3 {paperFrame
 				? 'gap-1.5 overflow-hidden pr-4'

@@ -1,5 +1,6 @@
 import { StoredFrameClock } from './stored-frame-clock';
 import { createPeerConnection } from './rtc-peer-certificate';
+import { talkbackCapabilityFromProto, talkbackDuplexFromProto } from './talkback';
 import type {
 	ActivityAnalyticsStatusData,
 	ActivitySummaryData,
@@ -6972,6 +6973,10 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 		const eventTypes = (live?.eventTypes ?? [])
 			.map((eventType) => eventType.eventType.trim())
 			.filter(Boolean);
+		const talkback = talkbackCapabilityFromProto(camera.deviceCapabilities?.talkback);
+		const talkbackDuplex = camera.deviceCapabilities
+			? talkbackDuplexFromProto(camera.deviceCapabilities.talkbackDuplex)
+			: undefined;
 		return {
 			id: camera.sourceId,
 			ip: camera.ip ?? camera.sourceId,
@@ -6999,6 +7004,10 @@ function camerasFromCapabilities(capabilities: ServerCapabilities): CameraListIt
 				analytics: camera.deviceCapabilities?.analytics ?? false,
 				imaging: camera.deviceCapabilities?.imaging ?? false,
 				two_way_audio: camera.deviceCapabilities?.twoWayAudio ?? false,
+				...(talkbackDuplex && talkbackDuplex !== 'unknown'
+					? { talkback_duplex: talkbackDuplex }
+					: {}),
+				...(talkback ? { talkback } : {}),
 				...(doorbell ? { doorbell } : {})
 			},
 			...(eventTypes.length > 0 ? { event_types: eventTypes } : {}),

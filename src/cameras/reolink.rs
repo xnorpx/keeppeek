@@ -1459,6 +1459,7 @@ impl ReolinkClient {
             chimes: Vec::new(),
             talkback_duplex: TalkbackDuplexMode::Unknown,
             doorbell: DoorbellCapabilities::default(),
+            talkback: super::TalkbackCapability::default(),
         })
     }
 

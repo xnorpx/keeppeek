@@ -12,6 +12,8 @@ use tapo::control::{
 use tapo::model::{MotorCapability, Preset as TapoPreset};
 use url::Url;
 
+use crate::server::camera_metadata;
+
 use super::{
     CameraEntry, ServerState, VendorControl, dahua_client, dahua_route, execute_tapo_json,
     execute_tapo_subrequest, has_tapo_control_credentials, hikvision_client, hikvision_route,
@@ -39,7 +41,7 @@ pub(in crate::server) struct TapoPtzCapabilities {
 pub(in crate::server) struct Report {
     pub ptz: Option<PtzCapabilities>,
     device: Option<DeviceInfo>,
-    audio: Option<Vec<AudioChannel>>,
+    pub(in crate::server) audio: Option<Vec<AudioChannel>>,
     motion: Option<bool>,
     inherited_audio: bool,
 }
@@ -138,6 +140,9 @@ impl ServerState {
             }
             report.motion = report.motion.or(cached.motion);
         }
+        let before_speaker = camera.speaker_available();
+        let before_caps = camera.info.capabilities.clone();
+        let before_talkback = camera_metadata::evaluate_camera_talkback(camera);
         let mut identity_changed = false;
         if let Some(device) = &report.device {
             identity_changed = apply_isapi_device_identity(camera, device);
@@ -156,8 +161,19 @@ impl ServerState {
                     .any(|audio| associated(audio, channel) && audio.microphone_supported())
             });
         camera.hikvision = Some(report);
+        camera.talkback_probed = true;
+        let after_talkback = camera_metadata::evaluate_camera_talkback(camera);
+        if before_speaker && !camera.speaker_available() {
+            self.talkback.retire_source(&camera.info.id, &self.webrtc);
+        }
+        let changed = identity_changed
+            || before_caps.ptz != camera.info.capabilities.ptz
+            || before_caps.events != camera.info.capabilities.events
+            || before_caps.audio != camera.info.capabilities.audio
+            || before_caps.two_way_audio != camera.info.capabilities.two_way_audio
+            || before_talkback != after_talkback;
         drop(cameras);
-        if identity_changed {
+        if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
         }
     }
@@ -245,6 +261,7 @@ impl ServerState {
         }
         let before_speaker = camera.speaker_available();
         let before_caps = camera.info.capabilities.clone();
+        let before_talkback = camera_metadata::evaluate_camera_talkback(camera);
         let before_model = camera.info.model.clone();
         merge_cached_dahua_report(camera, &mut report);
         report.talkback = report.audio_output.as_ref().and_then(|caps| {
@@ -258,6 +275,8 @@ impl ServerState {
             imaging_verified,
         );
         camera.dahua = Some(report);
+        camera.talkback_probed = true;
+        let after_talkback = camera_metadata::evaluate_camera_talkback(camera);
         if before_speaker && !camera.speaker_available() {
             self.talkback.retire_source(&camera.info.id, &self.webrtc);
         }
@@ -266,7 +285,8 @@ impl ServerState {
             || before_caps.audio != camera.info.capabilities.audio
             || before_caps.two_way_audio != camera.info.capabilities.two_way_audio
             || before_caps.imaging != camera.info.capabilities.imaging
-            || before_model != camera.info.model;
+            || before_model != camera.info.model
+            || before_talkback != after_talkback;
         drop(cameras);
         if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);

@@ -628,6 +628,7 @@ mod tests {
             lifecycle: None,
             last_error: None,
             configured_profiles: Vec::new(),
+            talkback: crate::cameras::TalkbackCapability::default(),
             streams: Vec::new(),
         };
         let hub = LogHub::default();
@@ -706,6 +707,7 @@ mod tests {
             lifecycle: None,
             last_error: None,
             configured_profiles: Vec::new(),
+            talkback: crate::cameras::TalkbackCapability::default(),
             streams: Vec::new(),
         }
     }

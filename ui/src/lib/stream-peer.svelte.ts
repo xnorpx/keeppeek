@@ -6,6 +6,8 @@ import { replaceKnownCamera } from './camera-inventory';
 import { liveVariant, safeBitrate } from './live-quality';
 import { createPeerConnection } from './rtc-peer-certificate';
 import { isEdgeOnWindows } from './recorded-playback-policy';
+import { talkbackCapabilityFromProto } from './talkback';
+import type { TalkbackCapability } from './types';
 import {
 	ControlEnvelopeSchema,
 	CameraControlCommandSchema,
@@ -138,6 +140,7 @@ export type DoorbellCapabilityFlags = {
 export type CameraAudioAssets = {
 	twoWayAudio: boolean;
 	talkbackDuplex?: 'unspecified' | 'half' | 'full';
+	talkback?: TalkbackCapability;
 	quickReplies: ReadonlyArray<{ id: string; label: string }>;
 	chimes: ReadonlyArray<{ id: string; label: string }>;
 	doorbell?: DoorbellCapabilityFlags;
@@ -174,15 +177,21 @@ function mapDoorbellFlags(
 function audioAssets(camera: CameraInfo): CameraAudioAssets | undefined {
 	const device = camera.deviceCapabilities;
 	const doorbell = mapDoorbellFlags(device?.doorbell);
+	const talkback = talkbackCapabilityFromProto(device?.talkback);
 	if (
 		!device ||
-		(!device.twoWayAudio && !device.quickReplies.length && !device.chimes.length && !doorbell)
+		(!device.twoWayAudio &&
+			!device.quickReplies.length &&
+			!device.chimes.length &&
+			!doorbell &&
+			!talkback)
 	)
 		return undefined;
 	const talkbackDuplex = mapTalkbackDuplex(device.talkbackDuplex);
 	return {
 		twoWayAudio: device.twoWayAudio,
 		...(talkbackDuplex !== 'unspecified' ? { talkbackDuplex } : {}),
+		...(talkback ? { talkback } : {}),
 		quickReplies: device.quickReplies.map((asset) => ({
 			id: asset.assetId,
 			label: asset.displayName

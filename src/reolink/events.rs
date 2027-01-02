@@ -341,6 +341,7 @@ mod vendor_event_policy {
     fn camera_loop(sent: mpsc::SyncSender<KeepPeekEvent>) -> ReolinkLoop {
         ReolinkLoop {
             camera_ip: "192.0.2.1".parse().unwrap(),
+            baichuan_port: crate::cameras::BAICHUAN_PORT,
             camera_name: None,
             camera_brand: None,
             camera_uid: None,

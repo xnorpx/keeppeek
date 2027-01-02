@@ -256,7 +256,10 @@ fn probe_reports_half_duplex_mode_when_only_hdx_is_advertised() {
     });
     assert_eq!(
         probe(address, "viewer", &password, 0).unwrap(),
-        Some(crate::cameras::TalkbackDuplexMode::HalfDuplex)
+        Some(ProbedSpeakerProfile {
+            duplex: crate::cameras::TalkbackDuplexMode::HalfDuplex,
+            sample_rate_hz: 16_000,
+        })
     );
     camera.join().unwrap();
 }

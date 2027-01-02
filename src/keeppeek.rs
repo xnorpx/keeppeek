@@ -651,6 +651,7 @@ pub struct KeepPeekLoop {
     tapo_doorbell: crate::tapo::doorbell::DoorbellManager,
     tapo_pullpoint_dedup: std::sync::Arc<crate::tapo::events::PullPointDedupIndex>,
     stop_budget: Duration,
+    baichuan_port: u16,
 }
 
 impl KeepPeekLoop {
@@ -714,7 +715,13 @@ impl KeepPeekLoop {
                 crate::tapo::events::PullPointDedupIndex::new(),
             ),
             stop_budget: CAMERA_STOP_BUDGET,
+            baichuan_port: crate::cameras::BAICHUAN_PORT,
         }
+    }
+
+    #[doc(hidden)]
+    pub const fn set_baichuan_port_for_test(&mut self, port: u16) {
+        self.baichuan_port = port;
     }
 
     #[cfg(test)]
@@ -1986,6 +1993,7 @@ impl KeepPeekLoop {
 
         let reolink = ReolinkLoop {
             camera_ip,
+            baichuan_port: self.baichuan_port,
             camera_name,
             camera_brand,
             camera_uid,

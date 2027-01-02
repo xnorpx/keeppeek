@@ -436,6 +436,7 @@ pub struct CameraHealth {
     pub lifecycle: Option<String>,
     pub last_error: Option<String>,
     pub configured_profiles: Vec<ProfileSummary>,
+    pub talkback: crate::cameras::TalkbackCapability,
     pub(crate) streams: Vec<StreamHealth>,
 }
 

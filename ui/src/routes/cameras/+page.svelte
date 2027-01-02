@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { onMount, tick } from 'svelte';
 	import { presentCameraFleetRow, type CameraFleetPresentation } from '$lib/camera-fleet';
+	import { presentCameraTalkback } from '$lib/talkback';
 	import CameraFleetRow from '$lib/components/CameraFleetRow.svelte';
 	import CameraFleetSkeleton from '$lib/components/CameraFleetSkeleton.svelte';
 	import CapabilityGate from '$lib/components/CapabilityGate.svelte';
@@ -164,7 +165,17 @@
 	let filteredRows = $derived(
 		rows.filter((row) => {
 			const camera = row.camera;
-			const matchesSearch = [camera.name, camera.id, camera.ip, camera.manufacturer, camera.model]
+			const talkback = presentCameraTalkback(camera.capabilities);
+			const matchesSearch = [
+				camera.name,
+				camera.id,
+				camera.ip,
+				camera.manufacturer,
+				camera.model,
+				talkback.label,
+				talkback.badgeLabel,
+				talkback.reason
+			]
 				.filter((value): value is string => value !== null)
 				.some((value) => value.toLocaleLowerCase().includes(normalizedSearch));
 			return (
@@ -728,7 +739,7 @@
 					<span></span>
 				</div>
 				<div
-					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_246px_136px_242px_144px_130px_114px_158px_92px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
+					class="hidden h-[34px] shrink-0 grid-cols-[32px_20px_216px_120px_184px_196px_112px_94px_80px_158px_88px] items-center border-b border-hairline-strong font-mono text-2xs tracking-caps text-text-faint md:grid"
 				>
 					<div>
 						<input
@@ -742,6 +753,7 @@
 					<span></span>
 					<span>CAMERA</span>
 					<span>TRANSPORT</span>
+					<span>TALKBACK</span>
 					<span>STREAMS</span>
 					<span>RECORDING</span>
 					<span>THROUGHPUT</span>
