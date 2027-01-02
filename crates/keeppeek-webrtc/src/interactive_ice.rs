@@ -711,17 +711,18 @@ impl InteractiveIceRuntime {
 }
 
 fn is_transient_turn_udp_error(error: &std::io::Error) -> bool {
-    if matches!(
+    let transient_kind = matches!(
         error.kind(),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
-    ) {
-        return true;
-    }
+    );
     #[cfg(windows)]
-    if error.raw_os_error() == Some(10_040) {
-        return true;
+    {
+        transient_kind || error.raw_os_error() == Some(10_040)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        transient_kind
+    }
 }
 
 fn bind_turn_udp_socket(

@@ -410,17 +410,18 @@ fn extract_stun_request_tx_id(bytes: &[u8]) -> Option<[u8; 12]> {
 }
 
 fn is_transient_udp_recv_error(error: &std::io::Error) -> bool {
-    if matches!(
+    let transient_kind = matches!(
         error.kind(),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused | ErrorKind::Interrupted
-    ) {
-        return true;
-    }
+    );
     #[cfg(windows)]
-    if error.raw_os_error() == Some(WSAEMSGSIZE) {
-        return true;
+    {
+        transient_kind || error.raw_os_error() == Some(WSAEMSGSIZE)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        transient_kind
+    }
 }
 
 fn run_mux_reader(state: &UdpMuxState) {
