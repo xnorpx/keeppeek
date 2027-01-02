@@ -55,11 +55,13 @@ pub mod dependency_descriptor;
 mod live_timing;
 #[doc(hidden)]
 pub mod motion;
+mod nat_mapping;
 mod session_registry;
 pub mod stream_metadata;
 mod subscriptions;
 #[cfg(test)]
 mod transport_privacy_tests;
+mod udp_mux;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_queue;
@@ -95,7 +97,7 @@ const API_PENDING_EVENT_MAX_BYTES: usize =
     API_EVENT_ATTACHMENT_MAX_BYTES + MAX_CONTROL_MESSAGE_BYTES;
 const API_CONTROL_NOTIFICATION_MAX_BYTES: usize = 2 * 1_024 * 1_024;
 const API_CONTROL_NOTIFICATION_MAX_MESSAGES: usize = 512;
-const UDP_EVENT_KEY: usize = 1;
+#[cfg(test)]
 const UDP_PACKET_CAPACITY: usize = 2_048;
 const MAX_UDP_DATAGRAMS_PER_WAKE: usize = 256;
 // ICE peers send from a few candidate addresses. Each cache miss costs a probe socket.
@@ -2496,6 +2498,17 @@ impl FrameDataPool {
     }
 }
 
+/// Network transport settings for the shared WebRTC UDP socket and router NAT mapping.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebRtcNetworkConfig {
+    /// Single UDP port multiplexed across all WebRTC sessions. `0` binds an ephemeral port.
+    pub udp_port: u16,
+    /// Enables automatic router port mapping (`PCP -> NAT-PMP -> UPnP IGD`).
+    pub nat_mapping: bool,
+    /// Optional static public IPv4 address advertised with the bound UDP port for manual forwarding.
+    pub public_ip: Option<Ipv4Addr>,
+}
+
 #[derive(Default)]
 struct Inner {
     frame_pool: FrameDataPool,
@@ -2514,6 +2527,10 @@ struct Inner {
     privacy_epochs: Mutex<HashMap<IpAddr, u64>>,
     camera_ids: RwLock<HashMap<IpAddr, Arc<str>>>,
     sessions: SessionRegistry,
+    udp_mux: Mutex<Option<Arc<udp_mux::UdpMux>>>,
+    nat_mapper: Mutex<Option<nat_mapping::NatMappingService>>,
+    mapped_external_addr: Arc<RwLock<Option<SocketAddr>>>,
+    public_ip: RwLock<Option<Ipv4Addr>>,
     control_handler: Arc<RwLock<Option<Weak<dyn ControlRequestHandler>>>>,
     published_frames: AtomicU64,
     published_bytes: AtomicU64,
@@ -4847,7 +4864,9 @@ impl WebRtc {
 
     pub fn prepare_api_offer(&self, offer: SdpOffer) -> anyhow::Result<PreparedApiSession> {
         self.live.inner.sessions.reap_finished();
-        let (io, channels) = accept_api_session(offer)?;
+        let mux = self.live.inner.ensure_udp_mux()?;
+        let external_addr = self.live.inner.external_candidate_addr(mux.local_port());
+        let (io, channels) = accept_api_session(offer, mux, external_addr)?;
         let session_id = next_session_id(&self.live.inner);
         let shutdown = Arc::new(AtomicBool::new(false));
         let (data_tx, data_rx) = bounded(API_DATA_QUEUE_CAPACITY);
@@ -4888,8 +4907,12 @@ impl WebRtc {
         allow_private_turn_for_tests: bool,
     ) -> anyhow::Result<PreparedApiSession> {
         self.live.inner.sessions.reap_finished();
+        let mux = self.live.inner.ensure_udp_mux()?;
+        let external_addr = self.live.inner.external_candidate_addr(mux.local_port());
         let (io, channels) = accept_relayed_api_session(
             offer,
+            mux,
+            external_addr,
             ice_servers,
             candidate_sink,
             allow_private_turn_for_tests,
@@ -5042,6 +5065,139 @@ impl WebRtc {
             live: Publisher::default(),
             recording_demand: Some(recording_demand),
         }
+    }
+
+    /// Creates a WebRTC manager with recording demand and eager UDP mux / NAT mapping setup.
+    pub fn with_recording_demand_and_network(
+        recording_demand: RecordingDemand,
+        network: WebRtcNetworkConfig,
+    ) -> Self {
+        let webrtc = Self::with_recording_demand(recording_demand);
+        webrtc.configure_network(network);
+        webrtc
+    }
+
+    /// Binds the shared multiplexed UDP socket and starts router NAT mapping when enabled.
+    pub fn configure_network(&self, network: WebRtcNetworkConfig) {
+        *self
+            .live
+            .inner
+            .public_ip
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = network.public_ip;
+
+        let mux = match udp_mux::UdpMux::bind(network.udp_port) {
+            Ok(mux) => mux,
+            Err(error) if network.udp_port != 0 => {
+                tracing::warn!(
+                    requested_port = network.udp_port,
+                    %error,
+                    "failed to bind configured WebRTC UDP port. Falling back to an ephemeral port."
+                );
+                match udp_mux::UdpMux::bind(0) {
+                    Ok(mux) => mux,
+                    Err(fallback_error) => {
+                        tracing::error!(
+                            error = %fallback_error,
+                            "failed to bind fallback WebRTC UDP mux socket"
+                        );
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to bind WebRTC UDP mux socket");
+                return;
+            }
+        };
+        let bound_port = mux.local_port();
+        tracing::info!(
+            udp_port = bound_port,
+            nat_mapping = network.nat_mapping,
+            public_ip = ?network.public_ip,
+            "bound shared WebRTC UDP port"
+        );
+        {
+            let mut slot = self
+                .live
+                .inner
+                .udp_mux
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(old) = slot.replace(mux) {
+                old.shutdown();
+            }
+        }
+        self.set_nat_mapping_enabled(network.nat_mapping);
+    }
+
+    /// Starts or stops background router NAT mapping on the already-bound shared UDP port.
+    ///
+    /// Leaves the multiplexed UDP socket and active sessions untouched.
+    pub fn set_nat_mapping_enabled(&self, enabled: bool) {
+        let existing = {
+            let mut mapper_slot = self
+                .live
+                .inner
+                .nat_mapper
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if enabled && mapper_slot.is_some() {
+                return;
+            }
+            mapper_slot.take()
+        };
+        if let Some(old) = existing {
+            old.shutdown();
+        }
+        if !enabled {
+            return;
+        }
+        let Ok(mux) = self.live.inner.ensure_udp_mux() else {
+            tracing::warn!("unable to initialize shared WebRTC UDP port for NAT mapping");
+            return;
+        };
+        let bound_port = mux.local_port();
+        match nat_mapping::NatMappingService::start(
+            bound_port,
+            Arc::clone(&self.live.inner.mapped_external_addr),
+        ) {
+            Ok(service) => {
+                let mut mapper_slot = self
+                    .live
+                    .inner
+                    .nat_mapper
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *mapper_slot = Some(service);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to start WebRTC NAT mapping service");
+            }
+        }
+    }
+
+    /// Returns the currently bound shared WebRTC UDP port, if initialized.
+    #[must_use]
+    pub fn bound_udp_port(&self) -> Option<u16> {
+        self.live
+            .inner
+            .udp_mux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|mux| mux.local_port())
+    }
+
+    /// Returns the active NAT-mapped external UDP endpoint, if discovered.
+    #[must_use]
+    pub fn mapped_external_addr(&self) -> Option<SocketAddr> {
+        *self
+            .live
+            .inner
+            .mapped_external_addr
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn accept_offer(&self, source: Source, offer: SdpOffer) -> anyhow::Result<SdpAnswer> {
@@ -5256,12 +5412,14 @@ impl WebRtc {
         offer: SdpOffer,
     ) -> anyhow::Result<SdpAnswer> {
         self.live.inner.sessions.reap_finished();
+        let mux = self.live.inner.ensure_udp_mux()?;
+        let external_addr = self.live.inner.external_candidate_addr(mux.local_port());
         let SessionIo {
             rtc,
             socket,
             answer,
             interactive_ice: _,
-        } = accept_session(offer)?;
+        } = accept_session(offer, mux, external_addr)?;
         let (tx, rx) = bounded(FRAME_QUEUE_CAPACITY);
         let latest_keyframe = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -5329,6 +5487,57 @@ impl WebRtc {
 
         self.live.inner.sessions.join_all_threads();
         self.live.inner.sessions.clear_api();
+        let mapper = self
+            .live
+            .inner
+            .nat_mapper
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mapper) = mapper {
+            mapper.shutdown();
+        }
+        let mux = self
+            .live
+            .inner
+            .udp_mux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mux) = mux {
+            mux.shutdown();
+        }
+    }
+}
+
+impl Inner {
+    fn ensure_udp_mux(&self) -> anyhow::Result<Arc<udp_mux::UdpMux>> {
+        let mut slot = self
+            .udp_mux
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let mux = udp_mux::UdpMux::bind(0)?;
+        *slot = Some(Arc::clone(&mux));
+        Ok(mux)
+    }
+
+    fn external_candidate_addr(&self, local_port: u16) -> Option<SocketAddr> {
+        let mapped = *self
+            .mapped_external_addr
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let public_ip = *self
+            .public_ip
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ip) = public_ip {
+            let port = mapped.map_or(local_port, |addr| addr.port());
+            return Some(SocketAddr::new(IpAddr::V4(ip), port));
+        }
+        mapped
     }
 }
 
@@ -5364,14 +5573,18 @@ fn live_video_decoder_config(frame: &MediaFrame) -> Option<(u32, u32, Vec<u8>)> 
     Some((width, height, parameters.extra_data().to_vec()))
 }
 
-struct PolledSocket {
+pub(crate) struct PolledSocket {
     socket: UdpSocket,
     poller: Arc<Poller>,
     deleted: bool,
 }
 
 impl PolledSocket {
-    fn register(socket: UdpSocket, poller: Arc<Poller>, key: usize) -> std::io::Result<Self> {
+    pub(crate) fn register(
+        socket: UdpSocket,
+        poller: Arc<Poller>,
+        key: usize,
+    ) -> std::io::Result<Self> {
         let mode = if poller.supports_level() {
             PollMode::Level
         } else {
@@ -5389,15 +5602,11 @@ impl PolledSocket {
         })
     }
 
-    const fn socket(&self) -> &UdpSocket {
+    pub(crate) const fn socket(&self) -> &UdpSocket {
         &self.socket
     }
 
-    const fn poller(&self) -> &Arc<Poller> {
-        &self.poller
-    }
-
-    fn delete(mut self) -> std::io::Result<()> {
+    pub(crate) fn delete(mut self) -> std::io::Result<()> {
         self.deleted = true;
         self.poller.delete(&self.socket)
     }
@@ -5413,14 +5622,14 @@ impl Drop for PolledSocket {
 
 struct SessionIo {
     rtc: Rtc,
-    socket: PolledSocket,
+    socket: udp_mux::MuxSession,
     answer: SdpAnswer,
     interactive_ice: Option<interactive_ice::InteractiveIceRuntime>,
 }
 
 const WEBRTC_UDP_SOCKET_BUFFER_BYTES: usize = 1024 * 1024;
 
-fn configure_webrtc_udp_socket(socket: &UdpSocket) -> std::io::Result<()> {
+pub(crate) fn configure_webrtc_udp_socket(socket: &UdpSocket) -> std::io::Result<()> {
     socket.set_nonblocking(true)?;
     let sock_ref = socket2::SockRef::from(socket);
     // Best-effort buffer sizing absorbs 4K IDR bursts; OS rmem_max/wmem_max may clamp.
@@ -5429,18 +5638,58 @@ fn configure_webrtc_udp_socket(socket: &UdpSocket) -> std::io::Result<()> {
     Ok(())
 }
 
-fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    configure_webrtc_udp_socket(&socket)?;
-    let port = socket.local_addr()?.port();
-    let mut rtc = rtc_config().build(Instant::now());
+fn add_local_candidates(
+    rtc: &mut Rtc,
+    port: u16,
+    ice_lite: bool,
+    external_addr: Option<SocketAddr>,
+    candidate_sink: Option<&interactive_ice::IceCandidateSink>,
+) -> anyhow::Result<SocketAddr> {
+    let mut local_base_addr: Option<SocketAddr> = None;
     for ip in candidate_addresses() {
-        let candidate = Candidate::host(SocketAddr::new(IpAddr::V4(ip), port), "udp")?;
-        let _ = rtc.add_local_candidate(candidate);
+        let addr = SocketAddr::new(IpAddr::V4(ip), port);
+        if local_base_addr.is_none() {
+            local_base_addr = Some(addr);
+        }
+        let candidate = Candidate::host(addr, "udp")?;
+        if rtc.add_local_candidate(candidate.clone()).is_some()
+            && let Some(sink) = candidate_sink
+        {
+            sink(Some(candidate));
+        }
     }
+    let base_addr =
+        local_base_addr.unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+    if let Some(ext) = external_addr {
+        // RFC 8445 ICE-lite accepts only host candidates. Full ICE uses server-reflexive.
+        let candidate = if ice_lite {
+            Candidate::host(ext, "udp")
+        } else {
+            Candidate::server_reflexive(ext, base_addr, "udp")
+        };
+        if let Ok(candidate) = candidate
+            && rtc.add_local_candidate(candidate.clone()).is_some()
+            && let Some(sink) = candidate_sink
+        {
+            sink(Some(candidate));
+        }
+    }
+    Ok(base_addr)
+}
+
+fn accept_session(
+    offer: SdpOffer,
+    mux: Arc<udp_mux::UdpMux>,
+    external_addr: Option<SocketAddr>,
+) -> anyhow::Result<SessionIo> {
+    let port = mux.local_port();
+    let mut rtc = rtc_config().build(Instant::now());
+    let _ = add_local_candidates(&mut rtc, port, false, external_addr, None)?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     Ok(SessionIo {
         rtc,
         socket,
@@ -5449,19 +5698,20 @@ fn accept_session(offer: SdpOffer) -> anyhow::Result<SessionIo> {
     })
 }
 
-fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChannels)> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    configure_webrtc_udp_socket(&socket)?;
-    let port = socket.local_addr()?.port();
+fn accept_api_session(
+    offer: SdpOffer,
+    mux: Arc<udp_mux::UdpMux>,
+    external_addr: Option<SocketAddr>,
+) -> anyhow::Result<(SessionIo, SessionChannels)> {
+    let port = mux.local_port();
     let mut rtc = rtc_config().set_ice_lite(true).build(Instant::now());
     let channels = configure_session_channels(&mut rtc);
-    for ip in candidate_addresses() {
-        let candidate = Candidate::host(SocketAddr::new(IpAddr::V4(ip), port), "udp")?;
-        let _ = rtc.add_local_candidate(candidate);
-    }
+    let _ = add_local_candidates(&mut rtc, port, true, external_addr, None)?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     Ok((
         SessionIo {
             rtc,
@@ -5475,40 +5725,36 @@ fn accept_api_session(offer: SdpOffer) -> anyhow::Result<(SessionIo, SessionChan
 
 fn accept_relayed_api_session(
     offer: SdpOffer,
+    mux: Arc<udp_mux::UdpMux>,
+    external_addr: Option<SocketAddr>,
     ice_servers: &[interactive_ice::IceServerConfig],
     candidate_sink: interactive_ice::IceCandidateSink,
     allow_private_turn_for_tests: bool,
 ) -> anyhow::Result<(SessionIo, SessionChannels)> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    configure_webrtc_udp_socket(&socket)?;
-    let port = socket.local_addr()?.port();
+    let port = mux.local_port();
     let now = Instant::now();
     let mut rtc = rtc_config()
         .set_ice_lite(false)
         .set_mtu(interactive_ice::INTERACTIVE_ICE_MTU..=interactive_ice::INTERACTIVE_ICE_MTU)
         .build(now);
     let channels = configure_session_channels(&mut rtc);
-    let mut local_base_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    for ip in candidate_addresses() {
-        let addr = SocketAddr::new(IpAddr::V4(ip), port);
-        local_base_addr = addr;
-        let candidate = Candidate::host(addr, "udp")?;
-        if rtc.add_local_candidate(candidate.clone()).is_some() {
-            candidate_sink(Some(candidate));
-        }
-    }
+    let local_base_addr =
+        add_local_candidates(&mut rtc, port, false, external_addr, Some(&candidate_sink))?;
     let answer = rtc.sdp_api().accept_offer(offer)?;
+    let (local_ufrag, local_pwd) = udp_mux::extract_sdp_ice_credentials(&answer.to_sdp_string())
+        .ok_or_else(|| anyhow::anyhow!("SDP answer missing a=ice-ufrag or a=ice-pwd"))?;
     let poller = Arc::new(Poller::new()?);
-    let socket = PolledSocket::register(socket, poller, UDP_EVENT_KEY)?;
+    let socket = mux.register_session(local_ufrag, local_pwd, poller);
     let mut ice = interactive_ice::InteractiveIceRuntime::new(
         local_base_addr,
+        external_addr,
         ice_servers,
         candidate_sink,
         allow_private_turn_for_tests,
         socket.poller(),
         now,
     );
-    ice.flush_outputs(socket.socket(), socket.poller());
+    ice.flush_outputs(&socket, socket.poller());
     Ok((
         SessionIo {
             rtc,
@@ -5619,29 +5865,53 @@ fn rtc_config() -> RtcConfig {
 const MAX_HOST_ICE_ADDRESSES: usize = 6;
 
 fn candidate_addresses() -> Vec<Ipv4Addr> {
+    let default_local = nat_mapping::detect_local_ipv4();
     let Ok(interfaces) = NetworkInterface::show() else {
-        return vec![Ipv4Addr::LOCALHOST];
+        return default_local.map_or_else(
+            || vec![Ipv4Addr::LOCALHOST],
+            |ip| vec![ip, Ipv4Addr::LOCALHOST],
+        );
     };
-    select_host_ice_addresses(interfaces.iter().flat_map(|interface| {
-        interface.addr.iter().filter_map(move |address| {
-            let Addr::V4(address) = address else {
-                return None;
-            };
-            Some((interface.name.as_str(), interface.internal, address.ip))
-        })
-    }))
+    select_host_ice_addresses_with_default(
+        interfaces.iter().flat_map(|interface| {
+            interface.addr.iter().filter_map(move |address| {
+                let Addr::V4(address) = address else {
+                    return None;
+                };
+                Some((interface.name.as_str(), interface.internal, address.ip))
+            })
+        }),
+        default_local,
+    )
 }
 
+#[cfg(test)]
 fn select_host_ice_addresses<'a>(
     interfaces: impl IntoIterator<Item = (&'a str, bool, Ipv4Addr)>,
 ) -> Vec<Ipv4Addr> {
-    // ponytail: Bound host ICE addresses to stay below is::Agent's 100-pair limit on multi-homed Windows hosts.
-    let mut best_tier: HashMap<Ipv4Addr, u8> = HashMap::from([(Ipv4Addr::LOCALHOST, 1)]);
+    select_host_ice_addresses_with_default(interfaces, None)
+}
+
+fn select_host_ice_addresses_with_default<'a>(
+    interfaces: impl IntoIterator<Item = (&'a str, bool, Ipv4Addr)>,
+    default_local: Option<Ipv4Addr>,
+) -> Vec<Ipv4Addr> {
+    // ponytail: Bound host ICE addresses to stay below is::Agent's 100-pair limit on multi-homed hosts.
+    let mut best_tier: HashMap<Ipv4Addr, u8> = HashMap::from([(Ipv4Addr::LOCALHOST, 2)]);
+    if let Some(ip) = default_local
+        && usable_ipv4_ice_address(ip)
+    {
+        best_tier.insert(ip, 0);
+    }
     for (name, internal, ip) in interfaces {
         if !usable_ipv4_ice_address(ip) {
             continue;
         }
-        let tier = host_ice_tier(name, internal, ip);
+        let tier = if default_local == Some(ip) {
+            0
+        } else {
+            host_ice_tier(name, internal, ip)
+        };
         best_tier
             .entry(ip)
             .and_modify(|existing| *existing = (*existing).min(tier))
@@ -5656,17 +5926,24 @@ fn select_host_ice_addresses<'a>(
 
 fn host_ice_tier(name: &str, internal: bool, ip: Ipv4Addr) -> u8 {
     if ip == Ipv4Addr::LOCALHOST {
-        return 1;
+        return 2;
     }
     let is_cgnat = ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64;
     if internal || ip.is_loopback() || is_cgnat || is_virtual_interface_name(name) {
-        return 3;
+        return 4;
     }
-    if ip.is_private() { 0 } else { 2 }
+    if ip.is_private() { 1 } else { 3 }
 }
 
 fn is_virtual_interface_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    if lower.starts_with("br-")
+        || lower.starts_with("virbr")
+        || lower.starts_with("cni")
+        || lower.starts_with("wg")
+    {
+        return true;
+    }
     [
         "vethernet",
         "wsl",
@@ -5695,14 +5972,14 @@ const fn usable_ipv4_ice_address(address: Ipv4Addr) -> bool {
 
 fn run_session(
     mut rtc: Rtc,
-    socket: PolledSocket,
+    socket: udp_mux::MuxSession,
     rx: Receiver<SessionCommand>,
     mut subscription: SourceSubscription,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let result = drive_session(
         &mut rtc,
-        socket.socket(),
+        &socket,
         socket.poller(),
         &rx,
         &mut subscription,
@@ -5718,13 +5995,13 @@ fn run_session(
     inner
         .queue_discarded_frames
         .fetch_add(abandoned_frames, Ordering::Relaxed);
-    let delete_result = socket.delete();
-    result.and_then(|()| delete_result.map_err(Into::into))
+    drop(socket);
+    result
 }
 
 fn run_api_session(
     mut rtc: Rtc,
-    socket: PolledSocket,
+    socket: udp_mux::MuxSession,
     interactive_ice: Option<interactive_ice::InteractiveIceRuntime>,
     channels: SessionChannels,
     control: Arc<ApiSessionControl>,
@@ -5754,7 +6031,7 @@ fn run_api_session(
     };
     let result = drive_api_session(
         &mut rtc,
-        socket.socket(),
+        &socket,
         socket.poller(),
         deps,
         &mut media,
@@ -5772,8 +6049,8 @@ fn run_api_session(
             .queue_discarded_frames
             .fetch_add(abandoned_frames, Ordering::Relaxed);
     }
-    let delete_result = socket.delete();
-    result.and_then(|()| delete_result.map_err(Into::into))
+    drop(socket);
+    result
 }
 
 fn discard_api_session_commands(data_rx: &Receiver<ApiSessionCommand>) {
@@ -5791,14 +6068,13 @@ struct ApiSessionLoopDeps<'a> {
 
 fn drive_api_session(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
+    socket: &udp_mux::MuxSession,
     poller: &Poller,
     deps: ApiSessionLoopDeps<'_>,
     media: &mut ApiMediaRuntime,
     control_runtime: &mut ApiControlRuntime,
 ) -> anyhow::Result<()> {
     let mut events = Events::new();
-    let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut peer_destinations = HashMap::new();
     let mut camera_batch_at = Instant::now();
     let mut transport = TransportState::starting(camera_batch_at);
@@ -5822,7 +6098,7 @@ fn drive_api_session(
     loop {
         if deps.shutdown.load(Ordering::Acquire) {
             if let Some(ice) = media.interactive_ice.as_mut() {
-                ice.shutdown(socket, poller, Instant::now());
+                ice.shutdown(poller, Instant::now());
             }
             send_rtc_close_notify(rtc, socket, &media.permits);
             break;
@@ -5942,10 +6218,12 @@ fn drive_api_session(
             .as_ref()
             .and_then(interactive_ice::InteractiveIceRuntime::next_timeout)
             .map_or(wake_at, |t| wake_at.min(t));
-        poller.wait(
-            &mut events,
-            Some(wake_at.saturating_duration_since(poll_now)),
-        )?;
+        let wait_timeout = if socket.is_empty() {
+            wake_at.saturating_duration_since(poll_now)
+        } else {
+            Duration::ZERO
+        };
+        poller.wait(&mut events, Some(wait_timeout))?;
         if drain_pending_control_dispatches(deps.control, control_runtime, media)? {
             next_timeout = drain_api_outputs(
                 rtc,
@@ -5956,12 +6234,11 @@ fn drive_api_session(
                 Instant::now(),
             )?;
         }
-        if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
+        if !socket.is_empty() {
             receive_api_udp_datagrams(
                 rtc,
                 socket,
                 poller,
-                &mut udp_buffer,
                 &mut peer_destinations,
                 media,
                 &mut transport,
@@ -5972,43 +6249,39 @@ fn drive_api_session(
         }
         if events
             .iter()
-            .any(|event| event.key == interactive_ice::TURN_TCP_EVENT_KEY)
-            && let Some(ice) = media.interactive_ice.as_mut()
+            .any(|event| event.key == interactive_ice::TURN_UDP_EVENT_KEY)
+            && let Some(packets) = media
+                .interactive_ice
+                .as_mut()
+                .map(|ice| ice.handle_turn_udp_event(rtc, poller, Instant::now()))
         {
-            let now = Instant::now();
-            let packets = ice.handle_tcp_event(rtc, poller, now);
-            let mut drained = false;
-            for (source, destination, payload) in packets {
-                if let Ok(contents) = payload.as_slice().try_into() {
-                    let receive = Receive {
-                        proto: Protocol::Udp,
-                        source,
-                        destination,
-                        contents,
-                    };
-                    let _ = rtc.handle_input(Input::Receive(now, receive));
-                    next_timeout = drain_api_outputs(
-                        rtc,
-                        drain_target,
-                        media,
-                        &mut transport,
-                        control_runtime,
-                        now,
-                    )?;
-                    drained = true;
-                }
-            }
-            // Drain even with zero relayed packets because TCP TURN Allocate may add a local candidate.
-            if !drained {
-                next_timeout = drain_api_outputs(
-                    rtc,
-                    drain_target,
-                    media,
-                    &mut transport,
-                    control_runtime,
-                    now,
-                )?;
-            }
+            next_timeout = feed_relayed_packets_and_drain(
+                rtc,
+                packets,
+                drain_target,
+                media,
+                &mut transport,
+                control_runtime,
+                Instant::now(),
+            )?;
+        }
+        if events
+            .iter()
+            .any(|event| event.key == interactive_ice::TURN_TCP_EVENT_KEY)
+            && let Some(packets) = media
+                .interactive_ice
+                .as_mut()
+                .map(|ice| ice.handle_tcp_event(rtc, poller, Instant::now()))
+        {
+            next_timeout = feed_relayed_packets_and_drain(
+                rtc,
+                packets,
+                drain_target,
+                media,
+                &mut transport,
+                control_runtime,
+                Instant::now(),
+            )?;
         }
 
         let now = Instant::now();
@@ -6029,6 +6302,42 @@ fn drive_api_session(
     }
 
     Ok(())
+}
+
+fn feed_relayed_packets_and_drain<S: DatagramSender + ?Sized>(
+    rtc: &mut Rtc,
+    packets: Vec<(SocketAddr, SocketAddr, Vec<u8>)>,
+    drain_target: ApiDrainTarget<'_, S>,
+    media: &mut ApiMediaRuntime,
+    transport: &mut TransportState,
+    control_runtime: &mut ApiControlRuntime,
+    now: Instant,
+) -> anyhow::Result<Instant> {
+    let mut next_timeout = None;
+    for (source, destination, payload) in packets {
+        if let Ok(contents) = payload.as_slice().try_into() {
+            let receive = Receive {
+                proto: Protocol::Udp,
+                source,
+                destination,
+                contents,
+            };
+            let _ = rtc.handle_input(Input::Receive(now, receive));
+            next_timeout = Some(drain_api_outputs(
+                rtc,
+                drain_target,
+                media,
+                transport,
+                control_runtime,
+                now,
+            )?);
+        }
+    }
+    // Drain even with zero relayed packets because TURN Allocate may add a local candidate.
+    next_timeout.map_or_else(
+        || drain_api_outputs(rtc, drain_target, media, transport, control_runtime, now),
+        Ok,
+    )
 }
 
 struct AudioTrackDriveResult {
@@ -6813,13 +7122,29 @@ fn protobuf_timestamp(source_time: SystemTime) -> prost_types::Timestamp {
     }
 }
 
-fn send_datagram(
+trait DatagramSender {
+    fn send_datagram_to(&self, bytes: &[u8], destination: SocketAddr) -> std::io::Result<usize>;
+}
+
+impl DatagramSender for UdpSocket {
+    fn send_datagram_to(&self, bytes: &[u8], destination: SocketAddr) -> std::io::Result<usize> {
+        self.send_to(bytes, destination)
+    }
+}
+
+impl DatagramSender for udp_mux::MuxSession {
+    fn send_datagram_to(&self, bytes: &[u8], destination: SocketAddr) -> std::io::Result<usize> {
+        self.send_to(bytes, destination)
+    }
+}
+
+fn send_datagram<S: DatagramSender + ?Sized>(
     permits: &TransportPermits,
-    socket: &UdpSocket,
+    socket: &S,
     bytes: &[u8],
     destination: SocketAddr,
 ) -> anyhow::Result<()> {
-    permits.send(|| match socket.send_to(bytes, destination) {
+    permits.send(|| match socket.send_datagram_to(bytes, destination) {
         Ok(_) => Ok(()),
         // Drop single UDP datagram when kernel send buffer saturates; WebRTC NACK recovers it.
         Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(()),
@@ -6828,7 +7153,11 @@ fn send_datagram(
     Ok(())
 }
 
-fn send_rtc_close_notify(rtc: &mut Rtc, socket: &UdpSocket, permits: &TransportPermits) {
+fn send_rtc_close_notify<S: DatagramSender + ?Sized>(
+    rtc: &mut Rtc,
+    socket: &S,
+    permits: &TransportPermits,
+) {
     if !rtc.is_alive() || rtc.close().is_err() {
         return;
     }
@@ -6848,16 +7177,23 @@ fn send_rtc_close_notify(rtc: &mut Rtc, socket: &UdpSocket, permits: &TransportP
     }
 }
 
-#[derive(Clone, Copy)]
-struct ApiDrainTarget<'a> {
-    socket: &'a UdpSocket,
+struct ApiDrainTarget<'a, S: DatagramSender + ?Sized> {
+    socket: &'a S,
     channels: SessionChannels,
     control: &'a ApiSessionControl,
 }
 
-fn drain_api_outputs(
+impl<S: DatagramSender + ?Sized> Clone for ApiDrainTarget<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: DatagramSender + ?Sized> Copy for ApiDrainTarget<'_, S> {}
+
+fn drain_api_outputs<S: DatagramSender + ?Sized>(
     rtc: &mut Rtc,
-    target: ApiDrainTarget<'_>,
+    target: ApiDrainTarget<'_, S>,
     media: &mut ApiMediaRuntime,
     transport: &mut TransportState,
     control_runtime: &mut ApiControlRuntime,
@@ -6902,7 +7238,6 @@ fn drain_api_outputs(
                         transmit.source,
                         transmit.destination,
                         &transmit.contents,
-                        socket,
                         control.poller.as_ref(),
                         now,
                     )
@@ -7395,14 +7730,13 @@ fn spawn_background_control_operation(
 
 fn drive_session(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
+    socket: &udp_mux::MuxSession,
     poller: &Poller,
     rx: &Receiver<SessionCommand>,
     subscription: &mut SourceSubscription,
     shutdown: &AtomicBool,
 ) -> anyhow::Result<()> {
     let mut events = Events::new();
-    let mut udp_buffer = vec![0; UDP_PACKET_CAPACITY];
     let mut video_mid = None;
     let mut next_desired_bitrate_refresh = Instant::now();
     let mut transport = TransportState::starting(next_desired_bitrate_refresh);
@@ -7676,13 +8010,17 @@ fn drive_session(
             .map_or(next_timeout, |due| due.min(next_timeout));
         let poll_now = Instant::now();
         let wake = transport.apply_deadline(wake, poll_now)?;
-        poller.wait(&mut events, Some(wake.saturating_duration_since(poll_now)))?;
-        if events.iter().any(|event| event.key == UDP_EVENT_KEY) {
+        let wait_timeout = if socket.is_empty() {
+            wake.saturating_duration_since(poll_now)
+        } else {
+            Duration::ZERO
+        };
+        poller.wait(&mut events, Some(wait_timeout))?;
+        if !socket.is_empty() {
             receive_udp_datagrams(
                 rtc,
                 socket,
                 poller,
-                &mut udp_buffer,
                 &mut peer_destinations,
                 |rtc, batch_now| {
                     next_timeout = drain_outputs(
@@ -7718,85 +8056,41 @@ fn drive_session(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn receive_api_udp_datagrams(
+fn receive_api_udp_datagrams<S: DatagramSender + ?Sized>(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
+    socket: &udp_mux::MuxSession,
     poller: &Poller,
-    udp_buffer: &mut [u8],
     peer_destinations: &mut HashMap<IpAddr, SocketAddr>,
     media: &mut ApiMediaRuntime,
     transport: &mut TransportState,
     control_runtime: &mut ApiControlRuntime,
-    drain_target: ApiDrainTarget<'_>,
+    drain_target: ApiDrainTarget<'_, S>,
     next_timeout: &mut Instant,
 ) -> anyhow::Result<()> {
-    assert_eq!(udp_buffer.len(), UDP_PACKET_CAPACITY);
     let mut batch_now = None;
     for received in 0..MAX_UDP_DATAGRAMS_PER_WAKE {
-        let (length, source) = match socket.recv_from(udp_buffer) {
-            Ok(received) => received,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionRefused
-                        | ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error.into()),
+        let Some(datagram) = socket.try_recv() else {
+            break;
         };
+        let source = datagram.source;
+        let packet = datagram.data.as_slice();
         let now = if received & 15 == 0 {
             *batch_now.insert(Instant::now())
         } else {
             batch_now.expect("batch timestamp is initialized on the first datagram")
         };
-        let packet = &udp_buffer[..length];
-        if let Some(ice) = media.interactive_ice.as_mut() {
-            match ice.handle_udp_packet(packet, rtc, now) {
-                Ok(None) => {
-                    ice.flush_outputs(socket, poller);
-                    // Drain because UDP TURN Allocate/ChannelBind may add a local candidate or trigger checks.
-                    *next_timeout = drain_api_outputs(
-                        rtc,
-                        drain_target,
-                        media,
-                        transport,
-                        control_runtime,
-                        now,
-                    )?;
-                    continue;
-                }
-                Ok(Some((peer_source, relay_dest, payload))) => {
-                    ice.flush_outputs(socket, poller);
-                    if let Ok(contents) = payload.as_slice().try_into() {
-                        let receive = Receive {
-                            proto: Protocol::Udp,
-                            source: peer_source,
-                            destination: relay_dest,
-                            contents,
-                        };
-                        let _ = rtc.handle_input(Input::Receive(now, receive));
-                        *next_timeout = drain_api_outputs(
-                            rtc,
-                            drain_target,
-                            media,
-                            transport,
-                            control_runtime,
-                            now,
-                        )?;
-                    }
-                    continue;
-                }
-                Err(()) => {}
-            }
+        if let Some(ice) = media.interactive_ice.as_mut()
+            && ice.handle_stun_packet(packet, rtc)
+        {
+            ice.flush_outputs(socket, poller);
+            *next_timeout =
+                drain_api_outputs(rtc, drain_target, media, transport, control_runtime, now)?;
+            continue;
         }
         let destination = if let Some(destination) = peer_destinations.get(&source.ip()) {
             *destination
         } else {
-            let destination = route_local_address(source, socket.local_addr()?.port())?;
+            let destination = route_local_address(source, socket.local_port())?;
             if peer_destinations.len() >= MAX_PEER_DESTINATIONS {
                 peer_destinations.clear();
             }
@@ -7814,8 +8108,8 @@ fn receive_api_udp_datagrams(
             drain_api_outputs(rtc, drain_target, media, transport, control_runtime, now)?;
     }
     assert!(peer_destinations.len() <= MAX_PEER_DESTINATIONS);
-    if !poller.supports_level() {
-        poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+    if !socket.is_empty() {
+        let _ = poller.notify();
     }
     Ok(())
 }
@@ -7825,30 +8119,18 @@ fn receive_api_udp_datagrams(
 /// peer floods the socket. Datagrams that stay queued wake the next poll.
 fn receive_udp_datagrams(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
+    socket: &udp_mux::MuxSession,
     poller: &Poller,
-    udp_buffer: &mut [u8],
     peer_destinations: &mut HashMap<IpAddr, SocketAddr>,
     mut drain: impl FnMut(&mut Rtc, Instant) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    assert_eq!(udp_buffer.len(), UDP_PACKET_CAPACITY);
     let mut batch_now = None;
     for received in 0..MAX_UDP_DATAGRAMS_PER_WAKE {
-        let (length, source) = match socket.recv_from(udp_buffer) {
-            Ok(received) => received,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionRefused
-                        | ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => return Err(error.into()),
+        let Some(datagram) = socket.try_recv() else {
+            break;
         };
+        let source = datagram.source;
+        let packet = datagram.data.as_slice();
         // Refresh the clock every 16 datagrams to amortize Instant::now() across bursts.
         let now = if received & 15 == 0 {
             *batch_now.insert(Instant::now())
@@ -7858,7 +8140,7 @@ fn receive_udp_datagrams(
         let destination = if let Some(destination) = peer_destinations.get(&source.ip()) {
             *destination
         } else {
-            let destination = route_local_address(source, socket.local_addr()?.port())?;
+            let destination = route_local_address(source, socket.local_port())?;
             if peer_destinations.len() >= MAX_PEER_DESTINATIONS {
                 peer_destinations.clear();
             }
@@ -7869,14 +8151,14 @@ fn receive_udp_datagrams(
             proto: Protocol::Udp,
             source,
             destination,
-            contents: (&udp_buffer[..length]).try_into()?,
+            contents: packet.try_into()?,
         };
         rtc.handle_input(Input::Receive(now, receive))?;
         drain(rtc, now)?;
     }
     assert!(peer_destinations.len() <= MAX_PEER_DESTINATIONS);
-    if !poller.supports_level() {
-        poller.modify(socket, PollEvent::readable(UDP_EVENT_KEY))?;
+    if !socket.is_empty() {
+        let _ = poller.notify();
     }
     Ok(())
 }
@@ -8001,9 +8283,9 @@ fn map_api_transport_end<T>(
     }
 }
 
-fn drain_outputs(
+fn drain_outputs<S: DatagramSender + ?Sized>(
     rtc: &mut Rtc,
-    socket: &UdpSocket,
+    socket: &S,
     video_mid: &mut Option<Mid>,
     transport: &mut TransportState,
     subscription: &SourceSubscription,
@@ -15589,5 +15871,140 @@ mod tests {
             "revoked cached GOP frames must never be written to RTP"
         );
         assert!(!track.keyframe_gate.has_live_gop());
+    }
+
+    #[test]
+    fn two_concurrent_api_sessions_connect_over_one_multiplexed_udp_port() {
+        let webrtc = WebRtc::new();
+        let static_public_ip: Ipv4Addr = "203.0.113.55".parse().unwrap();
+        webrtc.configure_network(WebRtcNetworkConfig {
+            udp_port: 0,
+            nat_mapping: false,
+            public_ip: Some(static_public_ip),
+        });
+        let mux_port = webrtc.bound_udp_port().expect("mux port bound");
+
+        let build_client = || {
+            let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            sock.set_nonblocking(true).unwrap();
+            let addr = sock.local_addr().unwrap();
+            let mut client = rtc_config().build(Instant::now());
+            client
+                .add_local_candidate(Candidate::host(addr, "udp").unwrap())
+                .unwrap();
+            let mut change = client.sdp_api();
+            let _ = change.add_channel("control".to_owned());
+            let (offer, pending) = change.apply().unwrap();
+            (sock, addr, client, offer, pending)
+        };
+
+        let (sock_a, addr_a, mut client_a, offer_a, pending_a) = build_client();
+        let (sock_b, addr_b, mut client_b, offer_b, pending_b) = build_client();
+
+        let session_a = webrtc.accept_api_offer(offer_a).unwrap();
+        let session_b = webrtc.accept_api_offer(offer_b).unwrap();
+
+        let sdp_a = session_a.answer.to_sdp_string();
+        let sdp_b = session_b.answer.to_sdp_string();
+        let expected_ext = format!("203.0.113.55 {mux_port} typ host");
+        assert!(
+            sdp_a.contains(&expected_ext),
+            "sdp_a missing external candidate: {sdp_a}"
+        );
+        assert!(
+            sdp_b.contains(&expected_ext),
+            "sdp_b missing external candidate: {sdp_b}"
+        );
+        assert!(sdp_a.contains(&format!("127.0.0.1 {mux_port} typ host")));
+        assert!(sdp_b.contains(&format!("127.0.0.1 {mux_port} typ host")));
+
+        // Full-ICE relayed sessions advertise the mapped external address as srflx immediately.
+        let (_, _, _, offer_relayed, _) = build_client();
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let sink_emitted = Arc::clone(&emitted);
+        let prepared_relayed = webrtc
+            .prepare_relayed_api_offer(
+                offer_relayed,
+                &[],
+                Arc::new(move |cand| {
+                    if let Some(c) = cand {
+                        sink_emitted.lock().unwrap().push(c.to_sdp_string());
+                    }
+                }),
+                false,
+            )
+            .unwrap();
+        let relayed_sdp = prepared_relayed.answer().to_sdp_string();
+        let expected_srflx = format!("203.0.113.55 {mux_port} typ srflx");
+        assert!(
+            relayed_sdp.contains(&expected_srflx),
+            "relayed SDP missing srflx: {relayed_sdp}"
+        );
+        assert!(
+            emitted
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.contains(&expected_srflx)),
+            "candidate sink missing srflx"
+        );
+        drop(prepared_relayed);
+
+        client_a
+            .sdp_api()
+            .accept_answer(pending_a, session_a.answer)
+            .unwrap();
+        client_b
+            .sdp_api()
+            .accept_answer(pending_b, session_b.answer)
+            .unwrap();
+
+        let mut connected_a = false;
+        let mut connected_b = false;
+        let mut recv_buf = vec![0u8; UDP_PACKET_CAPACITY];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (!connected_a || !connected_b) && Instant::now() < deadline {
+            let now = Instant::now();
+            for (client, sock, local_addr, connected) in [
+                (&mut client_a, &sock_a, addr_a, &mut connected_a),
+                (&mut client_b, &sock_b, addr_b, &mut connected_b),
+            ] {
+                loop {
+                    match client.poll_output().unwrap() {
+                        Output::Transmit(tx) => {
+                            let _ = sock.send_to(&tx.contents, tx.destination);
+                            client.recycle(tx);
+                        }
+                        Output::Event(Event::Connected) => *connected = true,
+                        Output::Event(_) => {}
+                        Output::Timeout(due) => {
+                            if due <= now {
+                                let _ = client.handle_input(Input::Timeout(now));
+                            }
+                            break;
+                        }
+                    }
+                }
+                while let Ok((len, source)) = sock.recv_from(&mut recv_buf) {
+                    assert_eq!(source.port(), mux_port);
+                    if let Ok(contents) = (&recv_buf[..len]).try_into() {
+                        let _ = client.handle_input(Input::Receive(
+                            now,
+                            Receive {
+                                proto: Protocol::Udp,
+                                source,
+                                destination: local_addr,
+                                contents,
+                            },
+                        ));
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(connected_a, "client A did not connect over shared UDP mux");
+        assert!(connected_b, "client B did not connect over shared UDP mux");
+        webrtc.shutdown();
     }
 }
