@@ -8,7 +8,7 @@ use serde_json::Value;
 use tapo::blocking::{ControlClient, RequestIdempotency};
 use tapo::control::{
     goto_preset as tapo_goto_preset_req, motor_move_step, motor_stop, probe_motion_detection,
-    probe_presets, set_motion_detection,
+    probe_presets, set_motion_detection, set_privacy_mode as tapo_set_privacy_mode_req,
 };
 use tapo::error::{Error as TapoError, ErrorKind as TapoErrorKind};
 use tapo::legacy::BatchSubRequest;
@@ -25,6 +25,8 @@ const ONVIF_PTZ_CLIENT_CACHE_MAX: usize = 64;
 const TAPO_PTZ_STEP_MS_DEFAULT: u64 = 120;
 const TAPO_PTZ_STEP_MS_MIN: u64 = 50;
 const TAPO_PTZ_STEP_MS_MAX: u64 = 10_000;
+const TAPO_PRIVACY_SYNC_MAX: usize = 128;
+const TAPO_PRIVACY_SYNC_LOOPS_MAX: usize = 8;
 
 mod capabilities;
 mod detections;
@@ -771,6 +773,134 @@ fn tapo_motor_stop(
     .map_err(|err| map_tapo_control_error(camera, &err))
 }
 
+struct TapoPrivacySyncSlot {
+    desired_enabled: bool,
+    camera: CameraEntry,
+    in_flight: bool,
+}
+
+fn tapo_privacy_sync_slots() -> &'static Mutex<HashMap<String, TapoPrivacySyncSlot>> {
+    static SLOTS: OnceLock<Mutex<HashMap<String, TapoPrivacySyncSlot>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn tapo_set_privacy_mask(camera: &CameraEntry, enabled: bool) -> Result<(), ControlCommandError> {
+    let (_, client) = tapo_client(camera)?;
+    let result = tapo_child_id(camera).map_or_else(
+        || client.set_privacy_mode(enabled),
+        |child_id| {
+            execute_tapo_subrequest(
+                &client,
+                Some(child_id),
+                tapo_set_privacy_mode_req(enabled),
+                RequestIdempotency::NonIdempotentWrite,
+            )
+            .map(|_| ())
+        },
+    );
+    result.map_err(|err| map_tapo_control_error(camera, &err))
+}
+
+/// Applies the Tapo hardware privacy lens mask on a background thread with per-camera coalescing.
+pub(super) fn sync_tapo_privacy_mask(camera: &CameraEntry, enabled: bool) {
+    if !has_tapo_control_credentials(&camera.configuration) {
+        return;
+    }
+    let source_id = camera.info.id.clone();
+    {
+        let mut slots = tapo_privacy_sync_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !slots.contains_key(&source_id) && slots.len() >= TAPO_PRIVACY_SYNC_MAX {
+            slots.retain(|_, slot| slot.in_flight);
+        }
+        if let Some(slot) = slots.get_mut(&source_id) {
+            slot.desired_enabled = enabled;
+            slot.camera = camera.clone();
+            if slot.in_flight {
+                return;
+            }
+            slot.in_flight = true;
+        } else {
+            slots.insert(
+                source_id.clone(),
+                TapoPrivacySyncSlot {
+                    desired_enabled: enabled,
+                    camera: camera.clone(),
+                    in_flight: true,
+                },
+            );
+        }
+    }
+    let thread_source_id = source_id.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("tapo-privacy-sync".to_owned())
+        .spawn(move || {
+            for _ in 0..TAPO_PRIVACY_SYNC_LOOPS_MAX {
+                let (cam, target) = {
+                    let slots = tapo_privacy_sync_slots()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(slot) = slots.get(&thread_source_id) else {
+                        return;
+                    };
+                    (slot.camera.clone(), slot.desired_enabled)
+                };
+                match tapo_set_privacy_mask(&cam, target) {
+                    Ok(()) => {
+                        tracing::info!(
+                            source_id = %cam.info.id,
+                            enabled = target,
+                            "synced Tapo hardware privacy lens mask"
+                        );
+                    }
+                    Err(err) if err.code == proto::ErrorCode::UnsupportedRequest => {
+                        tracing::debug!(
+                            source_id = %cam.info.id,
+                            enabled = target,
+                            reason = %err.message,
+                            "Tapo device does not support hardware privacy lens mask"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            source_id = %cam.info.id,
+                            enabled = target,
+                            reason = %err.message,
+                            "failed to sync Tapo hardware privacy lens mask"
+                        );
+                    }
+                }
+                let mut slots = tapo_privacy_sync_slots()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(slot) = slots.get_mut(&thread_source_id) {
+                    if slot.desired_enabled == target {
+                        slot.in_flight = false;
+                        return;
+                    }
+                } else {
+                    return;
+                }
+            }
+            let mut slots = tapo_privacy_sync_slots()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(slot) = slots.get_mut(&thread_source_id) {
+                slot.in_flight = false;
+            }
+        })
+    {
+        tracing::warn!(%source_id, %error, "unable to start Tapo privacy sync thread");
+        let mut slots = tapo_privacy_sync_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = slots.get_mut(&source_id) {
+            slot.in_flight = false;
+        }
+    }
+}
+
 fn tapo_list_raw_presets(
     camera: &CameraEntry,
     client: &ControlClient,
@@ -1481,5 +1611,75 @@ mod tests {
         assert_eq!(round_onvif_axis(0.0001), 0.01);
         assert_eq!(round_onvif_axis(-0.0001), -0.01);
         assert_eq!(round_onvif_axis(0.0), 0.0);
+    }
+
+    #[test]
+    fn tapo_privacy_mask_toggles_lens_mask_and_skips_unconfigured_cameras() {
+        let fake = test_tapo::FakeTapo::builder()
+            .profile(test_tapo::DeviceProfile::ptz())
+            .credentials("admin", "test")
+            .start()
+            .unwrap();
+        let port = fake.legacy_address().port();
+        let sha256 = fake.tls_cert().sha256_hex.clone();
+        let cfg: CameraConfig = toml::from_str(&format!(
+            concat!(
+                "ip = '127.0.0.1'\n",
+                "username = 'cam'\n",
+                "password = 'secret'\n",
+                "[tapo]\n",
+                "protocol = 'legacy_https'\n",
+                "control_port = {port}\n",
+                "cloud_password = 'test'\n",
+                "tls_mode = 'pinned_sha256'\n",
+                "tls_sha256 = '{sha256}'\n",
+            ),
+            port = port,
+            sha256 = sha256
+        ))
+        .unwrap();
+        let entry = crate::server::camera_entry(&cfg, None);
+
+        tapo_set_privacy_mask(&entry, true).unwrap();
+        let (_, client) = tapo_client(&entry).unwrap();
+        let on = execute_tapo_subrequest(
+            &client,
+            None,
+            tapo::control::probe_lens_mask(),
+            RequestIdempotency::IdempotentRead,
+        )
+        .unwrap();
+        assert_eq!(
+            on.pointer("/lens_mask/lens_mask_info/enabled")
+                .and_then(Value::as_str),
+            Some("on")
+        );
+
+        tapo_set_privacy_mask(&entry, false).unwrap();
+        let off = execute_tapo_subrequest(
+            &client,
+            None,
+            tapo::control::probe_lens_mask(),
+            RequestIdempotency::IdempotentRead,
+        )
+        .unwrap();
+        assert_eq!(
+            off.pointer("/lens_mask/lens_mask_info/enabled")
+                .and_then(Value::as_str),
+            Some("off")
+        );
+
+        let plain_cfg: CameraConfig = toml::from_str(
+            "ip = '127.0.0.1'\nusername = 'cam'\npassword = 'secret'\nonvif_port = 2020\n",
+        )
+        .unwrap();
+        let plain_entry = crate::server::camera_entry(&plain_cfg, None);
+        sync_tapo_privacy_mask(&plain_entry, true);
+        assert!(
+            !tapo_privacy_sync_slots()
+                .lock()
+                .unwrap()
+                .contains_key(&plain_entry.info.id)
+        );
     }
 }
