@@ -19,8 +19,14 @@ const BUFFER_BYTES: usize = 16 * 1024;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbedSpeakerProfile {
+    pub duplex: TalkbackDuplexMode,
+    pub sample_rate_hz: u32,
+}
+
 enum ProbeOutcome {
-    Resolved(Option<TalkbackDuplexMode>),
+    Resolved(Option<ProbedSpeakerProfile>),
     NeedsExternStream,
 }
 
@@ -31,17 +37,17 @@ pub fn compatible(
     password: &str,
     channel: u8,
 ) -> anyhow::Result<bool> {
-    probe(address, username, password, channel).map(|mode| mode.is_some())
+    probe(address, username, password, channel).map(|profile| profile.is_some())
 }
 
-/// Probes Baichuan `TalkAbility` and returns the negotiated duplex capability.
+/// Probes Baichuan `TalkAbility` and returns the negotiated duplex and sample rate.
 /// Half-duplex reporting is UNTESTED ON HARDWARE.
 pub fn probe(
     address: SocketAddr,
     username: &str,
     password: &str,
     channel: u8,
-) -> anyhow::Result<Option<TalkbackDuplexMode>> {
+) -> anyhow::Result<Option<ProbedSpeakerProfile>> {
     if username.len() > reo_proto::USERNAME_CAP || password.len() > reo_proto::PASSWORD_CAP {
         return Ok(None);
     }
@@ -204,19 +210,23 @@ fn handle_probe_event(
             state.queried = true;
         }
         Event::ReadTalkAbility(ability) if state.queried => {
-            let mode = super::speaker::select_profile(*ability, state.channel)
+            let profile = super::speaker::select_profile(*ability, state.channel)
                 .ok()
                 .map(|config| {
-                    if config.is_full_duplex() {
+                    let duplex = if config.is_full_duplex() {
                         TalkbackDuplexMode::FullDuplex
                     } else if reo_proto::talk::is_half_duplex_mode(&config.duplex) {
                         // UNTESTED ON HARDWARE: half-duplex talkback handling.
                         TalkbackDuplexMode::HalfDuplex
                     } else {
                         TalkbackDuplexMode::Unknown
+                    };
+                    ProbedSpeakerProfile {
+                        duplex,
+                        sample_rate_hz: config.audio_profile.sample_rate,
                     }
                 });
-            return Ok(Some(ProbeOutcome::Resolved(mode)));
+            return Ok(Some(ProbeOutcome::Resolved(profile)));
         }
         Event::CommandFailed { .. } if state.queried && !state.subscribe_extern => {
             return Ok(Some(ProbeOutcome::NeedsExternStream));

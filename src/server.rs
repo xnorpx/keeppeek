@@ -420,9 +420,14 @@ struct CameraEntry {
     recording_label: String,
     control: Option<CameraControl>,
     control_revision: Arc<()>,
+    talkback_probed: bool,
+    reolink_talk_probed: bool,
+    reolink_speaker_probed: bool,
     reolink_profile_verified: bool,
     reolink_talk_permitted: bool,
     reolink_talk_duplex: crate::cameras::TalkbackDuplexMode,
+    reolink_talk_sample_rate_hz: Option<u32>,
+    tapo_talkback: Option<camera_metadata::TapoTalkbackOutcome>,
     hikvision: Option<camera_control::Report>,
     pub(in crate::server) dahua: Option<camera_control::DahuaReport>,
     runtime_camera: Option<crate::cameras::Camera>,
@@ -2044,11 +2049,44 @@ fn proto_camera_info(
                     hardwired_chime: d.hardwired_chime,
                 }
             }),
+            talkback: Some(proto_talkback_capability(&camera.capabilities.talkback)),
         }),
         ptz: Some(ptz),
         privacy: None,
         group_ids: group_ids.to_vec(),
         sleep_when_idle: false,
+    }
+}
+
+fn proto_talkback_capability(
+    talkback: &crate::cameras::TalkbackCapability,
+) -> proto::TalkbackCapability {
+    proto::TalkbackCapability {
+        status: match talkback.status {
+            crate::cameras::TalkbackStatus::Pending => proto::TalkbackStatus::Pending,
+            crate::cameras::TalkbackStatus::Supported => proto::TalkbackStatus::Supported,
+            crate::cameras::TalkbackStatus::Unsupported => proto::TalkbackStatus::Unsupported,
+        } as i32,
+        method: match talkback.method {
+            None => proto::TalkbackMethod::Unspecified,
+            Some(crate::cameras::TalkbackMethod::HikvisionIsapi) => {
+                proto::TalkbackMethod::HikvisionIsapi
+            }
+            Some(crate::cameras::TalkbackMethod::DahuaCgi) => proto::TalkbackMethod::DahuaCgi,
+            Some(crate::cameras::TalkbackMethod::Tapo8800) => proto::TalkbackMethod::Tapo8800,
+            Some(crate::cameras::TalkbackMethod::TapoHub8800) => proto::TalkbackMethod::TapoHub8800,
+            Some(crate::cameras::TalkbackMethod::ReolinkBaichuan) => {
+                proto::TalkbackMethod::ReolinkBaichuan
+            }
+        } as i32,
+        duplex: match talkback.duplex {
+            crate::cameras::TalkbackDuplexMode::Unknown => proto::TalkbackDuplexMode::Unspecified,
+            crate::cameras::TalkbackDuplexMode::HalfDuplex => proto::TalkbackDuplexMode::HalfDuplex,
+            crate::cameras::TalkbackDuplexMode::FullDuplex => proto::TalkbackDuplexMode::FullDuplex,
+        } as i32,
+        codec: talkback.codec.clone(),
+        label: talkback.label.clone(),
+        reason: talkback.reason.clone(),
     }
 }
 
@@ -9630,9 +9668,14 @@ fn camera_entry(camera_config: &CameraConfig, camera: Option<&Camera>) -> Camera
             .unwrap_or_else(|| camera_config.ip.to_string()),
         control,
         control_revision: Arc::new(()),
+        talkback_probed: false,
+        reolink_talk_probed: false,
+        reolink_speaker_probed: false,
         reolink_profile_verified: false,
         reolink_talk_permitted: false,
         reolink_talk_duplex: crate::cameras::TalkbackDuplexMode::Unknown,
+        reolink_talk_sample_rate_hz: None,
+        tapo_talkback: None,
         hikvision: None,
         dahua: None,
         runtime_camera: camera.cloned(),
@@ -10348,6 +10391,7 @@ pub struct ServerState {
     system: Arc<Mutex<SystemMonitor>>,
     storage_config: StorageConfig,
     camera_database: Option<Arc<CameraDatabase>>,
+    baichuan_port: u16,
     catalog: Option<RecordingCatalogHandle>,
     backup_manager: Option<Arc<BackupManager>>,
     logging: Option<LoggingService>,
@@ -10657,6 +10701,7 @@ impl ServerState {
             system: Arc::new(Mutex::new(SystemMonitor::new())),
             storage_config: storage.clone(),
             camera_database: None,
+            baichuan_port: crate::cameras::BAICHUAN_PORT,
             catalog: None,
             backup_manager: None,
             logging: None,
@@ -11029,14 +11074,14 @@ impl ServerState {
 
     fn camera_info(&self, camera: &CameraEntry) -> CameraInfo {
         let mut info = camera.info.clone();
+        let talkback = camera_metadata::evaluate_camera_talkback(camera);
         info.capabilities.two_way_audio = camera.speaker_available();
-        if camera.info.is_reolink {
-            info.capabilities.talkback_duplex = if camera.speaker_available() {
-                camera.reolink_talk_duplex
-            } else {
-                crate::cameras::TalkbackDuplexMode::Unknown
-            };
-        }
+        info.capabilities.talkback_duplex = talkback.duplex;
+        debug_assert_eq!(
+            info.capabilities.two_way_audio,
+            talkback.status == crate::cameras::TalkbackStatus::Supported
+        );
+        info.capabilities.talkback = talkback;
         if let Ok(ip) = info.ip.parse() {
             if !self.webrtc.live_audio_sources(ip).is_empty() {
                 info.capabilities.audio = true;
@@ -11450,6 +11495,12 @@ impl ServerState {
         catalog: crate::test_support::TestCameraCatalog,
     ) -> Self {
         self.camera_database = Some(Arc::new(catalog.into_database()));
+        self
+    }
+
+    #[doc(hidden)]
+    pub const fn with_baichuan_port_for_test(mut self, port: u16) -> Self {
+        self.baichuan_port = port;
         self
     }
 
@@ -14168,6 +14219,7 @@ fn project_camera_snapshot(
             .map(|status| format!("{:?}", status.lifecycle).to_lowercase()),
         last_error,
         configured_profiles: effective_configured_profiles(&camera.info.profiles, &video_streams),
+        talkback: info.capabilities.talkback,
         streams: projected_streams,
     }
 }

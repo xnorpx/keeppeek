@@ -22,8 +22,7 @@ use crate::{
     battery_wake::BatteryWakeHandle,
     camera_ingest::WakeRegistry,
     cameras::{
-        AudioEncoding, BAICHUAN_PORT, CameraTransport, SessionTimestampNormalizer, VideoEncoding,
-        local_broadcasts,
+        AudioEncoding, CameraTransport, SessionTimestampNormalizer, VideoEncoding, local_broadcasts,
     },
     keeppeek::{KeepPeekEvent, StreamKind, VideoMeta},
     shutdown::Shutdown,
@@ -967,6 +966,7 @@ enum SessionOutcome {
 
 pub(crate) struct ReolinkLoop {
     pub camera_ip: IpAddr,
+    pub baichuan_port: u16,
     pub camera_name: Option<String>,
     pub camera_brand: Option<String>,
     pub camera_uid: Option<String>,
@@ -1204,13 +1204,13 @@ impl ReolinkLoop {
             storage.reset_event_recording(&camera_id);
         }
         let storage_label = self.storage_label();
-        let addr = SocketAddr::new(self.camera_ip, BAICHUAN_PORT);
+        let addr = SocketAddr::new(self.camera_ip, self.baichuan_port);
         tracing::debug!(
             ip = %self.camera_ip,
             sub_enabled = self.enable_sub,
             "baichuan connecting to {}:{}",
             self.camera_ip,
-            BAICHUAN_PORT,
+            self.baichuan_port,
         );
 
         let mut wire: Box<dyn BaichuanTransport> = match self.transport {
@@ -2031,7 +2031,7 @@ impl ReolinkLoop {
                     ip: self.camera_ip,
                     name: self.camera_name.clone(),
                     brand: self.camera_brand.clone(),
-                    port: BAICHUAN_PORT,
+                    port: self.baichuan_port,
                     streams: stream_reports,
                 };
                 log_camera_report(&report);
@@ -2823,6 +2823,7 @@ mod tests {
 
         let loop_ = ReolinkLoop {
             camera_ip: cam_ip,
+            baichuan_port: crate::cameras::BAICHUAN_PORT,
             camera_name: Some("argus_err_sleep".to_owned()),
             camera_brand: Some("Reolink".to_owned()),
             camera_uid: Some("95270001TESTUID1".to_owned()),

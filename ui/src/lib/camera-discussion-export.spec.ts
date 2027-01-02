@@ -204,4 +204,25 @@ describe('camera discussion export', () => {
 		expect(oversized.bodyIncluded).toBe(false);
 		expect(new URL(oversized.url).searchParams.get('body')).toBeNull();
 	});
+
+	it('prefills talkback method and codec in discussion notes when evaluated', () => {
+		const camera = makeReolinkCamera();
+		camera.capabilities = {
+			...camera.capabilities!,
+			talkback: {
+				status: 'supported',
+				method: 'reolink_baichuan',
+				duplex: 'full_duplex',
+				codec: 'ADPCM 16 kHz',
+				label: 'Talkback · Reolink Baichuan (ADPCM 16 kHz, full-duplex)',
+				reason: 'Reolink Baichuan ADPCM 16 kHz (full-duplex)'
+			}
+		};
+		const draft = buildCameraDiscussionDraft(
+			camera,
+			makeHealthyCameraHealth(),
+			makeReolinkSettings()
+		);
+		expect(draft.notes).toBe('Talkback: Talkback · Reolink Baichuan (ADPCM 16 kHz, full-duplex)');
+	});
 });

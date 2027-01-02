@@ -283,6 +283,32 @@ message CameraDeviceCapabilities {
   repeated CameraAudioAsset chimes = 8;
   TalkbackDuplexMode talkback_duplex = 9;
   optional DoorbellCapabilities doorbell = 10;
+  optional TalkbackCapability talkback = 11;
+}
+
+enum TalkbackStatus {
+  TALKBACK_STATUS_UNSPECIFIED = 0;
+  TALKBACK_STATUS_SUPPORTED = 1;
+  TALKBACK_STATUS_UNSUPPORTED = 2;
+  TALKBACK_STATUS_PENDING = 3;
+}
+
+enum TalkbackMethod {
+  TALKBACK_METHOD_UNSPECIFIED = 0;
+  TALKBACK_METHOD_HIKVISION_ISAPI = 1;
+  TALKBACK_METHOD_DAHUA_CGI = 2;
+  TALKBACK_METHOD_TAPO_8800 = 3;
+  TALKBACK_METHOD_TAPO_HUB_8800 = 4;
+  TALKBACK_METHOD_REOLINK_BAICHUAN = 5;
+}
+
+message TalkbackCapability {
+  TalkbackStatus status = 1;
+  TalkbackMethod method = 2;
+  TalkbackDuplexMode duplex = 3;
+  optional string codec = 4;
+  string label = 5;
+  string reason = 6;
 }
 
 enum TalkbackDuplexMode {

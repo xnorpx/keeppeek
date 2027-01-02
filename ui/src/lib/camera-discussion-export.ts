@@ -261,13 +261,18 @@ export function buildCameraDiscussionDraft(
 	health: CameraHealth | null,
 	settings: CameraSettings | null
 ): CameraDiscussionDraft {
+	const talkback = camera.capabilities?.talkback;
+	const notes =
+		talkback?.status === 'supported' && talkback.method
+			? `Talkback: ${scrubIps(talkback.label)}`
+			: '';
 	return {
 		cameraName: inferCameraName(camera, settings),
 		protocol: inferProtocolLabel(camera, health, settings),
 		status: inferCameraStatus(health),
 		firmware: scrubIps(camera.firmware_version ?? health?.firmware_version ?? ''),
 		features: inferFeatures(camera, health, settings),
-		notes: '',
+		notes,
 		configToml: buildSanitizedCameraToml(camera, settings)
 	};
 }

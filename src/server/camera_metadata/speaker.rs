@@ -1,16 +1,29 @@
 use super::super::camera_control::{
-    dahua_route, execute_tapo_json, has_tapo_control_credentials, is_tapo_camera_entry,
-    tapo_child_id,
+    dahua_route, execute_tapo_json, has_tapo_control_credentials, hikvision_route,
+    is_tapo_camera_entry, tapo_child_id,
 };
 use super::{CameraEntry, ServerState};
-use crate::cameras::TalkbackDuplexMode;
-use crate::cameras::tapo::{
-    TapoCameraConfig, TapoControlPool, TapoMediaBackend, camera_account_credentials,
+use crate::cameras::{
+    CameraTransport, TalkbackCapability, TalkbackDuplexMode, TalkbackMethod, TalkbackStatus,
+    tapo::{TapoCameraConfig, TapoControlPool, TapoMediaBackend, camera_account_credentials},
 };
+use crate::reolink::speaker_probe::ProbedSpeakerProfile;
 use std::{net::SocketAddr, sync::Arc};
 use tapo::blocking::RequestIdempotency;
 use tapo::control::probe_audio_spec;
 use tapo::model::AudioSpec;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::server) enum TapoTalkbackOutcome {
+    Supported {
+        hub_child: bool,
+        codec: String,
+        reason: String,
+    },
+    Unsupported {
+        reason: String,
+    },
+}
 
 impl ServerState {
     /// Runs only on the bounded metadata queue after probes observe CGI permission for this entry.
@@ -31,8 +44,8 @@ impl ServerState {
             self.apply_reolink_speaker(&camera, None);
             return;
         }
-        let address = SocketAddr::new(config.ip, crate::cameras::BAICHUAN_PORT);
-        let duplex = crate::reolink::speaker_probe::probe(
+        let address = SocketAddr::new(config.ip, self.baichuan_port);
+        let profile = crate::reolink::speaker_probe::probe(
             address,
             &config.username,
             &config.password,
@@ -40,14 +53,10 @@ impl ServerState {
         )
         .ok()
         .flatten();
-        self.apply_reolink_speaker(&camera, duplex);
+        self.apply_reolink_speaker(&camera, profile);
     }
 
-    fn apply_reolink_speaker(
-        &self,
-        previous: &CameraEntry,
-        duplex: Option<crate::cameras::TalkbackDuplexMode>,
-    ) {
+    fn apply_reolink_speaker(&self, previous: &CameraEntry, profile: Option<ProbedSpeakerProfile>) {
         let mut entries = self
             .cameras
             .write()
@@ -60,18 +69,26 @@ impl ServerState {
         };
         let before = camera.speaker_available();
         let before_duplex = camera.reolink_talk_duplex;
-        let verified = duplex.is_some() && camera.reolink_talk_permitted;
+        let before_talkback = evaluate_camera_talkback(camera);
+        let verified = profile.is_some() && camera.reolink_talk_permitted;
+        camera.reolink_speaker_probed = true;
+        camera.talkback_probed = true;
         camera.reolink_profile_verified = verified;
         camera.reolink_talk_duplex = if verified {
-            duplex.unwrap_or_default()
+            profile.map_or(TalkbackDuplexMode::Unknown, |item| item.duplex)
         } else {
-            crate::cameras::TalkbackDuplexMode::Unknown
+            TalkbackDuplexMode::Unknown
         };
+        camera.reolink_talk_sample_rate_hz = verified
+            .then(|| profile.map(|item| item.sample_rate_hz))
+            .flatten();
+        let after_talkback = evaluate_camera_talkback(camera);
         if before && !camera.speaker_available() {
             self.talkback.retire_source(&camera.info.id, &self.webrtc);
         }
-        let changed =
-            before != camera.speaker_available() || before_duplex != camera.reolink_talk_duplex;
+        let changed = before != camera.speaker_available()
+            || before_duplex != camera.reolink_talk_duplex
+            || before_talkback != after_talkback;
         drop(entries);
         if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
@@ -89,12 +106,7 @@ impl ServerState {
         if !Arc::ptr_eq(&camera.control_revision, &previous.control_revision)
             || camera.info.is_reolink
             || dahua_route(&camera).is_some()
-            || crate::isapi::Route::for_control(
-                &camera.configuration,
-                camera.info.ports.http,
-                camera.info.manufacturer.as_deref(),
-            )
-            .is_some()
+            || hikvision_route(&camera).is_some()
         {
             return;
         }
@@ -117,15 +129,15 @@ impl ServerState {
                     })
                     .map(TapoCameraConfig::effective_media_port)
             });
-        let duplex = resolve_tapo_talkback_duplex(&camera, media_port);
-        self.apply_tapo_speaker(&camera, media_port, duplex);
+        let outcome = resolve_tapo_talkback_outcome(&camera, media_port);
+        self.apply_tapo_speaker(&camera, media_port, outcome);
     }
 
     fn apply_tapo_speaker(
         &self,
         previous: &CameraEntry,
         media_port: Option<u16>,
-        duplex: Option<TalkbackDuplexMode>,
+        outcome: TapoTalkbackOutcome,
     ) {
         let mut entries = self
             .cameras
@@ -142,32 +154,321 @@ impl ServerState {
         }
         let before = camera.speaker_available();
         let before_duplex = camera.info.capabilities.talkback_duplex;
-        match duplex {
-            Some(mode) => {
+        let before_talkback = evaluate_camera_talkback(camera);
+        match &outcome {
+            TapoTalkbackOutcome::Supported { .. } => {
                 camera.info.capabilities.two_way_audio = true;
-                camera.info.capabilities.talkback_duplex = mode;
+                camera.info.capabilities.talkback_duplex = TalkbackDuplexMode::HalfDuplex;
             }
-            None => {
+            TapoTalkbackOutcome::Unsupported { .. } => {
                 camera.info.capabilities.two_way_audio = false;
                 camera.info.capabilities.talkback_duplex = TalkbackDuplexMode::Unknown;
             }
         }
+        camera.tapo_talkback = Some(outcome);
+        camera.talkback_probed = true;
+        let after_talkback = evaluate_camera_talkback(camera);
         if before && !camera.speaker_available() {
             self.talkback.retire_source(&camera.info.id, &self.webrtc);
         }
         let changed = before != camera.speaker_available()
-            || before_duplex != camera.info.capabilities.talkback_duplex;
+            || before_duplex != camera.info.capabilities.talkback_duplex
+            || before_talkback != after_talkback;
         drop(entries);
         if changed {
             self.webrtc.refresh_camera_capabilities(&previous.info.id);
         }
     }
+
+    pub(in crate::server) fn mark_talkback_probed(&self, previous: &CameraEntry) {
+        let mut entries = self
+            .cameras
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(camera) = entries.iter_mut().find(|entry| {
+            entry.info.id == previous.info.id
+                && Arc::ptr_eq(&entry.control_revision, &previous.control_revision)
+        }) else {
+            return;
+        };
+        if camera.talkback_probed {
+            return;
+        }
+        let before_talkback = evaluate_camera_talkback(camera);
+        camera.talkback_probed = true;
+        let after_talkback = evaluate_camera_talkback(camera);
+        drop(entries);
+        if before_talkback != after_talkback {
+            self.webrtc.refresh_camera_capabilities(&previous.info.id);
+        }
+    }
 }
 
-fn resolve_tapo_talkback_duplex(
+/// Evaluates whether a camera supports talkback, which protocol and codec it uses, and why.
+pub(in crate::server) fn evaluate_camera_talkback(camera: &CameraEntry) -> TalkbackCapability {
+    if camera.info.is_reolink {
+        return evaluate_reolink_talkback(camera);
+    }
+    if let Some(route) = hikvision_route(camera) {
+        return evaluate_hikvision_talkback(camera, route.channel);
+    }
+    if dahua_route(camera).is_some() {
+        return evaluate_dahua_talkback(camera);
+    }
+    if camera.tapo_talkback.is_some()
+        || is_tapo_camera_entry(camera)
+        || camera.info.ports.media.is_some()
+    {
+        return evaluate_tapo_talkback(camera);
+    }
+    evaluate_generic_talkback(camera)
+}
+
+fn evaluate_reolink_talkback(camera: &CameraEntry) -> TalkbackCapability {
+    if camera.reolink_talk_permitted && camera.reolink_profile_verified {
+        let codec = match camera.reolink_talk_sample_rate_hz {
+            Some(8_000) => "ADPCM 8 kHz".to_owned(),
+            Some(16_000) => "ADPCM 16 kHz".to_owned(),
+            Some(hz) => format!("ADPCM {hz} Hz"),
+            None => "ADPCM".to_owned(),
+        };
+        let duplex = camera.reolink_talk_duplex;
+        let detail = format_codec_and_duplex(&codec, duplex);
+        return TalkbackCapability {
+            status: TalkbackStatus::Supported,
+            method: Some(TalkbackMethod::ReolinkBaichuan),
+            duplex,
+            codec: Some(codec),
+            label: format!("Talkback · Reolink Baichuan ({detail})"),
+            reason: format!("Reolink Baichuan {detail}"),
+        };
+    }
+    if crate::keeppeek::powered_reolink_channel(&camera.configuration, true).is_none() {
+        let reason =
+            if camera.sleep_when_idle || camera.configuration.transport == CameraTransport::Udp {
+                "Battery or UDP Reolink camera does not support live talkback"
+            } else {
+                "Reolink talkback requires the reo-proto TCP backend"
+            };
+        return unsupported_talkback(reason);
+    }
+    if camera.reolink_talk_probed && !camera.reolink_talk_permitted {
+        return unsupported_talkback("Reolink CGI GetAbility did not permit talkCfg");
+    }
+    if camera.reolink_talk_permitted && camera.reolink_speaker_probed {
+        return unsupported_talkback(
+            "Reolink Baichuan ReadTalkAbility returned no compatible ADPCM profile",
+        );
+    }
+    if camera.talkback_probed {
+        return unsupported_talkback("Reolink talkback probe did not confirm speaker support");
+    }
+    pending_talkback("Probing Reolink talkback capability")
+}
+
+fn evaluate_hikvision_talkback(camera: &CameraEntry, video_channel: u32) -> TalkbackCapability {
+    if let Some(report) = &camera.hikvision {
+        let Some(channels) = &report.audio else {
+            return unsupported_talkback(
+                "ISAPI TwoWayAudio channels endpoint did not report speaker channels",
+            );
+        };
+        if let Some(channel) = crate::isapi::select_talkback_audio_channel(channels, video_channel)
+        {
+            let codec = display_isapi_codec(channel.output_codec());
+            return TalkbackCapability {
+                status: TalkbackStatus::Supported,
+                method: Some(TalkbackMethod::HikvisionIsapi),
+                duplex: TalkbackDuplexMode::Unknown,
+                codec: Some(codec.clone()),
+                label: format!("Talkback · Hikvision ISAPI ({codec})"),
+                reason: format!("ISAPI TwoWayAudio channel {} ({codec})", channel.id()),
+            };
+        }
+        return unsupported_talkback(hikvision_unavailable_reason(channels, video_channel));
+    }
+    if camera.talkback_probed {
+        return unsupported_talkback("Hikvision ISAPI capability probe did not succeed");
+    }
+    pending_talkback("Probing Hikvision ISAPI TwoWayAudio channels")
+}
+
+fn hikvision_unavailable_reason(
+    channels: &[::isapi::management::AudioChannel],
+    video_channel: u32,
+) -> String {
+    let candidate = channels
+        .iter()
+        .find(|audio| audio.video_inputs().contains(&video_channel))
+        .or_else(|| {
+            channels
+                .iter()
+                .find(|audio| audio.video_inputs().is_empty() && audio.id() == video_channel)
+        });
+    let Some(channel) = candidate else {
+        return "ISAPI reported no TwoWayAudio channel for this video input".to_owned();
+    };
+    if !channel.speaker_supported() {
+        return "ISAPI speaker output is disabled (lineOutForbidden)".to_owned();
+    }
+    if !channel.enabled() {
+        return "ISAPI TwoWayAudio channel is disabled".to_owned();
+    }
+    if channel.output_codec().sample_rate_hz().is_none() {
+        return format!(
+            "ISAPI TwoWayAudio codec {} is not supported",
+            channel.output_codec()
+        );
+    }
+    "ISAPI reported no openable TwoWayAudio channel".to_owned()
+}
+
+fn evaluate_dahua_talkback(camera: &CameraEntry) -> TalkbackCapability {
+    if let Some(report) = &camera.dahua {
+        if let Some(selection) = report.talkback {
+            let codec = match selection.codec {
+                ::dahua::audio::G711Codec::Pcma => "G.711A",
+                ::dahua::audio::G711Codec::Pcmu => "G.711u",
+            };
+            return TalkbackCapability {
+                status: TalkbackStatus::Supported,
+                method: Some(TalkbackMethod::DahuaCgi),
+                duplex: TalkbackDuplexMode::Unknown,
+                codec: Some(codec.to_owned()),
+                label: format!("Talkback · Dahua CGI ({codec})"),
+                reason: format!(
+                    "Dahua devAudioOutput.cgi channel {} ({codec}, {} Hz)",
+                    selection.channel.one_based(),
+                    selection.sample_rate_hz
+                ),
+            };
+        }
+        let reason = match &report.audio_output {
+            Some(caps) if !caps.supported || caps.channel_count == Some(0) => {
+                "Dahua camera reported no speaker output"
+            }
+            Some(_) => "Dahua speaker did not negotiate a supported 8 kHz G.711 codec",
+            None => "Dahua devAudioOutput.cgi did not report speaker capabilities",
+        };
+        return unsupported_talkback(reason);
+    }
+    if camera.talkback_probed {
+        return unsupported_talkback("Dahua CGI capability probe did not succeed");
+    }
+    pending_talkback("Probing Dahua CGI audio output capabilities")
+}
+
+fn evaluate_tapo_talkback(camera: &CameraEntry) -> TalkbackCapability {
+    if let Some(outcome) = &camera.tapo_talkback {
+        return match outcome {
+            TapoTalkbackOutcome::Supported {
+                hub_child,
+                codec,
+                reason,
+            } => tapo_supported_talkback(*hub_child, codec, reason),
+            TapoTalkbackOutcome::Unsupported { reason } => unsupported_talkback(reason),
+        };
+    }
+    if camera.info.capabilities.two_way_audio {
+        let hub_child = tapo_child_id(camera).is_some();
+        let reason = if hub_child {
+            "Tapo H200 hub audio backchannel (PCMA, half-duplex)"
+        } else {
+            "Tapo TCP 8800 backchannel (PCMA, half-duplex)"
+        };
+        return tapo_supported_talkback(hub_child, "PCMA", reason);
+    }
+    if camera.talkback_probed {
+        return unsupported_talkback("Tapo speaker probe did not confirm backchannel support");
+    }
+    pending_talkback("Probing Tapo speaker and TCP 8800 backchannel")
+}
+
+fn evaluate_generic_talkback(camera: &CameraEntry) -> TalkbackCapability {
+    if camera.info.capabilities.two_way_audio {
+        let duplex = camera.info.capabilities.talkback_duplex;
+        let suffix = duplex_label(duplex)
+            .map(|mode| format!(" ({mode})"))
+            .unwrap_or_default();
+        return TalkbackCapability {
+            status: TalkbackStatus::Supported,
+            method: None,
+            duplex,
+            codec: None,
+            label: format!("Talkback{suffix}"),
+            reason: "Camera reported two-way audio capability".to_owned(),
+        };
+    }
+    if camera.talkback_probed {
+        return unsupported_talkback("No supported vendor talkback protocol (ONVIF/RTSP only)");
+    }
+    pending_talkback("Probing camera talkback capability")
+}
+
+fn tapo_supported_talkback(hub_child: bool, codec: &str, reason: &str) -> TalkbackCapability {
+    let (method, transport) = if hub_child {
+        (TalkbackMethod::TapoHub8800, "Tapo H200 hub")
+    } else {
+        (TalkbackMethod::Tapo8800, "Tapo 8800")
+    };
+    let detail = format_codec_and_duplex(codec, TalkbackDuplexMode::HalfDuplex);
+    TalkbackCapability {
+        status: TalkbackStatus::Supported,
+        method: Some(method),
+        duplex: TalkbackDuplexMode::HalfDuplex,
+        codec: Some(codec.to_owned()),
+        label: format!("Talkback · {transport} ({detail})"),
+        reason: reason.to_owned(),
+    }
+}
+
+fn display_isapi_codec(codec: &::isapi::management::AudioCodec) -> String {
+    match codec {
+        ::isapi::management::AudioCodec::G711Alaw => "G.711A".to_owned(),
+        ::isapi::management::AudioCodec::G711Ulaw => "G.711u".to_owned(),
+        other => other.as_str().to_owned(),
+    }
+}
+
+const fn duplex_label(duplex: TalkbackDuplexMode) -> Option<&'static str> {
+    match duplex {
+        TalkbackDuplexMode::FullDuplex => Some("full-duplex"),
+        TalkbackDuplexMode::HalfDuplex => Some("half-duplex"),
+        TalkbackDuplexMode::Unknown => None,
+    }
+}
+
+fn format_codec_and_duplex(codec: &str, duplex: TalkbackDuplexMode) -> String {
+    duplex_label(duplex).map_or_else(|| codec.to_owned(), |mode| format!("{codec}, {mode}"))
+}
+
+fn unsupported_talkback(reason: impl Into<String>) -> TalkbackCapability {
+    TalkbackCapability {
+        status: TalkbackStatus::Unsupported,
+        method: None,
+        duplex: TalkbackDuplexMode::Unknown,
+        codec: None,
+        label: "No talkback".to_owned(),
+        reason: reason.into(),
+    }
+}
+
+fn pending_talkback(reason: impl Into<String>) -> TalkbackCapability {
+    TalkbackCapability {
+        status: TalkbackStatus::Pending,
+        method: None,
+        duplex: TalkbackDuplexMode::Unknown,
+        codec: None,
+        label: "Checking talkback".to_owned(),
+        reason: reason.into(),
+    }
+}
+
+fn resolve_tapo_talkback_outcome(
     camera: &CameraEntry,
     media_port: Option<u16>,
-) -> Option<TalkbackDuplexMode> {
+) -> TapoTalkbackOutcome {
+    let hub_child = tapo_child_id(camera).is_some();
     if has_tapo_control_credentials(&camera.configuration)
         && let Ok((_, _, client)) =
             TapoControlPool::global().get_or_create_for_camera(&camera.configuration)
@@ -179,21 +480,50 @@ fn resolve_tapo_talkback_duplex(
         )
         && let Ok(spec) = AudioSpec::from_json(&val)
     {
-        return (!spec.speaker_codecs.is_empty()).then_some(TalkbackDuplexMode::HalfDuplex);
+        if !spec.speaker_codecs.is_empty() {
+            let reason = if hub_child {
+                "Tapo H200 hub audio backchannel verified via AudioSpec (PCMA, half-duplex)"
+            } else {
+                "Tapo TCP 8800 backchannel verified via AudioSpec (PCMA, half-duplex)"
+            };
+            return TapoTalkbackOutcome::Supported {
+                hub_child,
+                codec: "PCMA".to_owned(),
+                reason: reason.to_owned(),
+            };
+        }
+        return TapoTalkbackOutcome::Unsupported {
+            reason: "Tapo AudioSpec reported no speaker codecs".to_owned(),
+        };
     }
     let has_8800_creds =
         media_port.is_some() && camera_account_credentials(&camera.configuration).is_ok();
     if has_8800_creds || camera.info.capabilities.two_way_audio {
-        Some(TalkbackDuplexMode::HalfDuplex)
+        let reason = if hub_child {
+            "Tapo H200 hub audio backchannel (PCMA, half-duplex)"
+        } else {
+            "Tapo TCP 8800 backchannel (PCMA, half-duplex)"
+        };
+        TapoTalkbackOutcome::Supported {
+            hub_child,
+            codec: "PCMA".to_owned(),
+            reason: reason.to_owned(),
+        }
+    } else if media_port.is_none() {
+        TapoTalkbackOutcome::Unsupported {
+            reason: "Tapo TCP 8800 media port was not found".to_owned(),
+        }
     } else {
-        None
+        TapoTalkbackOutcome::Unsupported {
+            reason: "Tapo camera account credentials are missing for TCP 8800 talkback".to_owned(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cameras::{CameraBackend, CameraTransport, reolink::ReolinkDoorbellCapabilities};
+    use crate::cameras::{CameraBackend, reolink::ReolinkDoorbellCapabilities};
 
     #[test]
     fn a_wired_p2p_uid_can_report_outputs_without_polling_a_sleeping_camera() {
@@ -243,7 +573,10 @@ mod tests {
                 },
             );
         };
-        let full = Some(crate::cameras::TalkbackDuplexMode::FullDuplex);
+        let full = Some(ProbedSpeakerProfile {
+            duplex: crate::cameras::TalkbackDuplexMode::FullDuplex,
+            sample_rate_hz: 16_000,
+        });
         state.apply_reolink_speaker(&current, full);
         assert!(!advertised());
         cgi(&current, true);
@@ -299,7 +632,10 @@ mod tests {
                 );
                 state.apply_reolink_speaker(
                     &entry,
-                    Some(crate::cameras::TalkbackDuplexMode::FullDuplex),
+                    Some(ProbedSpeakerProfile {
+                        duplex: crate::cameras::TalkbackDuplexMode::FullDuplex,
+                        sample_rate_hz: 16_000,
+                    }),
                 );
             }
             let command = proto::TalkbackCommand {
@@ -331,7 +667,10 @@ mod tests {
                     super::super::forget_removed_audio(&state, &entry.info.id);
                     state.apply_reolink_speaker(
                         &entry,
-                        Some(crate::cameras::TalkbackDuplexMode::FullDuplex),
+                        Some(ProbedSpeakerProfile {
+                            duplex: crate::cameras::TalkbackDuplexMode::FullDuplex,
+                            sample_rate_hz: 16_000,
+                        }),
                     );
                     assert!(!state.camera(&entry.info.id).unwrap().speaker_available());
                 }
