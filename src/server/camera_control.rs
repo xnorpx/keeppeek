@@ -894,6 +894,32 @@ fn onvif_ptz_client(
     Ok(client)
 }
 
+fn round_onvif_axis(axis: f32) -> f64 {
+    if axis == 0.0 {
+        return 0.0;
+    }
+    let rounded = (f64::from(axis) * 100.0).round() / 100.0;
+    if rounded == 0.0 {
+        0.01 * f64::from(axis.signum())
+    } else {
+        rounded.clamp(-1.0, 1.0)
+    }
+}
+
+fn normalize_onvif_velocity(is_tapo: bool, pan: f32, tilt: f32) -> (f64, f64) {
+    // Tapo ONVIF firmware ignores tilt when pan is nonzero in the same ContinuousMove vector.
+    let (pan, tilt) = if is_tapo && pan != 0.0 && tilt != 0.0 {
+        if tilt.abs() > pan.abs() {
+            (0.0, tilt)
+        } else {
+            (pan, 0.0)
+        }
+    } else {
+        (pan, tilt)
+    };
+    (round_onvif_axis(pan), round_onvif_axis(tilt))
+}
+
 fn send_onvif_continuous_move(
     camera: &CameraEntry,
     info: &OnvifPtzInfo,
@@ -902,13 +928,11 @@ fn send_onvif_continuous_move(
     zoom: f32,
 ) -> anyhow::Result<()> {
     let client = onvif_ptz_client(camera, info)?;
-    let pan_tilt = (pan != 0.0 || tilt != 0.0).then_some(onvif_xsd::Vector2D {
-        x: f64::from(pan),
-        y: f64::from(tilt),
-        space: None,
-    });
-    let zoom_vec = (zoom != 0.0).then_some(onvif_xsd::Vector1D {
-        x: f64::from(zoom),
+    let (x, y) = normalize_onvif_velocity(is_tapo_camera_entry(camera), pan, tilt);
+    let pan_tilt = (x != 0.0 || y != 0.0).then_some(onvif_xsd::Vector2D { x, y, space: None });
+    let zoom_x = round_onvif_axis(zoom);
+    let zoom_vec = (zoom_x != 0.0).then_some(onvif_xsd::Vector1D {
+        x: zoom_x,
         space: None,
     });
     schema::ptz::continuous_move(
@@ -1446,5 +1470,16 @@ mod tests {
             movement(&child_cam, &req).unwrap(),
             Movement::Tapo { .. }
         ));
+    }
+
+    #[test]
+    fn normalize_onvif_velocity_enforces_single_axis_for_tapo_and_rounds() {
+        assert_eq!(normalize_onvif_velocity(true, 0.15, 0.92), (0.0, 0.92));
+        assert_eq!(normalize_onvif_velocity(true, -0.85, 0.25), (-0.85, 0.0));
+        assert_eq!(normalize_onvif_velocity(true, 0.5, 0.5), (0.5, 0.0));
+        assert_eq!(normalize_onvif_velocity(false, 0.5, -0.75), (0.5, -0.75));
+        assert_eq!(round_onvif_axis(0.0001), 0.01);
+        assert_eq!(round_onvif_axis(-0.0001), -0.01);
+        assert_eq!(round_onvif_axis(0.0), 0.0);
     }
 }

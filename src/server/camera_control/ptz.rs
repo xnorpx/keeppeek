@@ -481,10 +481,8 @@ fn move_camera(
             tapo_hold: None,
         },
     );
-    if movement
-        .send_with_previous_dahua_code(camera, previous_dahua_code)
-        .is_err()
-    {
+    if let Err(error) = movement.send_with_previous_dahua_code(camera, previous_dahua_code) {
+        tracing::warn!(source_id = %camera.info.id, %error, "camera PTZ movement failed");
         safety_stop(owners, camera);
         return Err(unavailable(
             "camera PTZ movement failed; its outcome may be unknown",
