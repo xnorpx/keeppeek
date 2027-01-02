@@ -246,7 +246,10 @@ pub fn run_with_dashboard(
     let event_forwarder_handle = event_forwarder.handle();
     let recording_demand = storage_engine.demand();
     let recording_health = storage_engine.health();
-    let webrtc = WebRtc::with_recording_demand(recording_demand.clone());
+    let webrtc = WebRtc::with_recording_demand_and_network(
+        recording_demand.clone(),
+        cfg.webrtc.network_config(cfg.remote_relay.enabled),
+    );
     let health_registry = HealthRegistry::new();
     health_registry
         .events

@@ -598,7 +598,7 @@ pub(super) fn has_credential_query_param(url: &Url) -> bool {
     .any(|marker| lower_path.contains(marker))
 }
 
-const NON_CAMERA_CONFIG_SECTIONS: [&str; 27] = [
+const NON_CAMERA_CONFIG_SECTIONS: [&str; 28] = [
     "access_key",
     "access",
     "sharing",
@@ -610,6 +610,7 @@ const NON_CAMERA_CONFIG_SECTIONS: [&str; 27] = [
     "desktop",
     "mcp",
     "server",
+    "webrtc",
     "storage",
     "battery_wake",
     "logging",

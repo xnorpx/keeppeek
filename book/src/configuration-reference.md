@@ -21,6 +21,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 | ------------------------------------------- | ---------------------------------------- | -------------------------------------------------- | ---------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- |
 | Root fields                                 | `Config`                                 | HTTP listener and initial access key               | Operator                                 | Restart                                          | [Root settings](#root-settings)                                                 |
 | `[server]`                                  | `ServerConfig`                           | Optional site timezone override                    | Operator                                 | Restart                                          | [Server settings](#server-settings)                                             |
+| `[webrtc]`                                  | `WebRtcConfig`                           | Shared WebRTC UDP port and router NAT mapping      | Operator                                 | Restart                                          | [WebRTC transport](#webrtc-transport)                                           |
 | `[access]`                                  | `AccessConfig`                           | Network trust, rate limits, session bounds         | Operator                                 | Restart                                          | [Access policy](#access-policy)                                                 |
 | `[direct_card]`                             | `DirectCardConfig`                       | Exact browser-origin allowlist                     | Operator                                 | Live (file reload)                               | [Direct card origins](#direct-card-origins)                                     |
 | `[mcp]`                                     | `McpConfig`                              | Opt-in MCP server, writes, debug, and governance   | Operator (server `enabled_at_unix_secs`) | Live (UI/WebRTC or MCP disable) / Restart (file) | [MCP server](#mcp-server)                                                       |
@@ -64,7 +65,7 @@ For complete, validated `config.toml` and `secrets.toml.example` pairs, see the 
 
 **Namespace and parsing rules:**
 
-- KeepPeek parses any top-level table **not** in the 31 reserved keys below as a **camera namespace** (`cameras` is conventional, not required). Reserved keys: `server`, `access`, `sharing`, `reporting`, `usage_reporting`, `cloud_notifications`, `external_auth`, `external_identities`, `access_credentials`, `storage`, `battery_wake`, `direct_card`, legacy `desktop`, `updates`, `mcp`, `homekit`, `logging`, `operational_events`, `analytics`, `event_forwarder`, `notifications`, `peek_layouts`, `saved_event_searches`, `configuration_templates`, `runtime_profiles`, `isapi_callbacks`, `camera_ingest`, `camera_defaults`, `privacy`, `state_store`, `storage_migration`. Do not use `homekit` or `desktop` as a camera namespace (`desktop` stays reserved and ignored for older `config.toml` files). KeepPeek also parses a misspelled reserved section name as a camera namespace.
+- KeepPeek parses any top-level table **not** in the 33 reserved keys below as a **camera namespace** (`cameras` is conventional, not required). Reserved keys: `server`, `webrtc`, `access`, `sharing`, `reporting`, `usage_reporting`, `cloud_notifications`, `remote_relay`, `external_auth`, `external_identities`, `access_credentials`, `storage`, `battery_wake`, `direct_card`, legacy `desktop`, `updates`, `mcp`, `homekit`, `logging`, `operational_events`, `analytics`, `event_forwarder`, `notifications`, `peek_layouts`, `saved_event_searches`, `configuration_templates`, `runtime_profiles`, `isapi_callbacks`, `camera_ingest`, `camera_defaults`, `privacy`, `state_store`, `storage_migration`. Do not use `homekit`, `webrtc`, or `desktop` as a camera namespace (`desktop` stays reserved and ignored for older `config.toml` files). KeepPeek also parses a misspelled reserved section name as a camera namespace.
 - Some structs ignore unknown fields, while strict sections (`#[serde(deny_unknown_fields)]`, noted per section) reject them. Successful TOML parsing alone does not prove an unrecognized key takes effect.
 - `Config.source` and `Config.secrets_snapshot` are in-memory `#[serde(skip)]` fields. Neither is a writable file key.
 - Sources: [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [src/cameras/mod.rs](https://github.com/xnorpx/keeppeek/blob/main/src/cameras/mod.rs), and the subsystem sources linked in each section.
@@ -169,6 +170,26 @@ KeepPeek omits `[server]` when `site_timezone` is absent. Activity summaries con
 ```toml
 [server]
 site_timezone = "America/Los_Angeles"
+```
+
+## WebRTC transport
+
+**Type:** `WebRtcConfig` (`deny_unknown_fields`) | **Section:** `[webrtc]` | **Ownership:** Operator | **Apply:** Restart | **Sources:** [src/config.rs](https://github.com/xnorpx/keeppeek/blob/main/src/config.rs), [crates/keeppeek-webrtc/src/udp_mux.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-webrtc/src/udp_mux.rs), [crates/keeppeek-webrtc/src/nat_mapping.rs](https://github.com/xnorpx/keeppeek/blob/main/crates/keeppeek-webrtc/src/nat_mapping.rs)
+
+KeepPeek multiplexes direct WebRTC sessions over one shared UDP port. Automatic router mapping attempts PCP, then NAT-PMP, then UPnP IGD to map that single UDP port and removes the mapping on shutdown.
+
+| Field         | Type                   | Default  | Limits and notes                                                                                                                                                                                 |
+| ------------- | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `udp_port`    | `u16`                  | `8081`   | Shared UDP port for all WebRTC sessions. Set `0` to bind an OS-assigned ephemeral port. If the configured port is busy at startup, KeepPeek logs a warning and falls back to an ephemeral port.  |
+| `nat_mapping` | `WebRtcNatMappingMode` | `"auto"` | Allowed values: `"auto"` (maps when `[remote_relay].enabled` is `true`), `"enabled"` (always attempts router mapping), or `"disabled"` (never sends PCP, NAT-PMP, or UPnP IGD mapping requests). |
+| `public_ip`   | `Option<IpAddr>`       | Absent   | Optional static unicast IP address advertised with `udp_port` as a server-reflexive ICE candidate for manual router port forwarding. KeepPeek rejects unspecified, multicast, and broadcast IPs. |
+
+KeepPeek omits `[webrtc]` when all fields match their defaults. Because `webrtc` is a reserved top-level section key, rename any legacy `[webrtc]` camera namespace before upgrading.
+
+```toml
+[webrtc]
+udp_port = 8081
+nat_mapping = "auto"
 ```
 
 ## Access policy

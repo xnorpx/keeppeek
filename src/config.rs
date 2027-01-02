@@ -143,6 +143,9 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "ServerConfig::is_default")]
     pub server: ServerConfig,
 
+    #[serde(default, skip_serializing_if = "WebRtcConfig::is_default")]
+    pub webrtc: WebRtcConfig,
+
     #[serde(default)]
     pub access_key: AccessKey,
 
@@ -260,6 +263,97 @@ impl ServerConfig {
         }
         crate::storage::analytics::time::parse_timezone(raw)
             .map_err(|error| anyhow::anyhow!("invalid server.site_timezone: {error}"))?;
+        Ok(())
+    }
+}
+
+/// Default single UDP port multiplexed across all WebRTC sessions.
+pub const DEFAULT_WEBRTC_UDP_PORT: u16 = 8081;
+
+const fn default_webrtc_udp_port() -> u16 {
+    DEFAULT_WEBRTC_UDP_PORT
+}
+
+/// Policy controlling automatic router UDP port mapping (`PCP -> NAT-PMP -> UPnP IGD`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebRtcNatMappingMode {
+    /// Enables automatic router port mapping when `[remote_relay].enabled` is true.
+    #[default]
+    Auto,
+    /// Always attempts automatic router port mapping for `[webrtc].udp_port`.
+    Enabled,
+    /// Disables automatic router port mapping.
+    Disabled,
+}
+
+/// WebRTC network transport configuration under `[webrtc]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebRtcConfig {
+    /// Single UDP port shared by all WebRTC sessions. `0` binds an OS-assigned ephemeral port.
+    #[serde(default = "default_webrtc_udp_port")]
+    pub udp_port: u16,
+    /// Automatic router port mapping mode (`"auto"`, `"enabled"`, or `"disabled"`).
+    #[serde(default)]
+    pub nat_mapping: WebRtcNatMappingMode,
+    /// Optional static public IP advertised with `udp_port` for manual router port forwarding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_ip: Option<IpAddr>,
+}
+
+impl Default for WebRtcConfig {
+    fn default() -> Self {
+        Self {
+            udp_port: DEFAULT_WEBRTC_UDP_PORT,
+            nat_mapping: WebRtcNatMappingMode::Auto,
+            public_ip: None,
+        }
+    }
+}
+
+impl WebRtcConfig {
+    /// Returns true when `[webrtc]` carries only default values.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        self.udp_port == DEFAULT_WEBRTC_UDP_PORT
+            && matches!(self.nat_mapping, WebRtcNatMappingMode::Auto)
+            && self.public_ip.is_none()
+    }
+
+    /// Resolves effective runtime network settings for the shared WebRTC UDP transport.
+    #[must_use]
+    pub const fn network_config(
+        &self,
+        remote_relay_enabled: bool,
+    ) -> crate::webrtc::WebRtcNetworkConfig {
+        let nat_mapping = match self.nat_mapping {
+            WebRtcNatMappingMode::Auto => remote_relay_enabled,
+            WebRtcNatMappingMode::Enabled => true,
+            WebRtcNatMappingMode::Disabled => false,
+        };
+        crate::webrtc::WebRtcNetworkConfig {
+            udp_port: self.udp_port,
+            nat_mapping,
+            public_ip: self.public_ip,
+        }
+    }
+
+    /// Validates `[webrtc]` settings.
+    ///
+    /// # Errors
+    /// Returns an error if `public_ip` is unspecified, multicast, or broadcast.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(ip) = self.public_ip {
+            let invalid = match ip {
+                IpAddr::V4(v4) => v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast(),
+                IpAddr::V6(v6) => v6.is_unspecified() || v6.is_multicast(),
+            };
+            anyhow::ensure!(
+                !invalid,
+                "webrtc.public_ip must be a routable unicast IP address"
+            );
+        }
         Ok(())
     }
 }
@@ -1490,6 +1584,7 @@ impl Default for Config {
             host: default_host(),
             port: default_port(),
             server: ServerConfig::default(),
+            webrtc: WebRtcConfig::default(),
             access_key: AccessKey::unset(),
             access: AccessConfig::default(),
             sharing: sharing::SharingConfig::default(),
@@ -2731,6 +2826,7 @@ fn config_from_table(root: &toml::Table, secrets: &Secrets) -> anyhow::Result<Co
     let mut config: Config = resolved.try_into()?;
     config.reporting = reporting;
     config.server.validate()?;
+    config.webrtc.validate()?;
     config.usage_reporting.validate()?;
     config.mcp.validate()?;
     config.homekit.validate()?;
@@ -3328,6 +3424,7 @@ pub(crate) fn is_reserved_section(namespace: &str) -> bool {
             | "updates"
             | "mcp"
             | "server"
+            | "webrtc"
             | "homekit"
             | "logging"
             | "operational_events"
@@ -7054,5 +7151,58 @@ enabled = true
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn webrtc_config_round_trip_defaults_validation_and_reserved_section() {
+        assert!(is_reserved_section("webrtc"));
+
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.webrtc.udp_port, DEFAULT_WEBRTC_UDP_PORT);
+        assert_eq!(default_cfg.webrtc.nat_mapping, WebRtcNatMappingMode::Auto);
+        assert_eq!(default_cfg.webrtc.public_ip, None);
+        assert!(default_cfg.webrtc.is_default());
+        assert!(!default_cfg.webrtc.network_config(false).nat_mapping);
+        assert!(default_cfg.webrtc.network_config(true).nat_mapping);
+
+        let serialized_default = toml::to_string_pretty(&default_cfg).unwrap();
+        assert!(!serialized_default.contains("[webrtc]"));
+
+        let parsed_table: toml::Table = toml::from_str(
+            r#"
+[webrtc]
+udp_port = 8555
+nat_mapping = "enabled"
+public_ip = "203.0.113.7"
+"#,
+        )
+        .unwrap();
+        let parsed = config_from_table_for_test(&parsed_table).unwrap();
+        assert_eq!(parsed.webrtc.udp_port, 8555);
+        assert_eq!(parsed.webrtc.nat_mapping, WebRtcNatMappingMode::Enabled);
+        assert_eq!(
+            parsed.webrtc.public_ip,
+            Some("203.0.113.7".parse::<IpAddr>().unwrap())
+        );
+        assert!(parsed.webrtc.network_config(false).nat_mapping);
+        assert!(!parsed.webrtc.is_default());
+
+        let invalid_table: toml::Table = toml::from_str(
+            r#"
+[webrtc]
+public_ip = "0.0.0.0"
+"#,
+        )
+        .unwrap();
+        assert!(config_from_table_for_test(&invalid_table).is_err());
+
+        let unknown_key: toml::Table = toml::from_str(
+            r#"
+[webrtc]
+unknown_option = true
+"#,
+        )
+        .unwrap();
+        assert!(config_from_table_for_test(&unknown_key).is_err());
     }
 }
